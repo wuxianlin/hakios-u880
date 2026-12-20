@@ -41,3 +41,12 @@ patched, built); `darwin/` (the libraries and the tools of ours); `tools/` (the 
 IPSW of yours; the place on the tablet; the package).  The CI ([.github/workflows/build.yml](.github/workflows/build.yml))
 does all of it from a bare runner once it is complete.
 
+## 3. The UEFI
+
+```sh
+uefi/apply.sh                   # Mu-Silicium at uefi/BASE into build/Mu-Silicium: the overlay, the three patches, the drivers, the DSDT
+uefi/build.sh                   # the firmware in the container: build/uefi/{SILICIUM_UEFI.fd, BootShim.bin, device-tree.dtb}
+```
+
+Not yet run from this repository (2026-12-21): the scripts carry the steps the port's workspace built it by; the first run is the
+next commit's.

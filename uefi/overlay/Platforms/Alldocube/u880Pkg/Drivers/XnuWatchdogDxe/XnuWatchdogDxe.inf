@@ -1,0 +1,29 @@
+## @file
+# HakiOS on the Alldocube U880: the stage's watchdog. Armed when the payload is in RAM, it resets the tablet
+# should the loader not have started XNU_STAGE_WATCHDOG_SECONDS on.
+#
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00100005
+  BASE_NAME                      = XnuWatchdogDxe
+  FILE_GUID                      = 6D2F1C44-7A0B-4E5E-9A31-D75208C3EE70
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = XnuWatchdogDxeEntryPoint
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  DebugLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE
+
+[Sources]
+  XnuWatchdogDxe.c

@@ -1,0 +1,195 @@
+0002-hakios.patch: what HakiOS needs of the UEFI
+
+What this is: the boot shim hands the "XNUP" container that follows the firmware image to the loader's reserved place
+(BootShim/BootShim.S, built with PAYLOAD_BASE: 0xBFA00000 on this tablet, 64 MB -- the top of the firmware's heap, which the memory map
+keeps as XNU_Payload so that nothing in the firmware allocates it); the boot manager, with a payload in RAM, registers no boot option of
+the storage and starts the loader (loader.efi of the payload) instead of its menu -- Silicon/Silicium/SiliciumPkg/Library/BootManagerLib,
+with XnuLoader.c and XnuLoader.h of the overlay; the stage's log goes to the tablet's logdump partition before the loader is on USB; and a
+watchdog of the stage (Platforms/Alldocube/u880Pkg/Drivers/XnuWatchdogDxe, of the overlay), that a stage which never reaches the loader
+does not hold the tablet.  Four of the overlay's own files are patched here too (the memory map's reservation, the package's drivers list
+and its apriori order, the package description): the overlay is laid down first, this patch on it.
+
+A menu (HakiOS, Android, the loader's fastboot) is not made: it would be answered by hands at the tablet.
+
+Made of the port's working tree on d0923771 (2026-12-21).  Applying: uefi/apply.sh, after the overlay and 0001.
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 4d20855367394b320f0998c77dbe2c3bc05f9383..c0004aa11f4907907c3d0e7f5d393a51a9c09123 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -28,6 +28,29 @@ _CopyLoop:
+   stp   x2, x3, [x5], #16
+   subs  x6, x6, #16
+   b.ne  _CopyLoop
++
++#ifdef PAYLOAD_BASE
++  /* x4 now points just past the FD: an optional "XNUP" payload may follow */
++  ldr   w2, [x4]
++  movz  w3, #0x4E58
++  movk  w3, #0x5055, lsl #16
++  cmp   w2, w3
++  b.ne  _NoPayload
++  /* The size is a 32-bit word, and it is read as one: with the MMU off, as the boot loader leaves it, every
++   * access is to Device memory and an unaligned one -- a 64-bit load at 16n + 4 -- is an alignment fault. */
++  ldr   w6, [x4, #4]    /* Payload Size */
++  add   x6, x6, #23     /* Header + Round Up to 16 */
++  and   x6, x6, #~15
++  movz  x5, #(PAYLOAD_BASE >> 16), lsl #16
++
++_PayloadLoop:
++  ldp   x2, x3, [x4], #16
++  stp   x2, x3, [x5], #16
++  subs  x6, x6, #16
++  b.ne  _PayloadLoop
++
++_NoPayload:
++#endif
+   ldr   x5, =FD_BASE
+ 
+ _Entry:
+diff --git a/Platforms/Alldocube/u880Pkg/Include/APRIORI.inc b/Platforms/Alldocube/u880Pkg/Include/APRIORI.inc
+index e9ba1d8c75a8d163c203d7a745a713ee94c9f0f7..66a0516ec507e016085fbc165e99f3c9c51a9f50 100644
+--- a/Platforms/Alldocube/u880Pkg/Include/APRIORI.inc
++++ b/Platforms/Alldocube/u880Pkg/Include/APRIORI.inc
+@@ -1,6 +1,7 @@
+ APRIORI DXE {
+   INF MdeModulePkg/Core/Dxe/DxeMain.inf
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF u880Pkg/Drivers/XnuWatchdogDxe/XnuWatchdogDxe.inf
+   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+ 
+   INF Binaries/u880/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+diff --git a/Platforms/Alldocube/u880Pkg/Include/DXE.inc b/Platforms/Alldocube/u880Pkg/Include/DXE.inc
+index 0f480e2e1e5a0d378b79a0f84b8f96e4a89aa9eb..1abb39d8e8ac2e707907a1959c294503b0498337 100644
+--- a/Platforms/Alldocube/u880Pkg/Include/DXE.inc
++++ b/Platforms/Alldocube/u880Pkg/Include/DXE.inc
+@@ -1,6 +1,9 @@
+   INF MdeModulePkg/Core/Dxe/DxeMain.inf
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+ 
++  # (HakiOS) the stage's watchdog: first of all, see the driver
++  INF u880Pkg/Drivers/XnuWatchdogDxe/XnuWatchdogDxe.inf
++
+   INF Binaries/u880/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+ 
+   INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
+diff --git a/Platforms/Alldocube/u880Pkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Alldocube/u880Pkg/Library/MemoryMapLib/MemoryMapLib.c
+index 6c243dd3edad5f4368e9e28edacc17438a3dbb0f..cfc033c3d85da5f6471d581c4b021daa51730dc4 100644
+--- a/Platforms/Alldocube/u880Pkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/Alldocube/u880Pkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -33,7 +33,8 @@ gMemoryDescriptor[] = {
+   {"Sched_Heap",          0xA76D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"FV_Region",           0xA7AD9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"UEFI_RESV",           0xA7ED9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"DXE_Heap",            0xA8000000, 0x1BA00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"DXE_Heap",            0xA8000000, 0x17A00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"XNU_Payload",        0xBFA00000, 0x04000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"Display_Demura",      0xD3A00000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+   {"RSRV2",               0xD8000000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN}, 
+   {"TZApps_Reserved",     0xD8800000, 0x093B0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+diff --git a/Platforms/Alldocube/u880Pkg/u880.dsc b/Platforms/Alldocube/u880Pkg/u880.dsc
+index 0bc3dd7a8b914d0642deae70c83e84d847d5dcd4..f7da78c341e8f5871e2163262dde8e4ff5d234ac 100755
+--- a/Platforms/Alldocube/u880Pkg/u880.dsc
++++ b/Platforms/Alldocube/u880Pkg/u880.dsc
+@@ -82,6 +82,7 @@
+   ConfigurationMapLib|u880Pkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+ 
+ [Components]
++  u880Pkg/Drivers/XnuWatchdogDxe/XnuWatchdogDxe.inf
+   #
+   # ACPI Tables
+   #
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+index 88c59c42ac1ccf5ac5e78eb09d53b96a9c9453ab..c235be7186d6275e093e403a6369dbe1bb84e94b 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+@@ -12,6 +12,7 @@
+ #include <Library/PlatformBootManagerLib.h>
+ #include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiBootManagerLib.h>
+ #include <Library/SecureBootHandlerLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/MsBootOptionsLib.h>
+@@ -22,6 +23,7 @@
+ #include <Configuration/BootDevices.h>
+ 
+ #include "BootManager.h"
++#include "XnuLoader.h"
+ 
+ //
+ // Global Variables
+@@ -44,8 +46,20 @@ PlatformBootManagerBeforeConsole ()
+   // Dispatch Deferred Images
+   EfiBootManagerDispatchDeferredImages ();
+ 
+-  // Register Boot Options
+-  MsBootOptionsLibRegisterDefaultBootOptions ();
++  /*
++   * (HakiOS) With a payload in the image -- an "XNUP" container the boot shim copied in after the firmware, for
++   * the loader this firmware starts from (PlatformBootManagerAfterConsole) -- that payload is the only boot
++   * target: the storage's boot options are left out, they would be scanned for in vain. What booting one of
++   * them did is done here instead: every driver connected, as the storage and the USB ones are UEFI driver
++   * models that only a connect starts -- the stage's log goes to a partition of the storage, and the loader
++   * takes the USB.
++   */
++  if (!XnuPayloadPresent ()) {
++    // Register Boot Options
++    MsBootOptionsLibRegisterDefaultBootOptions ();
++  } else {
++    EfiBootManagerConnectAll ();
++  }
+ 
+   // Register Console Variables
+   EfiBootManagerUpdateConsoleVariable (ConIn,  (EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath,  NULL);
+@@ -114,6 +128,14 @@ PlatformBootManagerAfterConsole ()
+     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
+   }
+ 
++  /*
++   * (HakiOS) The payload is this firmware's only boot target: the loader is started from it right after the
++   * logo. Without a payload it returns at once and the firmware's own boot flow goes on; with one, it comes
++   * back only when the loader does, and the tablet is reset then, back in its own system.
++   */
++  XnuDiagnosticHold ();
++  XnuLoaderMain ();
++
+   // Register Key Callback
+   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
+   if (!EFI_ERROR (Status) && GopProtocol != NULL) {
+@@ -207,6 +229,9 @@ PlatformBootManagerUnableToBoot ()
+ {
+   EFI_STATUS Status;
+ 
++  XnuLog ("bds: UnableToBoot\n");
++  XnuLogFlush ();
++
+   // Execute Secondary Unable To Boot
+   DeviceBootManagerUnableToBoot ();
+ 
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+index 113ee5a5f2f6ef5a3232e73cba725b59ec3fa516..86dbbc385b5e7460fd16e3d3fb99bcff38493256 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+@@ -14,6 +14,7 @@
+ 
+ [Sources]
+   BootManager.c
++  XnuLoader.c
+   KeyCallback.c
+ 
+ [Packages]
+@@ -37,6 +38,8 @@
+   BootGraphicsLib
+   DevicePathLib
+   PrintLib
++  BaseLib
++  BaseMemoryLib
+ 
+ [Pcd]
+   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
+@@ -50,3 +53,5 @@
+   gKeypadDeviceProtocolGuid
+   gEfiGraphicsOutputProtocolGuid
+   gEfiSimpleTextInputExProtocolGuid
++  gEfiBlockIoProtocolGuid
++  gEfiPartitionInfoProtocolGuid
