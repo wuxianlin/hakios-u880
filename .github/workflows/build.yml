@@ -1,0 +1,210 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The IPSW the system volume is made of: iPadOS 26.6.2 (23G90) for iPad16,1 and iPad16,2, from Apple's own CDN, by its hash
+  # (the build stops on a byte that differs: a system volume is what every later boot reads).
+  IPSW_URL: https://updates.cdn-apple.com/2026SummerFCS/cf7db64d-5866-4bf2-bfff-50a32f58bec3/iPad16,1,iPad16,2_26.6.2_23G90_Restore.ipsw
+  IPSW_SHA256: 9852435742d3975b818a762685ce3efc125a7295d9ca8fd68983461e4fb4ef9b
+
+jobs:
+  # What is kept here makes what it says: minutes, on every push.  The kernel's tree from its patches and the overlay, the UEFI's
+  # from theirs, the drivers patched anew from the stock ones, every script parsed, nothing of a tablet's own or Apple's in the
+  # tree -- and every script's own checks that need no build.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: the kernel's tree from the patches and the overlay
+        run: |
+          kernel/apply.sh /tmp/kernel
+          test -f /tmp/kernel/drivers/board/adreno7.c
+          test -f /tmp/kernel/darwin/userland/vt26.sh
+          test -f /tmp/kernel/arch/arm64/configs/phone_u880_defconfig
+      - name: the UEFI's tree from the patches and the overlay
+        run: |
+          HAKIOS_MU_NOSUBMODULES=1 uefi/apply.sh /tmp/uefi
+          test -f /tmp/uefi/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/XnuLoader.c
+          test -f /tmp/uefi/Binaries/u880/QcomPkg/Drivers/UFSDxe/UFSDxe.patched.efi
+          test -f /tmp/uefi/Silicium-ACPI/Platforms/Alldocube/u880/DSDT.asl || test -f uefi/acpi/Platforms/Alldocube/u880/DSDT.asl
+      - name: the patched drivers made again are the ones kept
+        run: python3 uefi/binaries/patch-drivers.py uefi/binaries/stock
+      - name: the scripts parse
+        run: |
+          for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+          for f in $(git ls-files '*.py'); do python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])" "$f"; done
+      - name: nothing that is a tablet's own, nothing of Apple's, no source of upstream
+        run: |
+          test ! -e firmware/u880/sensors-tree/mnt
+          ! git ls-files | grep -E '\.(ipsw|im4p|aea|dmg|apfs)$'
+          ! git ls-files | grep -E '^(hakios-xnu-kernel|Mu-Silicium)/'
+
+  # The kernel, as BUILDING.md makes it: in the container of docker/, with theos beside it.  From nothing (the XNU sources
+  # fetched and assembled, their dependencies built, the radio's driver), as long as it takes; the kernel is the artifact.
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: free the runner's disk
+        run: sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules 2>/dev/null || true
+      - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
+        run: |
+          git clone -q https://github.com/theos/theos.git "$HOME/theos"
+          mkdir -p "$HOME/theos/toolchain/linux/iphone"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+            | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
+          "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+      - name: the kernel
+        run: |
+          kernel/apply.sh
+          docker/build.sh kernel
+      - name: what the kernel carries (a kernel without the tablet's drivers would boot nowhere)
+        run: |
+          K=build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+          [ -s "$K" ] || { echo "--- no kernel"; exit 1; }
+          # words only the tablet's own drivers have, and the Wi-Fi driver's, each looked for in the kernel's strings (the list
+          # read off the kernel that ran on the tablet on 2026-12-19 and one built from this repository: each as often in both)
+          strings -a "$K" > /tmp/kernel.strings
+          for word in hakios-iris adreno7 hakios_nvt ufs_var hakios_tl ath11k; do
+            n=$(grep -c -a "$word" /tmp/kernel.strings || true)
+            [ "$n" -gt 0 ] && printf '   %-11s in, %d times\n' "$word" "$n" || { echo "--- $word is NOT in the kernel"; exit 1; }
+          done
+          sha256sum "$K"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-u880-kernel
+          path: build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+          if-no-files-found: error
+
+  # The release: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
+  # launcher -- an hour and some, and 40 GB of disk at the most: on a tag (the tag becomes a GitHub Release), or by hand.
+  image:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # the version of the package is the tag git describe finds
+      - name: free the runner's disk (the IPSW unpacked is 26 GB)
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/boost 2>/dev/null || true
+          sudo docker image prune -af 2>/dev/null || true
+          df -h /
+      - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
+        run: |
+          git clone -q https://github.com/theos/theos.git "$HOME/theos"
+          mkdir -p "$HOME/theos/toolchain/linux/iphone"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+            | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
+          "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+
+      - name: the kernel
+        run: |
+          kernel/apply.sh
+          docker/build.sh kernel
+          K=build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+          [ -s "$K" ] || { echo "--- no kernel"; exit 1; }
+          strings -a "$K" | grep -q hakios-iris || { echo "--- the kernel has not the tablet's drivers"; exit 1; }
+          df -h /
+
+      # The UEFI: cached by what is kept of it (the clone with its submodules is the slow part), built anew when that changes
+      - name: the UEFI tree (cache)
+        id: uefi-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/Mu-Silicium
+          key: uefi-${{ hashFiles('uefi/**') }}
+      - name: a stale tree dropped (restored from another revision)
+        if: steps.uefi-cache.outputs.cache-hit != 'true'
+        run: rm -rf build/Mu-Silicium
+      - name: the UEFI
+        run: |
+          bash uefi/apply.sh && bash uefi/build.sh
+          ls -la build/uefi/
+      - name: the UEFI tree (cache, saved)
+        if: steps.uefi-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Mu-Silicium
+          key: uefi-${{ hashFiles('uefi/**') }}
+
+      - name: the IPSW (Apple's own CDN, by its hash)
+        run: |
+          mkdir -p build/ipsw
+          curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad26.ipsw "$IPSW_URL"
+          echo "$IPSW_SHA256  build/ipsw/ipad26.ipsw" | sha256sum -c -
+
+      - name: the images
+        run: |
+          docker/build.sh image unpack
+          rm -f build/ipsw/*.ipsw            # unpacked, it is 32 GB here: the file itself is not needed any more
+          df -h /repo 2>/dev/null || df -h /
+          docker/build.sh image loader libraries small system camera small boot
+          ls -la build/image/ build/ios26/system.apfs
+
+      - name: what the images carry (an image a disk-full cut short would boot nowhere)
+        run: |
+          S=build/ios26/system.apfs; R=build/ios26/root26-darwin.apfs; P=build/image/u880.payload
+          strings -a "$S" | grep -q launchd.darwin || { echo "--- system.apfs has no launchd.darwin: the system volume is incomplete"; exit 1; }
+          for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
+            strings -a "$R" | grep -q "$word" || { echo "--- the small image has not $word"; exit 1; }
+          done
+          strings -a "$P" | grep -q iPad16,1 || { echo "--- the payload's loader has not the identity (the loader step wants the IPSW's device tree)"; exit 1; }
+          test -f build/image/small-usb || { echo "--- no small-usb: the kernel and the small image would not be sent"; exit 1; }
+          echo "the images carry what a boot is made of"
+
+      - name: the launcher's program, the package
+        run: |
+          rm -rf build/ios26/rootfs build/ios26/cryptex build/ios26/dyld-strip build/ios26/image-tree-prune build/ios26/unpack.tmp
+          df -h /
+          tools/hakios-pin/build.sh
+          ./package.sh
+          ls -la dist/
+      - name: the release in parts (GitHub takes 2 GB a file)
+        run: |
+          cd dist
+          split -b 1900m -d -a 2 hakios-u880-*.zip hakios-u880-parts.
+          sha256sum hakios-u880-parts.* hakios-u880-*.zip > SHA256SUMS
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-u880-release
+          path: |
+            dist/hakios-u880-parts.*
+            dist/HOW-TO-JOIN.txt
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: the Release (a tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          {
+            echo "HakiOS for the Alldocube U880 -- \${GITHUB_REF#refs/tags/}"
+            echo
+            cat HOW-TO-JOIN.txt
+            echo
+            echo '```'; cat hakios-u880-*/README.txt; echo '```'
+          } > NOTES.md
+          gh release create "${GITHUB_REF#refs/tags/}" hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --title "${GITHUB_REF#refs/tags/}" --notes-file NOTES.md
