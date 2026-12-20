@@ -1,0 +1,123 @@
+{
+    "config":{
+        "hw_platform": ["MTP", "Surf", "RCM", "QRD", "HDK"],
+        "soc_id": ["614", "632", "642", "643"]
+  },
+  "jsa1130_0":{
+    "owner": "sns_jsa1130",
+    ".ambient_light":{
+      "owner": "sns_jsa1130",
+      ".config":{
+        "owner": "sns_jsa1130",
+        "is_dri":{ "type": "int", "ver": "0",
+          "data": "0"
+        },
+        "hw_id":{ "type": "int", "ver": "0",
+          "data": "0"
+        },
+        "res_idx":{ "type": "int", "ver": "0",
+          "data": "3"
+        },
+        "sync_stream":{ "type": "int", "ver": "0",
+          "data": "0"
+        }
+      }
+    },
+	".proximity":{
+      "owner": "sns_jsa1130",
+      ".config":{
+        "owner": "sns_jsa1130",
+        "is_dri":{ "type": "int", "ver": "0",
+          "data": "0"
+        },
+        "hw_id":{ "type": "int", "ver": "0",
+          "data": "0"
+        },
+        "res_idx":{ "type": "int", "ver": "0",
+          "data": "0"
+        },
+        "sync_stream":{ "type": "int", "ver": "0",
+          "data": "0"
+        }
+      }
+    }
+  },
+    "jsa1130_0_platform":{
+    "owner": "sns_jsa1130",
+    ".config":{
+      "owner": "sns_jsa1130",
+      "bus_type":{ "type": "int", "ver": "0",
+        "data": "0"
+      },
+      "bus_instance":{ "type": "int", "ver": "0",
+        "data": "2"
+      },
+      "slave_config":{ "type": "int", "ver": "0",
+        "data": "68"
+      },
+      "min_bus_speed_khz":{ "type": "int", "ver": "0",
+        "data": "400"
+      },
+      "max_bus_speed_khz":{ "type": "int", "ver": "0",
+        "data": "400"
+      },
+      "reg_addr_type":{ "type": "int", "ver": "0",
+        "data": "0"
+      },
+      "dri_irq_num":{ "type": "int", "ver": "0",
+        "data": "117"
+      },
+      "irq_pull_type":{ "type": "int", "ver": "0",
+        "data": "0"
+      },
+      "irq_is_chip_pin":{ "type": "int", "ver": "0",
+        "data": "1"
+      },
+      "irq_drive_strength":{ "type": "int", "ver": "0",
+        "data": "0"
+      },
+      "irq_trigger_type":{ "type": "int", "ver": "0",
+        "data": "1"
+      },
+      "num_rail":{ "type": "int", "ver": "0",
+        "data": "2"
+      },
+      "rail_on_state":{ "type": "int", "ver": "0",
+        "data": "2"
+      },
+      "vdd_rail":{ "type": "str", "ver": "0",
+        "data": "/pmic/client/sensor_vdd"
+      },
+      "vddio_rail":{ "type": "str", "ver": "0",
+        "data": "/pmic/client/sensor_vddio"
+      },
+      "rigid_body_type":{ "type": "int", "ver": "0",
+      "data": "0"
+      }
+    },
+	".als":{
+      "owner": "sns_jsa1130",
+      ".fac_cal":{
+        "owner": "sns_jsa1130",
+        "scale":{ "type": "flt", "ver": "0",
+          "data": "0.05"
+        },
+        "bias":{ "type": "flt", "ver": "0",
+          "data": "0.0"
+        }
+      }
+    },
+    ".ps":{
+      "owner": "sns_jsa1130",
+      ".fac_cal":{
+        "owner": "sns_jsa1130",
+        "near_threshold":{ "type": "flt", "ver": "0",
+          "data": "120.0"
+        },
+        "far_threshold":{ "type": "flt", "ver": "0",
+          "data": "60.0"
+        }
+      }
+    }
+  }
+}
