@@ -1,44 +1,49 @@
 # hakios-u880 -- HakiOS for the Alldocube U880
 
 A [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) device repository: everything the Alldocube U880
-tablet (Qualcomm SM7675 "cliffs", Snapdragon 7+ Gen 3; Adreno 732) needs to run Darwin -- iPadOS 26.6.2 today,
-iPadOS 27 as the next step -- beside Android, with nothing flashed: the system boots over `fastboot boot`, its
-images live in a place Android does not read, and a reboot brings Android back.
+tablet (iPlay 70 mini Ultra: Qualcomm SM7675 "cliffs", Snapdragon 7+ Gen 3; Adreno 732) needs to run iPadOS
+26.6.2 beside Android, with nothing flashed -- `fastboot boot` starts the firmware, the loader and the kernel from RAM,
+the system volume lives in a file of its own in `/data`, and a reboot brings Android back.
 
 Nothing of the upstream repository and nothing of [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)
 is kept here: the port is **patches and an overlay** against pinned revisions of both (`kernel/BASE`, `uefi/BASE`) --
 what had to change in theirs is a patch, what is the port's own is a file --, split by what a change is, so that a newer
-upstream can be taken by making the patches anew.
+upstream can be taken by making the patches anew.  Apple's files are never here: the system volume is made of an IPSW,
+downloaded by the build from Apple's own CDN by its hash.
 
 ## What is here
 
 | Where | What |
 | --- | --- |
-| `kernel/` | HakiOS's kernel repository as the tablet needs it: `BASE` (its branch `common`, pinned); `series` and `patches/` -- six patches, each one a feature and only what had to change in the repository's own files; `overlay/` -- the port's own files laid over the tree (the tablet's drivers among them: upstream has no device-level drivers); and `apply.sh` |
-| `uefi/` | [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) for the tablet: the revision it is made on (`BASE`), its patches by feature (the tablet, HakiOS, the boot menu), the platform package, and how the stock firmware is unpacked for its drivers |
-| `board.dts`, `soc.dtsi` | The device package: what the tablet has and where (the form HakiOS's `tools/device.py` reads) |
-| `darwin/` | The user space of ours: the tools, the injected libraries and their build scripts |
-| `tools/` | The images (the small root, the system image of an IPSW), the place on the tablet's storage, the chain of a run, the live log, the launcher (Linux and Windows) |
-| `firmware/` | How the tablet's firmware is taken off its own system (nothing of Qualcomm's or Alldocube's is published here) |
-| `.github/workflows/` | The CI: from a bare runner to one package |
+| `kernel/` | HakiOS's kernel repository as the tablet needs it: `BASE` (its branch `common`, pinned); `series` and `patches/` -- six patches, each one a feature and only what had to change in the repository's own files; `overlay/` -- the port's own files at their paths (the drivers that are this tablet's, the VideoToolbox plug-in that decodes AV1 by dav1d, the run of the tablet); `apply.sh`, which makes the tree anywhere |
+| `board.dts`, `soc.dtsi` | The device package: what the tablet has and where (the form HakiOS's tools read) |
+| `uefi/` | [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) for the tablet at its pinned revision: the platform package, the patches by feature, the tablet's DXE drivers with their byte patches as data, the DSDT, and the scripts that make the tree and the firmware |
+| `firmware/` | The tablet's own firmware as the small image's `/fw` (182 files, as the dodge repository keeps its phone's), and `pull.sh`, which reads them again off a tablet |
+| `tools/` | The images of a boot made in the build container from this repository and an IPSW (`ios26-build.sh`), the boot image (`boot-image.py`), and what the launcher needs of the host and of the tablet (`lpmeta.py`, `hakios-pin`) |
+| `launcher/` | One command from Android back to Android on Linux, macOS and Windows: `run.sh` or `run.bat` ([launcher/README.md](launcher/README.md)) |
+| `docker/` | The build container and `build.sh`, the entry to every build step |
+| `build.sh`, `package.sh` | Everything in one go here, as the CI does it; and the release (`dist/hakios-u880-<version>/` and its zip) |
+| `docs/` | `DESIGN.md` (the ways taken, and why, with the projects they were learned from), `CHANGELOG.md` (the port's changelog) |
+| `.github/workflows/` | The CI: what is kept here makes what it says, and the kernel, on every push; the release (with the system volume made of the IPSW) on a tag or by hand |
 
 ## Building, running
 
-See [BUILDING.md](BUILDING.md).  In short: `kernel/apply.sh` makes the tree; the kernel is built inside the
-container of `docker/`; the images are made from an IPSW of yours (Apple's licence); the tablet is booted by
-`tools/launcher/run.sh` (Linux, macOS) or `run.bat` (Windows) with only `platform-tools` beside them.
+See [BUILDING.md](BUILDING.md).  In short: `docker/run.sh` makes the build container once; `./build.sh IPSW` builds
+the kernel, the UEFI, the images and the package; a release is `run.sh` (Linux, macOS) or `run.bat` (Windows) with
+Android's `platform-tools` beside it.  The tablet needs an unlocked bootloader (one that takes `fastboot boot`), USB
+debugging, root for `adb shell su` (the system volume's place is made with it), and 25 % of battery or more.
 
 ## Status
 
-One line per area, as verified on the tablet (the whole account: `docs/drivers.md`):
+What a release of this repository does on the tablet, as seen on 2026-12-21 (the whole account, run by run, is
+`docs/CHANGELOG.md`):
 
 | Area | State |
 | --- | --- |
-| Boot | `fastboot boot` of an image made here: Mu-Silicium's UEFI, the loader, the kernel over USB, the system image from the tablet's storage; back in Android by itself (7.5 minutes at the worst) |
-| Display, touch, buttons | Work |
-| Storage | The kernel's own UFS driver: the system image and the data volume in reserved blocks of `/data`, written in plaintext by the loader (Android's `/data` is encrypted below its file system) |
-| Wi-Fi, Bluetooth | Wi-Fi works; Bluetooth scans, pairing is being brought up |
-| Sound, GPU | The speakers work; the Adreno 732 draws the system through Mesa (the "m2v" Metal road) |
-| Video | H.264, HEVC and VP9 by the tablet's decoder; AV1 in software (dav1d in the VideoToolbox plug-in) -- a film with sound plays in Safari |
-| Camera, sensors, haptics | Partly: the cameras through the ISP driver are being brought up; the sensors' and the haptics' ways are written down |
-| iPadOS 27 | Not yet on the tablet: the next step (docs/DECISIONS.md) |
+| Boot | `fastboot boot boot.img`: the firmware, the loader on USB, the kernel and the small image over USB, the system volume read from the tablet's storage by the kernel's own UFS driver; back in Android by itself when the run's time is up |
+| Display, touch, buttons | Work: the panel at its own 1488 x 2266, the light by the slider, the Novatek touch screen, the power and volume keys |
+| Sound, Wi-Fi, Bluetooth, video | The speakers and the microphones; Wi-Fi (the SoC's own Wi-Fi DSP); Bluetooth's controller taken with its firmware; H.264 and HEVC by the tablet's decoder and AV1 in software |
+| Camera, sensors | The cameras and the flashlight by the kernel's drivers (the system's own camera service is being brought up); the sensors' hub knows its sensors only with the registry of the tablet it runs on -- a release has none, `firmware/pull.sh --write` reads it off yours |
+| GPU | The Adreno 732 behind its GMU; the system is drawn through Mesa and Turnip by the Metal plug-in of the "m2v" road -- not yet built by this repository, whose image draws with the OpenGL ES road (`metal=0`) or in software (`gpu=0`) until that build is brought in |
+| The firmware from this repository | Built here (`uefi/build.sh`), run on the tablet since 2026-12-21; before that the tablet ran a build of the same sources by another compiler (2026-12-04) |
+| iPadOS 27 | Not yet ([docs/DESIGN.md](docs/DESIGN.md)) |

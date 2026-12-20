@@ -1,6 +1,7 @@
 # Building
 
-On Linux, macOS or WSL, with Docker.  Nothing here writes to the tablet; running is [tools/launcher/README.md](tools/launcher/README.md).
+On Linux, macOS or WSL, with Docker; about 60 GB of disk for a release with the IPSW unpacked.  Nothing here writes to the
+tablet -- that is the launcher's alone ([launcher/README.md](launcher/README.md)).
 
 ## 1. The build environment
 
@@ -21,32 +22,70 @@ git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
 mkdir -p ~/theos/sdks && mv /tmp/sdks/iPhoneOS16.5.sdk ~/theos/sdks/
 ```
 
-## 2. The kernel
+`HAKIOS_REBUILD=1 docker/run.sh` makes the image again from the Dockerfile as it is now and the container anew, after the
+Dockerfile changed.  `docker/run.sh shell` is a shell in the container, at `/repo`, with the environment of `docker/env.sh`.
+
+## 2. Everything, in one go
+
+```sh
+./build.sh iPad16,1,iPad16,2_26.6.2_23G90_Restore.ipsw      # the IPSW is kept under build/ipsw/ after this
+./build.sh                                                 # the IPSW there already
+```
+
+The steps below in their order, then the package: `dist/hakios-u880-<version>/` and its zip.  The CI
+([.github/workflows/build.yml](.github/workflows/build.yml)) runs the same steps on a bare runner, with the IPSW fetched from
+Apple's CDN by its hash.
+
+## 3. The kernel
 
 ```sh
 kernel/apply.sh                 # upstream hakios-xnu-kernel at kernel/BASE into build/hakios-xnu-kernel: the six patches, the overlay, the board
 docker/build.sh kernel          # XNU assembled and patched, its dependencies, the Wi-Fi driver's object, the kernel
 ```
 
-The kernel comes out at `build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837` (one kernel serves every board: it
-learns the tablet's from the loader at boot).  `kernel/BASE` is the upstream commit the patches were made on; when the
-patches are made anew on a newer one, it is changed with them.
+The kernel comes out at `build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837`.  `kernel/BASE` is the upstream commit
+the patches were made on; when the patches are made anew on a newer one, it is changed with them.
 
-`docker/run.sh shell` is a shell in the container, at `/repo`, with the environment of `docker/env.sh`.
-
-## 3. The loader, the UEFI, the user space, the images
-
-Made as the next commits of this repository land: `docker/build.sh loader`; `uefi/` (Mu-Silicium on its pinned revision,
-patched, built); `darwin/` (the libraries and the tools of ours); `tools/` (the small root image and the system image of an
-IPSW of yours; the place on the tablet; the package).  The CI ([.github/workflows/build.yml](.github/workflows/build.yml))
-does all of it from a bare runner once it is complete.
-
-## 3. The UEFI
+## 4. The UEFI
 
 ```sh
-uefi/apply.sh                   # Mu-Silicium at uefi/BASE into build/Mu-Silicium: the overlay, the three patches, the drivers, the DSDT
+uefi/apply.sh                   # Mu-Silicium at uefi/BASE into build/Mu-Silicium, its submodules at their commits: the overlay, the three patches, the drivers, the DSDT
 uefi/build.sh                   # the firmware in the container: build/uefi/{SILICIUM_UEFI.fd, BootShim.bin, device-tree.dtb}
 ```
 
-Not yet run from this repository (2026-12-21): the scripts carry the steps the port's workspace built it by; the first run is the
-next commit's.
+`HAKIOS_MU=DIR` names a checkout of Mu-Silicium to clone from instead of GitHub; `HAKIOS_MU_NOSUBMODULES=1` (the CI's check)
+makes the tree without them, the patches alone.
+
+The firmware is built by the clang-20 the kernel is built by, the container's one toolchain.  It is not the firmware the tablet
+ran before this repository (2026-12-04, built by LLVM 18: another compiler makes every module another).  This one ran on the
+tablet on 2026-12-21 -- the loader on USB six seconds after `fastboot boot`, the kernel's run, Android back -- and the CI's
+release carries it.  (Built by LLVM 18 instead, the same sources give the older firmware module for module, all 45: that is how
+the sources kept here were told to be its.)
+
+## 5. The images
+
+```sh
+docker/build.sh image           # every step below, in this order
+docker/build.sh image small boot   # or the steps named
+```
+
+| Step | What comes out |
+| --- | --- |
+| `unpack` | `build/ios26/`: the IPSW (`IPSW=FILE`, or the one under `build/ipsw/`) unpacked by the tree's `darwin/tools/unpack.sh` -- 26 GB; the dyld shared cache through pacstrip |
+| `loader` | The loader with the identity of the IPSW's device tree (`arch/arm64/boot/loader.efi` of the tree) |
+| `libraries` | `build/ios26/obj/`: the libraries the kernel inserts into processes (`darwin/userland/inj26.sh`, at the addresses of the IPSW's own dyld cache), and the VideoToolbox plug-in of the Iris decoder, AV1 by dav1d (`vt26.sh`) |
+| `small` | `build/ios26/root26-darwin.apfs`: the small image (`/hakios`) -- our programs, the libraries, the tablet's firmware as `/fw` (`firmware/`, and the sensors' registry of a tablet under `build/firmware-tablet/` when `firmware/pull.sh --write` has read it), the jobs (`tools/rc.jobs`); the kernel's first root on this tablet, its `/sbin/launchd` stage0dsu |
+| `system` | `build/ios26/system.apfs`: the system volume of the IPSW, pruned, with our launchd jobs |
+| `camera`, `small` | The identity's camera resources off the system volume (`tools/camera-resources.py`), into the small image |
+| `boot` | `build/image/`: `boot.img` and `u880.payload` (`tools/boot-image.py`): `SECS=`, `BOOT_ARGS="--boot-arg NAME=VALUE ..."` |
+
+[tools/README.md](tools/README.md) says each in detail.
+
+## 6. The package, and the tablet
+
+```sh
+tools/hakios-pin/build.sh       # the launcher's program for the tablet, in the container
+./package.sh                    # dist/hakios-u880-<version>/ and its zip: what a boot is made of, the launcher, a README
+```
+
+Then the launcher, from the release directory: `python3 hackios.py check`, `put system.apfs` (once an image), `boot`.
