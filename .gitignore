@@ -1,0 +1,29 @@
+# what the builds make: never committed (the kernel's tree, XNU and its dependencies, the images, the package)
+/build/
+__pycache__/
+*~
+*.pyc
+
+# a tablet's own data, read by firmware/pull.sh --write into build/ (never kept): its sensors' registry, its calibration
+
+# Apple's files: an IPSW, what is unpacked from it, an identity made from one
+*.ipsw
+*.im4p
+*.aea
+*.dmg
+*.apfs
+DeviceTree*.bin
+identity.bin
+BuildManifest.plist
+
+# what the builds make of the UEFI and the kernel's tools (the tablet's own drivers and its device tree, kept under uefi/, are not
+# build products: they are in)
+*.fd
+*.img
+*.efi
+*.payload
+*.dtb
+!/bin/
+!uefi/binaries/**
+!uefi/overlay/**
+!uefi/acpi/**

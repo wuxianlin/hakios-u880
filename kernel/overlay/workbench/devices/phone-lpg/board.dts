@@ -1,0 +1,29 @@
+/dts-v1/;
+
+// A test phone whose light is an LCD's: a PWM of one of the PMICs (Qualcomm's LPG) out on one of the SoC's pins,
+// on the made-up chip of phone-keys (soc.dtsi beside this file, copied from it: its arbiter and its pins).
+// The LPG's words are those of an SM7675 tablet as Android's driver leaves them. workbench/backlight_driver_test.c
+// runs the kernel's driver against it.
+/ {
+	name = "phone-lpg";
+	description = "Test phone, an LCD lit by a PWM of a PMIC";
+	soc = "soc-test";
+
+	features = <>;
+
+	backlight {
+		type = "lpg";
+		lpg = <0xb300>;                // on the bus's fourth chip
+		lpg-slave = <3>;
+		lpg-gpio = <0x390>;            // that PMIC's ninth GPIO: 0x88 + 9 - 1
+		lpg-gpio-pwm = <0x02>;
+		lpg-gpio-pull = <0x05>;
+		lpg-gpio-constant = <0x80>;
+		min = <1>;
+		max = <480>;
+		restore = <480>;
+		size-clk = <0x07>;
+		pre-div = <0x02>;
+		type-config = <0x20>;
+	};
+};

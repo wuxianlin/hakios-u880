@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- wifid's access check (wifid 0x10001c46c): SecTaskCopyValueForEntitlement(task, "com.apple.wifi.manager-access") must be a Boolean true -->
+	<key>com.apple.wifi.manager-access</key>
+	<true/>
+	<!-- MobileWiFi's client side names the same entitlement ("Failed to open connection to WiFi Manager (EPERM), missing ...") -->
+	<!-- CoreWiFi knows these two; not required by the code read, harmless if the kernel does not validate entitlements -->
+	<key>com.apple.wifi.bypass-location-services</key>
+	<true/>
+	<key>com.apple.private.corewifi</key>
+	<true/>
+</dict>
+</plist>
