@@ -1,0 +1,422 @@
+/dts-v1/;
+
+// The U880: a Snapdragon 7+ Gen 3 (SM7675, "cliffs") tablet with an 8.3" 1600 x 2560 BOE panel (video mode, 144 Hz).
+// This package is the port's own (hakios-u880/devices/u880, brought into the HakiOS checkout by make-efi.sh): what
+// OpenCore drafted from the tablet's device tree (opencore dump --root: out/u880/dump/dtb/android.dts), and what
+// has been seen on the tablet since, written here. Drivers are listed in features once their data is complete and
+// their driver is to be tried (drivers.md in this directory says what was found of each part).
+/ {
+	name = "u880";
+	description = "U880";
+	soc = "sm7675";
+
+	// The touch screen: a Novatek NT36523N on I2C (seen in Android: /sys/bus/i2c/devices/6-0062/tp_info "TP IC:
+	// NT36523N", firmware 248, 0..1599 x 0..2559); the keys, the flashlight, the
+	// Wi-Fi radio and the audio DSP, whose data is complete and whose drivers are to be tried on the tablet next.
+	// Not yet: the speakers and the microphones (their pins are the audio subsystem's own, and this DSP speaks
+	// AudioReach: drivers.md), the GPU (a gen7 of a family this kernel has no driver for yet: its clock controller's
+	// and the GCC's registers are read from the tablet's own clock modules, drivers.md) and the sensors.
+	// cpufreq-epss (2026-12-06, run 158 said "this board's board.dts lists no \"cpufreq-epss\"" with cpufreq=1: the feature
+	// was missing here, and with it the driver; seen 2026-12-07, run 159): the three groups of the SoC file's cpufreq { },
+	// 0x17d91000, 0x17d92000, 0x17d93000 -- three A520, four A720, one X4 -- asked for their top rows and then by their
+	// load (cpu_gov): 1900, 2611 and 2803 MHz, the last two where the boot loader had left them. The board's arguments
+	// still say cpufreq=0: the runs that want it add cpufreq=1.
+	// ddr-rpmh (2026-12-07): a vote for the memory's bandwidth through RPMh (boot-arg ddr=2, with cpufreq=1), on the three
+	// bus clock managers the SoC's command database has for the 3D core's table -- MC0 (0x50000: the memory's clock), SH0
+	// (0x50004: the shared hub before it) and ACV (0x50068: the memory kept on for this processor) -- as Linux's interconnect
+	// driver casts for a busy GPU; given back to ddr_rest (1024) on the way out. The board's arguments leave ddr at what
+	// the image's configuration says (0): the runs that want the vote add ddr=2.
+	features = "cpufreq-epss", "touch-nvt", "buttons-pmic", "torch-pm8350c", "wifi-wcn6750", "bluetooth-wcn-uart", "battery-uefi",
+	           "adsp", "speaker-aw88261", "ddr-rpmh", "display-scan", "haptic-pmic-ldo", "mic-wcd939x", "video-iris", "camera-sm7675";
+
+	// The panel's light: an LCD's, a PWM of the PMXR2230 (Qualcomm's LPG at pwms@eb00 of qcom,pmxr2230@1), out on that
+	// PMIC's own GPIO9 (its pinctrl@8800, the display's "lcd_backlight_ctrl" group: pins "gpio9", function "func1" -- not
+	// the SoC's gpio9, which is the second serial engine's I2C clock and nothing here). The words are those two are left
+	// with as Android's driver has them, read from the PMIC in Android (2026-12-03) at the light's full, dim and off:
+	// the LPG's setup words are the same in all three, its value (0xEB44/45) is 0x1e0 at full and 0 off, with the type
+	// configuration (0xEB43) 0x20 and the enable (0xEB46) 0x80 only while on; the GPIO's output source is the LPG
+	// (0x9044 = 0x02) with no pull (0x9042 = 0x05). As the boot loader leaves that GPIO its output is a constant high
+	// (0x9044 = 0x80): the light full on whatever the LPG says -- which is why it could neither be dimmed nor put out
+	// before the driver made the GPIO the PWM's.
+	backlight {
+		type = "lpg";
+		lpg = <0xeb00>;                // pwms@eb00 of qcom,pmxr2230@1
+		lpg-slave = <1>;
+		lpg-gpio = <0x190>;            // that PMIC's GPIO9: slave 1, 0x88 + 9 - 1
+		lpg-gpio-pwm = <0x02>;         // 0x9044: DIG_OUT_SOURCE_CTL, the LPG the source ("func1")
+		lpg-gpio-pull = <0x05>;        // 0x9042: DIG_PULL_CTL, none ("bias-disable")
+		lpg-gpio-constant = <0x80>;    // 0x9044 as the boot loader leaves it: the output a constant high
+		min = <1>;
+		max = <480>;                   // 0x1e0: the value at full brightness, as Android leaves it
+		restore = <480>;
+		size-clk = <0x07>;             // 0xEB41
+		pre-div = <0x02>;              // 0xEB42
+		type-config = <0x20>;          // 0xEB43
+	};
+
+	// The touch controller, for the feature "touch-nvt" (drivers/board/nvt.c): the device tree's
+	// /soc/qcom,qupv3_0_geni_se@ac0000/i2c@a90000/novatek@62 -- the bus is qupv3_se4 (gpio16 data, gpio17 clock,
+	// both pulled up), the chip's reset is gpio128 and its interrupt gpio129 (pmx_ts_active: both pulled up), its
+	// 7-bit address 0x62 (the one its reset command takes; its registers are read at the family's firmware address,
+	// 0x01, and never at this one: what is read there comes back 0xAA). Its supplies: none of this driver's to switch
+	// (below). It runs its
+	// firmware from its own flash after a reset (Android's probe uploads none -- it re-writes the flash once its
+	// checksum differs, then runs it). Ten fingers, the panel's own points.
+	touch-i2c {
+		sda = <16>;
+		scl = <17>;
+		interrupt = <129>;
+		reset = <128>;
+		address = <0x62>;
+		contacts = <10>;
+		coordinates = <1599 2559>;
+		// Its supplies: none of this driver's to switch. The stock tree's node names none and Linux has no consumer of
+		// L11 or L16 (the PMXR2230's, 1.8 V and 2.9 V): in Android both are on from the boot chain on (the hardware
+		// registers say so: 0xCB46 and 0xD046 = 0x80, 2026-12-03) and the hakios chain leaves them off, and the chip
+		// answers the same either way (2026-12-05: runs 30 to 32 asked them of nobody and runs 33 to 36 had them on).
+		// Its only supply is the panel's vddio. (Until 2026-12-05 this block voted for both: the chip's silence was
+		// laid to their being off, and was the first bit of every transaction on the bus, drivers/board/i2c_gpio.h.)
+		// Its firmware: the tablet's own file (/vendor/firmware/novatek_ts_fw_u880.bin, 192 KB in 48 blocks of 4 KB, the last
+		// ending in NVT), in the small image's fw/ (firmware/u880/fw/). The chip boots a firmware from a flash of its own,
+		// and Android's driver reads that flash's checksums at every boot (Check_CheckSum_ISP: "RD_Filechksum[0]=0x9EA5,
+		// WR_Filechksum[0]=0xA71B, firmware checksum not match" each time) and writes the file again through the chip's
+		// boot loader; with boot-arg nvt_fw the same is done here (drivers/board/nvt.c, nvt_report.h).
+		firmware = "novatek_ts_fw_u880.bin";
+	};
+
+	// The keys, for the feature "buttons-pmic": a peripheral is SPMI slave << 8 | the high byte of its registers.
+	// From the tree: pon_hlos@1300 of the PMK8550 (qcom,pmk8550@0 on /soc/qcom,spmi@c42d000, the arbiter's first
+	// bus) has pwrkey (qcom,pmk8350-pwrkey, linux,code 0x74 KEY_POWER) and resin (qcom,pmk8350-resin, 0x72
+	// KEY_VOLUMEDOWN): power on KPDPWR_N, volume down on RESIN_N. Volume up is gpio_key/vol_up (linux,code 0x73) on
+	// GPIO6 of the PMXR2230 (qcom,pmxr2230@1, its pinctrl@8800: 0x88 + 6 - 1), pulled up, the other way round
+	// from the OnePlus 13: no swap.
+	buttons {
+		pon = <0x013>;
+		pon-name = "the PMK8550's power-on block";
+		volume-up = <0x18d>;
+		volume-up-name = "GPIO6 of the PMXR2230";
+	};
+
+	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): rtc@6100 of the PMK8550 (qcom,pmk8350-rtc,
+	// reg-names "rtc", "alarm"), the layout board/rtc.c knows.
+	rtc {
+		peripheral = <0x061>;
+		name = "the PMK8550's RTC";
+	};
+
+	// The flashlight, for the feature "torch-pm8350c": qcom,camera-flash1's sources are the LEDs of
+	// qcom,pmxr2230@1/qcom,flash_led@ee00 (compatible qcom,pm8350c-flash-led: the module the driver knows), and
+	// that PMIC's temperature alarm, pmxr2230-temp-alarm@a00: each SPMI slave << 8 | the high byte of its registers.
+	torch {
+		flash = <0x1ee>;
+		alarm = <0x10a>;
+	};
+
+	// The vibration motor, for the feature "haptic-pmic-ldo": a vibrator-LDO of the PM7550BA (qcom,pm7550ba@7/
+	// qcom,vibrator@df00, compatible qcom,qpnp-vibrator-ldo), as SPMI slave << 8 | the high byte of its registers; the
+	// voltage is Android's (qcom,vib-ldo-volt-uv <3000000>, here in mV), and its node says qcom,disable-overdrive (no
+	// overdrive here). Read from the tablet in Android on 2026-12-09; Android's driver: leds-qpnp-vibrator-ldo.ko,
+	// /sys/class/leds/vibrator (activate, duration, vmax_mv 3000).
+	vibrator {
+		ldo = <0x7df>;
+		mv = <3000>;
+	};
+
+	// The Wi-Fi radio: a WCN6750 (qcom,wcn6750, Android's icnss driver) on the SoC's own Wi-Fi DSP, the WPSS
+	// (remoteproc-wpss@9bb00000, "qcom,cliffs-wpss-pas"), whose signed image, qca6750/wpss.mdt and its parts, goes
+	// into the DSP's reserved memory, wpss_region@9bb00000 (25 MiB; the image ends at its last byte). Android's log:
+	// "remote processor 9bb00000.remoteproc-wpss is now up", "wlan major(474) initialized".
+	//   pins      the node's qcom,wl-reset-gpio (the radio's enable), qcom,bt-reset-gpio and qcom,bt-sw-ctrl-gpio
+	//   supplies  vdd-cx-mx, vdd-1.8-xo and vdd-1.3-rfa: the PMXR2230's S3, S1 and S2, by their names in RPMh's
+	//             command database (rpmh-regulator-smpb3/-smpb1/-smpb2 under the application processor's drv@2)
+	//   the files, as tools/mkroot.sh lays them into the small image's /fw from fw-wifi/: the radio's board data
+	//   (bdwlan.elf; the bdwlan.bNN and .eNN beside it are other boards' -- Android's driver picks by the board
+	//   id, the default file is what it falls back to) and the regulatory database (regdb.bin)
+	wifi {
+		radio-model = <0>;
+		dsp-memory = <0x9BB00000>;
+		dsp-memory-size = <0x01900000>;
+		pins = <35 156 80>;
+		supplies = "smpb3", "smpb1", "smpb2";
+		board-data = "bdwlan.elf";
+		regdb = "regdb.bin";
+		// With wifi_irq=1: the radio raises an interrupt by writing the GIC's register at 0x17110040 (the tree's
+		// qcom,pcie0_msi@0x17110040: reg-names "msi_addr" of qcom,wcn6750), and its interrupts are SPI 768 to 799. The driver's
+		// own are the first phone's, 0x17a10040: with those the tablet was reset at the radio's first interrupt (2026-12-05, run 62).
+		msi-register = <0x17110040>;
+		first-spi = <768>;
+		// The DSP's SMP2P pair in the shared memory is the driver's own, nothing to say here: its item 617 (the DSP's,
+		// with "slave-kernel"), ours 616 (with "master-kernel"), its crash reason's 626. The tree's qcom,smp2p-wpss has
+		// qcom,smem = <0x269 0x268>, and the binding says: "Two identifiers of the inbound and outbound smem items used for
+		// this edge" -- the DSP's first; mainline's cliffs_wpss_resource has crash_reason_smem = 626. (2026-12-05: read
+		// the other way round once; run 52 showed which is whose.) The DSP's own two rails (cx.lvl, mx.lvl) the driver
+		// asks for at 384 while it boots, as mainline's qcom_pas_start() does.
+	};
+
+	// Bluetooth: the WCN6750's, over the SoC's high-speed UART (qcom,wcn6750-bt): qupv3_1_geni_se@8c0000's SE2,
+	// qup_uart@888000 (the tree's hsuart0; its pins' "qup1_se2"). The engine's clocks are in the GCC as the vendor's
+	// gcc-cliffs.ko numbers them (read from that module of the vendor_boot ramdisk, 2026-12-03):
+	//   gcc_qupv3_wrap_1_m_ahb_clk (CBCR 0x23150, vote bit 2), gcc_qupv3_wrap_1_s_ahb_clk (0x23154, bit 1),
+	//   gcc_qupv3_wrap1_s2_clk (0x1e274, bit 6), gcc_qupv3_wrap1_s2_clk_src (CMD_RCGR 0x1e280), and the wrapper's
+	//   core_2x and core (bits 3 and 0 of the same vote register, 0x52010)
+	//   pins      gpio40 (CTS), 41 (RTS), 42 (TX), 43 (RX), function 1 (qup1_se2_l0..l3: each pin's first alternate
+	//             function, as pinctrl-cliffs.ko has it); the controller's enable is the SoC's gpio156 (the tree's
+	//             qcom,bt-reset-gpio), its sw-ctrl gpio80
+	//   supplies  the radio's own, as the Wi-Fi node's, by their names in RPMh's command database (the PMXR2230's S3,
+	//             L7, S1 and S2, the PMR735A's S3), at the least voltages the tree's qcom,bt-vdd-*-config ask for (what
+	//             Android's driver requests): smpb3 968 mV (aon, dig, rfacmn, rfa-0p8: four consumers of one rail, all
+	//             968 to 1040), ldob7 1800, smpb1 1856, smpb2 1256, smpe3 1600 (its node names it 2p2, its config 1.6 to
+	//             2.4 V); no RF clock of its own (it shares the radio's)
+	//   the files  msbtfw12.mbn and msnv12.bin of /vendor/bt_firmware/image, in the small image's fw/
+	bluetooth {
+		serial-engine = <0x888000>;
+		wrapper = <0x8c0000>;
+		clocks = <0x23150 0x23154 0x1e274>;
+		clock-source = <0x1e280>;
+		vote-register = <0x52010>;
+		votes = <3 0 2 1 6>;
+		uart-pins = <40 41 42 43>;
+		uart-function = <1>;
+		enable-pin = <156>;
+		sw-ctrl = <80>;
+		// In the order the stock's own power driver and Linux's hci_qca bring them up (the running tree's qcom,wcn6750-bt node:
+		// vddio L7B 1.8 V; S3B 0.968 V for aon, dig, rfacmn and rfa-0p8; S1B 1.856 V for rfa1; S2B 1.256 V for rfa2; S3E
+		// 1.6 V for ipa-2p2): io first, the rest after it.
+		supplies = "ldob7", "smpb3", "smpb1", "smpb2", "smpe3";
+		supply-mv = <1800 968 1856 1256 1600>;
+		firmware = "fw";
+		rampatch = "msbtfw12.mbn";
+		nvm = "msnv12.bin";
+		// What this controller needs of its bring-up (seen on the tablet, 2026-12-06, runs 66 to 76): asked for its version
+		// first, the engine set up and tried on its own loopback while the controller is held in reset -- as Linux's hci_qca
+		// and the kernel's own board/bt_wcn6750.c have a WCN6750 --, for its ROM answers no HCI_Reset (nine runs asked it,
+		// rightly at 115200 baud in the last three); and its 32 kHz sleep clock, PMK8550 GPIO3 (each GPIO of a PMIC a
+		// peripheral of its own: 0x0ba), made the clock's output before any supply, as the stock's device tree has it by a
+		// hog (alt_sleep_clk_default under qcom,pmk8550@0's pinctrl@b800; under this kernel it was found an input with a
+		// pull-down).
+		ask = "version";
+		sleep-clock = <0x0ba>;
+	};
+
+	// The audio DSP, for the feature "adsp": remoteproc-adsp@03000000 ("qcom,cliffs-adsp-pas"), its image in
+	// adspslpi_region@9d400000 (50 MiB; the image, bss included, ends at the region's last byte). This DSP is
+	// loaded with a device tree of its own first, adsp2_dtb.mdt into q6_adsp_dtb_region@a0600000, then with
+	// adsp2.mdt (Android's log: "adsp_load_fw: Load ADSP with fw name adsp2.mdt"), and its audio services are
+	// AudioReach's (gpr, spf_core, q6prm under the node's glink-edge), not APR's. The loading and the audio services
+	// are the reference port's (drivers/board/adsp.c of its kernel, taken over): the device tree's image first, into
+	// q6_adsp_dtb_region@a0600000 (0x80000 bytes; TrustZone's image 0x24: mainline's cliffs_adsp_resource, dtb_pas_id),
+	// then the DSP's; the files under Android's own names (drivers.md, "The audio DSP").
+	// The speakers: two Awinic AW88261 smart amplifiers (aw882xx_smartpa@35 "Left" and @34 "Right", their configuration
+	// /vendor/firmware/aw882xx_acf.bin: firmware/u880/fw/aw882xx_acf.bin) on the SoC's serial engine 11 as I2C
+	// (qupv3_se11_i2c@88c000: gpio44 the data line, qup1_se3_l0, and gpio45 the clock, qup1_se3_l1, both pulled up as the
+	// stock's active state has them), fed by the primary MI2S of the audio subsystem's VA block, which the audio DSP drives
+	// (adsp { } audio = "apm"): the stock's own configuration (resourcemanager_cliffs_qrd.xml) names MI2S-LPAIF_VA-RX-PRIMARY,
+	// 48 kHz, two channels, 16 bits.  The interface's pins are the LPASS pin controller's own (lpi_pinctrl@6e80000: gpio6 the
+	// bit clock, gpio7 the word select, gpio8 and gpio9 the data lines -- i2s1_clk, i2s1_ws, i2s1_data, outputs high, 8 mA,
+	// no pull), as the mainline port has them too; their function numbers are the ones its pinctrl-lpass-lpi writes -- the function's place in the pin's own
+	// list (lpi_gpio_set_mux(): i2s1_clk on gpio6 is 2, i2s1_ws on gpio7 2, i2s1_data on gpio8 and gpio9 2), not the driver's
+	// indexes of its functions, 11, 13 and 12 -- written so from run 84 to run 94, the pins were muxed to other functions, and
+	// no bit clock came to the pads while the DSP drove it (2026-12-06).  What the sink is, is
+	// mainline's topology for this tablet (U880.m4): LPAIF_INTF_TYPE_VA (3), I2S_INTF_TYPE_PRIMARY (0), SD_LINE_IDX_I2S_SD1
+	// (2), S16_LE; its card holds the LPASS macro and dcodec votes and LPASS_CLK_ID_VA_CORE_MCLK (56) from its probe, and asks
+	// no clock of the interface's: the DSP starts the bit clock (48000 x 2 x 16 = 1.536 MHz) with the stream, half a second to a
+	// second after the graph (the port's patch 0014, whose driver tries the amplifiers' start until then).
+	speaker {
+		sda = <44>;
+		scl = <45>;
+		addresses = <0x35 0x34>;
+		sound-pins = <6 7 8 9>;
+		sound-pins-lpi;
+		sound-functions-lpi = <2 2 2 2>;
+		sound-outputs = <1 1 1 1>;
+		graph = "mainline";
+		bit-width = <16>;
+		i2s-clock = <0>;            // not asked of the resource manager, as mainline's card for this tablet asks none: the DSP starts the bit
+		                            // clock with the stream.  (The stock's machine driver asks CLOCK_ID_QUI_MI2S_IBIT, the resource manager's 0x10b, at
+		                            // 48000 x 2 x 16 for this stream, and the resource manager takes that ask too: runs 94 and 95.)  Either way the
+		                            // amplifiers lock at the first try and the tone plays; the board keeps mainline's way (run 96).
+		lpaif = <3 0>;
+		data-line = <2>;
+		island-clock = <56>;           // LPASS_CLK_ID_VA_CORE_MCLK (mainline's binding's number: asked of the resource manager as its
+		                               // own, 0x307, as mainline's q6prm does), held as mainline's card holds it
+		sound-window = "kernel";       // the periods the DSP reads are the kernel's own memory behind 0x10000000 for it (the stock's
+		                                // qcom,iommu-dma-addr-pool of qcom,msm-audio-ion), not the shared memory's second megabyte:
+		                                // this tablet's table of partitions fills that (0x81d01000 to 0x81eff000: there it is the
+		                                // apps-modem partition), seen with wifi_step=5
+	};
+
+	adsp {
+		firmware = "fw";
+		memory = <0x9D400000>;
+		memory-size = <0x03200000>;
+		dtb-memory = <0xA0600000>;
+		dtb-memory-size = <0x00080000>;
+		dtb-pas = <0x24>;
+		audio = "apm";
+		file = "adsp2.mdt";
+		dtb-file = "adsp2_dtb.mdt";
+		// The battery manager behind the DSP -- its fuel gauge, its charging -- has its properties by number, and the
+		// numbers are its firmware's.  This firmware's are Linux's own (qcom_battmgr.c: BATT_TEMP 12, BATT_CHG_COUNTER 14,
+		// BATT_CYCLE_COUNT 15, BATT_CHG_FULL_DESIGN 16, BATT_CHG_FULL 17), as the mainline port found too (its patch
+		// "battmgr-u880-standard-property-ids-units": none of the Xiaomi Uke's three quirks is here).  Read with battmgr=2
+		// on the tablet (2026-12-06, run 80) against Android at the same moment: 12 says 3200 where its temp says 320;
+		// 14 says 7608432 where its charge_counter says 7640000; 15 its cycle_count, 1; 16 its charge_full_design,
+		// 7613000; 17 its charge_full, 7613000 there and then.  18 is the model's name, a string (no answer to a get of a
+		// word).  The charge is counted in uAh: no charge-counter-divisor.
+		battery-temp = <12>;
+		battery-charge = <14>;
+		battery-cycles = <15>;
+		battery-design = <16>;
+		battery-full = <17>;
+	};
+
+	loader {
+		fb-base = <0xE3940000>;       // the device tree's splash region (cont_splash_region, 0xe3940000 + 0x2b00000)
+		// The firmware carries Qualcomm's charger drivers: XBL's PmicGlinkDxe, QcomChargerDxeLA and ChargerExDxe are in
+		// the tablet's Mu-Silicium build and ConnectAll starts them (uefi/README.md), so the loader finds their two
+		// protocols where the reference port's phones have them -- with battery=1 it polls them on core 0 and the kernel
+		// reads the battery through that cache (drivers/board/battery.c). Not yet run on the tablet: the first run says
+		// "battery: ChargerEx=.. QcomCharger=.. init=.." and what the first reading is.
+		uefi-charger;
+	};
+
+	// The firmware's framebuffer reservation is the device tree's splash_region (cont_splash_region, 0xe3940000 + 0x2b00000:
+	// 43 MB, three frames of 1488 x 2266 and more): frames shown by address, not copied (MiniIOMobileFramebuffer.cpp,
+	// flipStart(): the pipe's SRC0_ADDR and the control path's flush; needs scanout-pipe and ctl0 in the SoC file's
+	// display { }). The firmware's buffer alone is the hypervisor's; the others are the kernel's, in one piece below 4 GB.
+	screen {
+		statusbar-leading-shift = <0>;     // none: the tablet's front camera is no hole at the top left
+		flip-region = <0x2b00000>;
+	};
+
+	// Its microphone (2026-12-10): the WCD9395 codec's analog one. The tablet's own tree declares SoundWire DMICs on the codec's bus,
+	// but in Android none is on it (/sys/bus/soundwire/devices: the two masters and the codec's two halves alone), and the vendor's
+	// mixer paths (/vendor/etc/audio/sku_cliffs/mixer_paths_cliffs_qrd.xml) record "handset-mic" and "speaker-mic" from "amic1":
+	// AMIC1 on MIC BIAS1 (1800 mV, the tree's qcom,micbias1-microvolt) into ADC1, its sample on the TX master's port 2 channel 1
+	// ("ADC1 ChMap" SWRM_TX2_CH1), into decimator 2 from SWR_MIC4, and out of the codec DMA interface TX_CODEC_DMA_TX_3 (the
+	// tree's "WCD Capture": its cpu dai 0x78 is TX_CODEC_DMA_TX_3 in the binding, the LPAIF RXTX block's interface 4. Taken
+	// for TX_CODEC_DMA_TX_0, interface 1 until 2026-12-12: the DSP took the graph and no read ever came back (run 363). The codec
+	// hangs off the SoundWire master at 0x6d30000 (the
+	// tree's soundwire@6d30000, v2.0.0: 50 rows and 16 columns), its reset on one of the subsystem's own pins, 12, the bus's
+	// pins 0 (the clock), 1, 2 and 14, its supplies L7B (ldob7, 1.8 V) and BoB (bobb1). The card's own asks of the resource
+	// manager are the two votes (LPASS_HW_MACRO_VOTE, LPASS_HW_DCODEC_VOTE) and VA_CORE_MCLK (0x307), the TX macro's
+	// TX_CORE_MCLK (0x30c): 19.2 MHz. The codec is on the bus as device 1, ID 0xe01170223, CHIP_ID1 1 (run 363); the reads come
+	// back since the interface was made 4 (run 456). What Darwin's path is made by is the driver's own, darwin_analog
+	// (mic_reach.c: run 457's one combination of the sweep) -- the numbers the stock driver of the SM8750 writes for the bus, and
+	// SWR_MIC0 into decimator 0 --, not the stock's decimator 2 and SWR_MIC4, which the properties below say and which the driver
+	// does not read: of the node it takes the reset, the supplies and the bias (drivers.md, "The microphones").
+	mic {
+		codec-reset = <12>;          // reset-gpios of the codec: lpass_tlmm 12, active high
+		codec-reset-lpi = <1>;       // ... one of the subsystem's own pins (lpass { } lpi), not the SoC's
+		analog = <1>;                // the codec's analog microphone: AMIC1 into ADC1 (no DMIC of the board's: bottom and back unsaid)
+		dec = <2>;                   // decimator 2 of the TX macro reads it (the vendor's "amic1": TX DEC2 MUX SWR_MIC, SWR_MIC4)
+		lpaif = <1>;                 // the codec DMA interface: the LPAIF block (1: RXTX) ...
+		intf = <4>;                  // ... and the interface in it (TX_CODEC_DMA_TX_3: 4)
+		prm-cores = <1 2>;           // the resource manager: the hardware cores, LPASS (1) and DCODEC (2): the card's "macro" and "dcodec"
+		prm-clocks = <0x307 19200000 0x30c 19200000>;   // ... and its clocks: VA_CORE_MCLK and TX_CORE_MCLK at 19.2 MHz
+		codec-supplies = "ldob7", "bobb1";   // the codec's supplies by their RPMh names (L7B and BoB: 1.8 V, 3.3 V), and
+		codec-supply-mv = <1800 3300>;        // ... their voltages in mV
+		bias-mv = <1800>;            // the voltage of the codec's MIC BIAS1 as the stock has it (its tree: qcom,micbias1-microvolt); the
+	                             // driver's of itself is 2700 (until 2026-12-12 said by hand in every run: mic_bias_mv=1800)
+	};
+
+	// Its two cameras (2026-12-12; drivers.md "The cameras"): as the mainline port's dts/u880.dts has them of the stock's. The
+	// sensors are fed by a PM8010M's LDOs, voted for through RPMh (its pm8010m_l1 to l7: "ldom3 2800mV"), and switched by the
+	// SoC's own pins; there is no PM8008, so pmic-pins and pmic-reset are left out. The reset and the power-down pins are active
+	// low in the port's tree (flags = 1), so physical high is on and physical low is off (Linux's ov13b10.c and gc05a2.c drive
+	// them so). MCLK0 on gpio64 (cam_mclk, function 1) for the back one (19.2 MHz, the crystal's own), MCLK4 on gpio68
+	// (cam_aon_mclk4, function 1) for the front one (24 MHz in the stock and in Linux: of PLL2, camcc's cam_cc_mclk4_clk_src).
+	// The sensors' tables are made of the stock's own module files (components/camera/tools/camsensor5.py) or of Linux's drivers
+	// for them (components/camera/tools/cammainline.py): the same registers, apart from the back one's PLL (the stock's crystal
+	// is 24 MHz, and its MCLK here 19.2). The front one's reset and power-down, gpio3 and gpio2, are pads an eGPIO can take over
+	// on this SoC (board/tlmm.h): the driver writes them through gpio_output(), which keeps them this side's. The autofocus motor
+	// of the back one, a DW9714 at 0x0c on its bus (the PM8010M's L7, "ldom7 2800mV"), is driven since 2026-12-17: two bytes a
+	// position, as Linux's dw9714.c has it (drivers.md "The cameras").
+	camera {
+		test-sensor = "back";
+		darwin-sensor = "back";
+		darwin-front = "front";
+
+		sensor@0 {
+			name = "back";
+			chip = "OV13B10";
+			cci = <0 0>;
+			pins = <70 71>;
+			reset = <15>;
+			pwdn = <6>;
+			mclk = <0>;
+			mclk-pin = <64>;
+			csiphy = <0>;
+			vana = "ldom3 2800mV";
+			vdig = "ldom1 1200mV";
+			vio = "ldom5 1800mV";
+			focus-motor = "dw9714";
+			focus-supply = "ldom7 2800mV";
+		};
+
+		sensor@1 {
+			name = "front";
+			chip = "GC05A2";
+			cci = <0 1>;
+			pins = <72 73>;
+			reset = <3>;
+			pwdn = <2>;
+			mclk = <4>;
+			mclk-pin = <68>;
+			csiphy = <4>;
+			vana = "ldom4 2800mV";
+			vdig = "ldom2 1200mV";
+			vio = "ldom5 1800mV";
+		};
+	};
+
+	// Its UEFI: Mu-Silicium ported for the tablet (devices/u880/uefi/), packed by tools/mkboot-v4.py for `fastboot boot`.
+	uefi {
+		fd-base = <0xA7100000>;      // UEFI_FD of the port's memory map
+		fd-size = <0x300000>;        // the size of SILICIUM_UEFI.fd
+		header-version = <4>;        // the boot image header its ABL takes
+		// What the firmware reserves for the payload, where its boot shim copies it (uefi/README.md: XNU_Payload of the
+		// memory map, 0xBFA00000): 64 MB, the firmware's own. (96 MB at 0xBDA00000 were tried on 2026-12-10, runs 355 to
+		// 358, and taken back the same day.) The payload of the boot image carries the kernel (packed with LZ4 by default,
+		// darwin-image.py: 20.5 MB become 10.7) and the small image when it all fits: 59.8 MB with the Wi-Fi DSP's image
+		// and the sensors' files; since 2026-12-10 the boot image's payload carries the loader alone, and the rest is
+		// sent over USB before the run (darwin-image.py --small-usb, dsu-run.sh: the loader's download area is this
+		// reservation less a megabyte). mkboot.py holds a payload to this many bytes; the loader is built with the same
+		// two numbers (docker/build.sh).
+		payload-max = <0x04000000>;
+	};
+
+	boot {
+		fastboot-product = "pineapple";   // what the tablet's ABL says it is (fastboot getvar product)
+		cpus = <8>;
+		// mic=4 (2026-12-12, after run 472): the codec's analog microphone is Darwin's built-in microphone (/dev/hakios-mic,
+		// drivers/board/mic_reach.c; the kernel listens only while a program has it open). Voice Memos recorded
+		// 9.4 s of silence in run 472 -- "the microphone is listened to (/dev/hakios-mic: No such file or directory)" -- for no
+		// chain said mic=4: only the runs that proved the microphone did. So it is one of the board's arguments of a plain run;
+		// it does nothing without the audio DSP's (adsp=1 sound=4), which the chains give.
+		// ufs=2 ufs_native=1 dsu_probe=1 (2026-12-16, after 701 to 713): the system image is not read into memory at a run. The loader
+		// finds where the image dsu-put.sh pinned in userdata lies (ufs=2: its page of version 4 names the 293 extents, and says that it
+		// keeps no core: it jumps into the kernel), and the kernel reads the image from the storage as a page of it is wanted, by its own
+		// UFS driver (ufs_native=1: drivers/board/ufshc.c, drivers/board/ufs.c) -- with the 4.4 GB of it no longer wired, and the boot as
+		// quick (NOTES-DESKTOP.md: "Where 701 to 713 stands"). dsu_probe=1: the first and the last 64 KB of the image read once at the
+		// start and their sums said, for the host to compare with its own. The small image's /sbin/launchd is then stage0dsu
+		// (mkios26small.py puts it), and dsu-run.sh does not ask for "oem dsu load" (DSU_RESIDENT=1: as before, read in and mounted
+		// from memory).
+		// ufs_var=1 var_store_dev=darwin_var (2026-12-17, after 724 to 729): the data volume is on the tablet's storage too. The kernel
+		// finds the pinned file /data/hakios/var by the liblp metadata of /metadata (ufs_var=1: drivers/board/ufs.c, the partition
+		// hakios_var beside the image's -- a second partition that dsu-var-put.sh writes, which makes and pins the file too), reads
+		// and writes it by its own UFS driver through its extents and nowhere else (the marker HAKIVAR1 in its last block is looked
+		// for before a write), and var_store keeps its two slots in it (var_store_dev=darwin_var: init/var_store.c, 8 GiB a slot):
+		// nothing of the data volume is carried by the host between runs, and dsu-run.sh takes the two files' maps again before every
+		// run. A chain of the old way (the archive in the loader's var disk) gives var_store_dev=md2 itself: of two boot-args of one
+		// name darwin-image.py keeps the last.
+		// klog=10 (2026-12-19, after 799, which stayed on its boot logo for seven minutes and took its log with the reset): the live log.
+		// The kernel's message buffer, as it stands, is written into the logdump partition by this kernel's own UFS driver while the
+		// run lasts -- every 10 s, every 5 s in the first two minutes (when boots fail), as the way out begins, and once more before the
+		// storage is let go (drivers/board/ufs.c, "the live log"; the partition's blocks 4096..4609, 16 MiB in, its own unit's, and
+		// nowhere else). A run that hangs, and is reset by hand, leaves its log after all: devices/u880/tools/logdump.sh reads it back
+		// from Android. klog=0: none (as on a board that does not ask).
+		bootargs = "-v", "cpus=1", "console_screen=1", "console_scale=2", "launchd_unsecure_cache=1", "thermal=0", "mic=4",
+		           "ufs=2", "ufs_native=1", "dsu_probe=1", "ufs_var=1", "var_store_dev=darwin_var", "klog=10";
+	};
+};

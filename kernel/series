@@ -1,0 +1,6 @@
+0001-u880-board-and-loader.patch
+0002-kernel-xnu-and-core.patch
+0003-storage-ufs-dsu-and-the-live-log.patch
+0004-gpu-adreno7-iokit-and-the-metal-plugin.patch
+0005-touch-wifi-bluetooth-sound-sensors-camera-drivers.patch
+0006-userland-tools-and-docs.patch

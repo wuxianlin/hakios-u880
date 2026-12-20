@@ -1,0 +1,29 @@
+/dts-v1/;
+
+// A test phone whose touch controller is a Novatek of the NT36xxx family on I2C: on two of the SoC's pins, at the
+// family's two addresses (the firmware's 0x01 and, for its reset command, the device tree's 0x62), ten fingers over a
+// tablet's panel, with no supply of its own (it is powered with the panel), its firmware's file named as the Alldocube
+// U880's is, on a made-up chip (soc.dtsi beside this file). For the test of that driver (workbench/touch_nvt_test.c).
+// The pins, the address and the coordinates are the Alldocube U880's.
+/ {
+	name = "phone-nvt";
+	description = "Test phone, its Novatek touch controller on I2C";
+	soc = "soc-nvt";
+
+	features = "touch-nvt";
+
+	backlight {
+		type = "soft";
+	};
+
+	touch-i2c {
+		sda = <16>;
+		scl = <17>;
+		interrupt = <129>;
+		reset = <128>;
+		address = <0x62>;
+		contacts = <10>;
+		coordinates = <1599 2559>;
+		firmware = "novatek_ts_fw_u880.bin";
+	};
+};

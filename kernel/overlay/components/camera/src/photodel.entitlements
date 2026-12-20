@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- photodel: the library's permission without asking (the microphone's is record_test's) -->
+	<key>com.apple.private.tcc.allow</key>
+	<array>
+		<string>kTCCServicePhotos</string>
+		<string>kTCCServicePhotosAdd</string>
+	</array>
+	<!-- ... and PhotoKit's own, by which the library lets a program let go of photographs without asking the user to allow it
+	     ("Allow photodel to delete 4 photos?", 780: photolibraryd's PLAssetsdConnectionAuthorization takes a client for PhotoKit's by any of
+	     com.apple.photos.bourgeoisie, com.apple.private.photos.allowmemorymutation and com.apple.private.photos.allowassetexpunge -- the
+	     iPad's 26.6.2, initWithConnection:daemonServices:), and the one by which what is in Recently Deleted is let go for good -->
+	<key>com.apple.photos.bourgeoisie</key>
+	<true/>
+	<key>com.apple.private.photos.allowassetexpunge</key>
+	<true/>
+</dict>
+</plist>

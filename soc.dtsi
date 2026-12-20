@@ -1,0 +1,233 @@
+/dts-v1/;
+
+// sm7675 (the Snapdragon 7+ Gen 3, "cliffs" in Qualcomm's device trees). Each value says where it comes from: the
+// tablet's device tree (opencore dump --root: out/u880/dump/dtb/android.dts).
+/ {
+	name = "sm7675";
+	description = "Qualcomm sm7675 (cliffs)";
+
+	platform {
+		io-base = <0x00400000>;      // HakiOS OpenCore: the window of the Snapdragon ports; check it
+		io-size = <0x3FC00000>;
+		gic-dist = <0x17100000>;     // /soc/interrupt-controller@17100000
+		gic-redist = <0x17180000>;   // ... its reg, second entry: 0x200000
+		gic-redist-size = <0x200000>;
+		gic-redist-stride = <0x40000>;   // ... its redistributor-stride: 256 KB a core, not the 128 KB GICR_TYPER
+		                                  // says (the walk into the second core's frames read the first core's
+		                                  // third: a synchronous external abort, cpus=8's panic of 2026-12-03)
+		ufs = <0x01D84000>;          // /soc/ufshc@1d84000 ("ufs_mem")
+		cores = <8>;                 // cpu@0..cpu@700: 3 x Cortex-A520 (capacity 1024), 4 x A720 (1690), 1 x X4 (1843)
+		core-shift = <8>;            // their MPIDR: 0x0, 0x100, ... 0x700
+		small-cores = <0x7>;         // the three of the 1024 capacity
+		psci = "smc";                // /soc/psci: arm,psci-1.0, method "smc"
+	};
+
+	// The cores' frequency hardware: /soc/qcom,cpufreq-hw (qcom,cpufreq-epss), its reg-names "freq-domain0..2"
+	// at 0x17d91000, 0x17d92000, 0x17d93000, 0x1000 each; the cpu@ nodes' qcom,freq-domain: cpu@0..200 the first
+	// (the three A520), cpu@300..600 the second (the four A720), cpu@700 the third (the X4). Seen on the tablet
+	// (2026-12-07, run 159, cpufreq=1): group 0 row 10 -> 13, 1900 MHz; group 1 row 17, the top, 2611 MHz, and group 2
+	// row 15, the top, 2803 MHz, as the boot loader had left them; "the rows' core counts 33333333333333" and
+	// "5555...": no row that Linux would leave out as turbo.
+	cpufreq {
+		block = "epss";
+		epss = <0x17D91000>;
+		epss-domain-size = <0x1000>;
+		domain-cores = <3 4 1>;
+	};
+
+	// The global clock controller: /soc/clock-controller@100000 (qcom,cliffs-gcc, reg 0x100000 0x1f4200). The
+	// branches' and sources' offsets are not in the tree (they are in Linux's gcc-cliffs.c, which nobody has here):
+	// the drivers that vote for a serial engine's clocks say what they need, and are not used until it is known.
+	clocks {
+		gcc = <0x00100000>;
+
+		// The display's clock controller: /soc/clock-controller@af00000 (qcom,cliffs-dispcc), the display block's power
+		// switch (mdss_core_gdsc) and the branch of its bus clock, as the stock tree's dispcc-cliffs.c has them. Read
+		// on the tablet (2026-12-05), under the boot loader's display: both on. Only read, by the touch screen's looks at
+		// the links (nvt_scan=N): the panel's light is the LPG's and its scan-out the boot loader's.
+		dispcc = <0x0AF00000>;
+		dispcc-mdss-gdscr = <0x9000>;
+		dispcc-mdss-ahb-cbcr = <0x80A4>;
+		// The bus clock of the display block's registers in the global clock controller (gcc_disp_ahb_clk: GCC_DISP_AHB_CBCR,
+		// read and turned on where off by hakios_display_scan_start(), bsd/dev/board/adreno.c). cliffs's own clock driver
+		// is built into the tablet's kernel (no gcc-cliffs.ko to read): 0x27004 is where Linux's drivers have it on every
+		// Qualcomm GCC of these years (sc7280, x1e80100, sm8750: gcc_disp_ahb_clk), and the template's for sm7325.
+		gcc-disp-ahb-cbcr = <0x27004>;
+	};
+
+	// The display's links: the two DSI controllers the panel hangs on and the display controller's interface that feeds
+	// them. qcom,mdss_dsi_ctrl0@ae94000 (reg 0xae94000 0x1000 ...) and qcom,mdss_dsi_ctrl1@ae96000: the second is 8 KB
+	// past the first, and each one's PHY 4 KB past it (dsi0_phy@ae95000, dsi1_phy@ae97000). ctrl0's third reg,
+	// 0xae36000 0x300, is the first interface (intf1) of qcom,mdss_mdp@ae00000 (ctrl1's, intf2, is at 0xae37000).
+	// Read only, by the touch screen's experiments with the links (nvt_scan=N); the panel's light is the LPG's.
+	// For frames shown by address (the board's screen { flip-region }; MiniIOMobileFramebuffer.cpp, flipStart()): the source
+	// pipe the firmware scans its framebuffer out through, its bit in the control path's CTL_FLUSH, and that control path
+	// -- of the same qcom,mdss_mdp@ae00000: qcom,sde-sspp-off's first (0x5000: a vig pipe, by qcom,sde-sspp-type), the
+	// flush bit of SSPP0, qcom,sde-ctl-off's first (0x16000); read in Android on the Alldocube U880 on 2026-12-07.
+	display {
+		dsi0 = <0x0AE94000>;
+		intf1 = <0x0AE36000>;
+		// The firmware scans its framebuffer out through two pipes: the panel is on two DSI links, each fed by its own
+		// interface and mixer, and each pipe fetches half of the frame (source 800 x 2560: the second at x 800). The second is
+		// the next vig pipe of qcom,sde-sspp-off (0x7000: SSPP1, the flush's bit 1), which the driver finds by its address
+		// lying in the firmware's buffer (MiniIOMobileFramebuffer.cpp, flipOthersFind(): read on the tablet on 2026-12-08,
+		// run 249) and tells every frame's address with the first's, so it is not named here.
+		scanout-pipe = <0x0AE05000>;
+		scanout-flush-bit = <0>;
+		ctl0 = <0x0AE16000>;
+	};
+
+	// The SoC's temperature (thermal=N): tsens0@c228000, tsens1@c229000 and tsens2@c22a000 (qcom,tsens-v2), each
+	// reg "tsens_tm_physical" first
+	thermal {
+		tsens = <0x0C228000 0x0C229000 0x0C22A000>;
+	};
+
+	// The PMIC arbiter (version 7, two buses): the first bus's blocks, /soc/qcom,spmi@c42d000 (reg-names cnfg, core,
+	// chnls, obsrvr, intr; qcom,ee 0, qcom,bus-id 0), where the PMK8550 (slave 0), the PMXR2230 (slave 1), the
+	// PM8550VS (slave 2) and the PM8550VE (slave 8) are
+	spmi {
+		core = <0x0C400000>;            // "core"
+		cnfg = <0x0C42D000>;            // "cnfg": the first bus's own (version 7 has two)
+		observer = <0x0C440000>;        // "obsrvr": reads
+		channels = <0x0C500000>;        // "chnls": writes
+		ee = <0>;                       // qcom,ee
+		bus = <0>;                      // qcom,bus-id: the bus the PMK8550 (slave 0) is on
+	};
+
+	// The SoC's own pins (Qualcomm's "TLMM"): /soc/pinctrl@f000000 (reg 0xf000000 0x1000000). A pin's registers are
+	// the page at 0x0F100000 + 0x1000 x its number, 1 MB past the node's base: so the vendor pinctrl-cliffs module's
+	// group table has them (ctl_reg 0x100000 + 0x1000 n, every one of its 179 entries), so the secure world's
+	// configuration counts (devcfg_a: tlmm_base 0x0F000000, tlmm_offset 0x100000), and the hypervisor's own list of
+	// protected pages (gpio0..3, gpio36..39 at 0x0F100000 on). Taken as 0x0F000000 until 2026-12-03: the first 64 KB
+	// there answer (to what is not known) and every read from 0x0F010000 on reset the tablet.
+	pins {
+		tlmm = <0x0F100000>;
+	};
+
+	// The SMMU between the SoC's devices and memory (/soc/apps-smmu@15000000, qcom,qsmmu-v500): the streams the part
+	// drivers give a device its addresses on, ID and mask, from the device tree's iommus
+	smmu {
+		apps = <0x15000000>;
+		wifi-stream = <0x1400 0x1>;     // qcom,wcn6750: iommus <&apps_smmu 0x1400 0x1>, the Wi-Fi DSP's
+		audio-stream = <0x1001 0x80>;   // spf_core_platform/qcom,msm-audio-ion: iommus <0x1001 0x80>, <0x1061 0x0>:
+		                                // the stream the audio DSP reads and writes sound on
+		audio-stream-2 = <0x1061 0x00>; // ... and its other iommus: the dais' second stream, which the sound's path maps on a
+		                                // DSP that speaks AudioReach (the mainline port's overlay gives the same two to its dais)
+		sensors-stream = <0x1005 0x8000 0x10000000>; // qcom,msm_fastrpc_compute_cb12 (pd-type 2: the sensors' domain):
+		                                // iommus <&apps_smmu 0x1005 0x8000>, <&apps_smmu 0x1045 0x20>, and its
+		                                // qcom,iommu-dma-addr-pool 0x10000000 0xf0000000 (read from the tablet in Android,
+		                                // 2026-12-09): the stream the DSP's sensors' domain reads our memory on (fastrpc.c)
+		camera-stream = <0x800 0x20>;   // for "camera-sm7675": the IFEs' and SFEs' (qcom,msm-cam-smmu's context bank labelled "ife", "sfe":
+		                                // iommus <0x12a 0x800 0x20>, as mainline's qcom,sm7675-camss has it; the reference phone's
+		                                // blocks took <0x800 0x4e0>)
+	};
+
+	// The low-power audio subsystem's own pins (lpi_pinctrl@6e80000, qcom,sm8650-lpass-lpi-pinctrl; the mainline port binds it as
+	// the SM8550's, same pins): the speakers' interface is the subsystem's own, so its pins are this controller's (speaker { }
+	// sound-pins-lpi in the board file).  Its registers are read only with the subsystem's two cores asked of the audio DSP's
+	// resource manager, as Android's audio and mainline's card have them.
+	lpass {
+		tx-macro = <0x06AE0000>;       // tx-macro@6AE0000 (qcom,tx-macro): the codec macro of the capture side
+		va-macro = <0x06D44000>;       // va-macro@6D44000 (qcom,va-macro); rx-macro@6AC0000 and wsa-macro@6B00000 are beside them
+		lpi = <0x06E80000>;            // lpi_pinctrl@6E80000 (qcom,sm8650-lpass-lpi-pinctrl), its reg
+		lpi-slew = <0x07250000>;       // ... and the pins' slew rates' register area (the mainline port binds the controller as the
+		                                // SM8550's, with reg <0x06e80000 0x20000>, <0x07250000 0x10000>: the slew at +0xa000)
+		va-swr = <0x06D30000>;        // soundwire@6d30000 (qcom,soundwire-v2.0.0): the master the WCD9395 codec's transmit half hangs
+		                                // off (mic-wcd939x; the codec's node says its reset on lpass_tlmm 12)
+		swr-tx-pins = <0 1 2 14>;     // the bus's pins among the subsystem's: its clock (swr_tx_clk on gpio0), then its data lines
+		                                // (swr_tx_data on gpio1, 2 and 14: the tree's tx-swr-active-state)
+	};
+
+	// The way to the SoC's other processors (the audio DSP, the Wi-Fi DSP): the mailboxes and the memory they share.
+	ipc {
+		aoss = <0x0C300000>;            // power-controller@c300000 (qcom,aoss-qmp, reg 0xc300000 0x400): the always-on
+		                                // processor's mailbox
+		ipcc = <0x00406000>;            // qcom,ipcc@406000 (reg 0x406000 0x1000): what the processors ring each other through
+		smem = <0x81D00000>;            // reserved-memory/smem_region@81d00000 (qcom,smem), its reg
+		smem-size = <0x200000>;
+		smem-lock = <0x01F43000>;       // hwlocks = <&tcsr_mutex 3> of qcom,smem: the hwlock node's syscon@1f40000
+		                                // (reg 0x1f40000 0x20000), lock 3 at 0x1000 each
+	};
+
+	// RPMh, for the part drivers that switch a supply or vote memory bandwidth (the keys, the Wi-Fi radio, the DSP).
+	rpmh {
+		cmd-db = <0x81C60000>;          // reserved-memory/aop_cmd_db_region@81c60000 (qcom,cmd-db): the resources' names
+		                                // and addresses
+		cmd-db-size = <0x20000>;
+		rsc = <0x17A20000>;             // rsc@17a00000 (qcom,rpmh-rsc, "apps_rsc"), reg "drv-2": the application processor's
+		                                // sequencer (drv-0 at 0x17a00000, drv-1 at 0x17a10000, each 0x10000)
+		tcs-offset = <0xd00>;           // not in the tree: Linux's qcom-rpmh.c reads 0xd00 when qcom,tcs-offset is absent
+	};
+
+	// Qualcomm's Iris video decoder (video-codec@aa00000, "qcom,sm7675-iris": a VPU 3.3), for the feature "video-iris"
+	// (drivers/board/iris*.c): its clock controller (clock-controller@aaf0000, "qcom,sm8650-videocc"), its registers
+	// (0xf0000 bytes), and its firmware's reserved memory (reserved-memory video_region@9899c000, 8 MiB, no-map: where
+	// vpu30_2v.mbn goes, by PAS id 9)
+	iris {
+		video-cc = <0x0AAF0000>;
+		mmio = <0x0AA00000>;
+		video-mem = <0x9899C000>;
+		video-mem-size = <0x800000>;
+	};
+
+	// The camera subsystem's blocks, for the feature "camera-sm7675" (drivers/board/camera.c; 2026-12-12). The mainline port's
+	// dts/u880.dts (the stock's as source) and its kernel delta: camcc (clock-controller@ade0000, "qcom,cliffs-camcc") with the
+	// SM8650's register map (the port read the stock's camcc-cliffs.ko: 112 of 112 offsets, all the GDSCs); the blocks are of the
+	// 8650 generation (qcom,sm7675-camss: in Linux the SM8650's resources), said by generation = 1, and driven since the same day
+	// (drivers/board/camera_8650.h; runs 476 to 495): PLL0 (a Lucid Ole, 1200 MHz) for the RCGs and PLL2 (a Rivian Evo, 960 MHz) for a
+	// 24 MHz MCLK, CSIPHY 0, CSID-lite 0 and IFE-lite 0 -- the back sensor's frames come to memory through RDI 0 and the write
+	// master (cam=4); cam=1 (a look) and cam=2 (a sensor's chip ID) as before.
+	// Where the clocks are: offsets as Linux's camcc-sm8650.c has them (a clock's .cmd_rcgr, a branch's .halt_reg, the GDSC's
+	// .gdscr, a PLL's .offset), and the GCC's camera clocks in gcc-cliffs.c -- the camera's AHB and XO gates at the SM7325's places
+	// too (0x26004, 0x26028: the port switches them on at its GCC's probe, for camcc's registers sit behind them). The RCGs'
+	// sources are the places in camcc-sm8650.c's parent maps (cam_cc_parent_map_0: the crystal 0, PLL0's main, even and odd
+	// outputs 1, 2, 3; cam_cc_parent_map_1, the MCLKs': PLL2's even output 3). PLL0's and PLL2's words are pll0-config's and
+	// pll2-config's (the file's own, written by pll0_up() and pll2_up()); no other PLL is driven.
+	camera {
+		camcc = <0x0ADE0000>;
+		ife = <0x0ACCC000>;           // vfe_lite0 (reg "vfe_lite0")
+		csid = <0x0ACCB000>;          // csid_lite0 (reg "csid_lite0")
+		csiphy = <0x0ACE4000>;        // csiphy0; the others 0x2000 on (five: csiphy0 to csiphy4)
+		generation = <1>;
+		top-gdsc = <0x132bc>;         // cam_cc_titan_top_gdsc (POLL_CFG_GDSCR: its done is read at +4)
+		pll0 = <0x0000>;              // cam_cc_pll0 (Lucid Ole)
+		pll2 = <0x2000>;              // cam_cc_pll2 (Rivian Evo; the port gives cliffs user_ctl_hi 0x00100000)
+		pll0-config = <0x3e 0x0 0x8000 0x20485699 0x00182261 0x82aa299c 0x8400 0x5 0x0 0x3 0x9000 0x34>;
+		pll2-config = <0x32 0x10000030 0x80890263 0x217 0x1 0x0 0x0 0x00100000>;
+		pll0-even-source = <2>;
+		pll0-odd-source = <3>;
+		pll2-source = <3>;
+		mclk-rcg = <0x15000 0x1501c 0x15038 0x15054 0x15070>;
+		mclk-branch = <0x15018 0x15034 0x15050 0x1506c 0x15088>;
+		csiphy-branch = <0x150fc 0x15120 0x15140 0x15160 0x15180>;
+		csiphy-timer-rcg = <0x150e0 0x15104 0x15124 0x15144 0x15164>;
+		csiphy-timer-branch = <0x150f8 0x1511c 0x1513c 0x1515c 0x1517c>;
+		slow-ahb-rcg = <0x10034>;    // cam_cc_slow_ahb_clk_src
+		camnoc-axi-rcg = <0x1325c>;  // cam_cc_camnoc_axi_rt_clk_src
+		cphy-rx-rcg = <0x1104c>;     // cam_cc_cphy_rx_clk_src
+		ife-csid-rcg = <0x13028>;    // cam_cc_ife_lite_csid_clk_src
+		ife-rcg = <0x13000>;         // cam_cc_ife_lite_clk_src
+		cpas-ahb-branch = <0x13220>; // cam_cc_cpas_ahb_clk
+		camnoc-axi-branch = <0x13274>;       // cam_cc_camnoc_axi_rt_clk
+		ife-csid-branch = <0x13040>; // cam_cc_ife_lite_csid_clk
+		ife-cphy-rx-branch = <0x1304c>;     // cam_cc_ife_lite_cphy_rx_clk
+		ife-branch = <0x13018>;      // cam_cc_ife_lite_clk
+		lite-ahb-branch = <0x13050>; // cam_cc_ife_lite_ahb_clk (of slow_ahb): the VFE-lite's registers' clock
+		cpas-lite-branch = <0x13024>;       // cam_cc_cpas_ife_lite_clk (of ife_lite): CPAS's for the VFE-lite
+		qdss-debug-xo-branch = <0x132b8>;   // cam_cc_qdss_debug_xo_clk (of the crystal): the write master's AXI side (Linux's clock list for
+		                                    // every VFE has it; the stock's cam-cpas too)
+		camnoc-axi-nrt-branch = <0x13284>;  // cam_cc_camnoc_axi_nrt_clk: the CAMNOC's other bus clock (Linux gives a lite VFE the RT one only).
+		                                    // Without these two the write master took its frames and wrote nothing (2026-12-12, runs 478 to 488; of
+		                                    // the stock's other branches it is this one that it wants: run 489)
+		// The CSI receivers' supplies: camss's vdd-csiphy01-0p9, vdd-csiphy24-0p9 and vdd-csiphy35-0p9 are pmxr2230_l2
+		// (880 mV, RPMh's ldob2) and the three -1p2 ones pmxr2230_l4 (1200 mV, ldob4) in the mainline port's tree, held by
+		// Linux's camss from its probe on
+		csiphy-supplies = "ldob2 880mV", "ldob4 1200mV";
+		gcc-ahb-branch = <0x26004>;  // gcc_camera_ahb_clk, in the GCC
+		gcc-xo-branch = <0x26028>;   // gcc_camera_xo_clk
+		gcc-hf-axi-branch = <0x26010>;       // gcc_camera_hf_axi_clk
+		gcc-sf-axi-branch = <0x2601c>;       // gcc_camera_sf_axi_clk
+	};
+
+};

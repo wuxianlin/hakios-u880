@@ -1,0 +1,1602 @@
+0006-userland-tools-and-docs.patch: the user space of ours and the documents: the tools of darwin/userland and userland, the components of backboardd and the Files app, SpringBoard's and the GLES library's, the image tools, the documents and the changelog
+
+The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
+of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
+change in the repository's own files: 19.  The feature's files that are the port's own -- its drivers among them -- are not
+in a patch: they are kernel/overlay/, laid over the tree as they are (21 of them here).
+
+Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
+
+diff --git a/Documentation/backlight.md b/Documentation/backlight.md
+index 9ea5efe49b41b9cea55fdd2077146b006bf76e9f..5c611eb20d3998da7fa9e40045f8d71aaf26e137 100644
+--- a/Documentation/backlight.md
++++ b/Documentation/backlight.md
+@@ -18,6 +18,8 @@ Auto-Brightness switch ────────────┤  ("DisplayBrightn
+               │          └── light readings: hw.backlight.lux (virtual) or hakios_als_report() (a sensor driver)
+               ▼
+      backend dcs:  MIPI DCS 0x51 through the Qualcomm DSI controller's command FIFO
++     backend lpg:  the value of a PWM of one of the PMICs (Qualcomm's LPG), through the PMIC arbiter; the
++                   PWM out on a GPIO of that PMIC (an LCD's light)
+      backend soft: the display driver darkens each pixel on its way to the panel (QEMU, unknown panels)
+ ```
+ 
+@@ -28,8 +30,9 @@ transitions; it now also looks up Darwin's own name for each mode, using the fun
+ - a mode with "Dim" in its name dims it;
+ - any other mode lights it at once.
+ 
+-So the side button really turns the panel dark (DCS brightness 0 is black on AMOLED; on the `soft` backend
+-every pixel is black), and a tap or the button lights it again at the slider's level.
++So the side button really turns the panel dark (DCS brightness 0 is black on AMOLED; the `lpg` backend's output
++goes off, which on an LCD is the light off; on the `soft` backend every pixel is black), and a tap or the button
++lights it again at the slider's level.
+ 
+ CoreBrightness has no panel it recognises here, so the library takes the two properties in `setProperty:forKey:`
+ and answers them in `copyPropertyForKey:`. The kernel is the single source of truth: every process sees the same
+@@ -42,8 +45,9 @@ values, and the slider follows the light when brightness is automatic.
+ | `backlight=0/1/2` | 0 (`boot26.py`: 1) | 0 off; 1 read the DSI controller and log it, write nothing; 2 control the panel |
+ | `bl_level=N` | 600 | Brightness at boot, 0 to 1000 |
+ | `bl_auto=1` | 0 | Automatic brightness from boot |
+-| `bl_backend=dcs/soft/none` | per board | Overrides the board profile |
++| `bl_backend=dcs/lpg/soft/none` | per board | Overrides the board profile |
+ | `bl_dsi=0x...` | per board | Physical address of the DSI controller |
++| `bl_lpg=0x...`, `bl_lpg_slave=N`, `bl_lpg_gpio=N` | per board | The `lpg` backend's: the LPG's registers on its PMIC, which SPMI slave that PMIC is, and that PMIC's GPIO the PWM goes out on (slave << 8 \| peripheral) |
+ | `bl_min=`, `bl_max=` | per board | Panel values for the lowest and highest brightness |
+ | `bl_bytes=1/2`, `bl_le=1` | per board | Width of the 0x51 parameter; `bl_le=1` sends the least significant byte first |
+ | `bl_floor=N` | 24 | `soft` backend: share of each pixel kept at level 0, out of 256 |
+@@ -60,7 +64,7 @@ values, and the slider follows the light when brightness is automatic.
+ | `shown` | ro | Level on the panel now (it ramps towards the target) |
+ | `raw` | ro | Last value sent to the panel (`dcs`) |
+ | `offset` | ro | User's shift of the automatic curve |
+-| `backend`, `als` | ro | `dcs`/`soft`/`none`; source of the light readings |
++| `backend`, `als` | ro | `dcs`/`lpg`/`soft`/`none`; source of the light readings |
+ 
+ ## Automatic brightness
+ 
+@@ -82,7 +86,7 @@ The driver has no table of its own. It reads the board's row (`hakios_board()`),
+ 
+ | Board | Panel | Backend | DSI | Range | Order | Mode |
+ | --- | --- | --- | --- | --- | --- | --- |
+-| a phone's package | its panel | dcs or soft | its SoC's | its panel's | its panel's | command or video |
++| a phone's package | its panel | dcs, lpg or soft | its SoC's | its panel's | its panel's | command or video |
+ | `qemu-virt` | framebuffer | soft | — | — | — | — |
+ | anything else | — | soft | — | — | — | — |
+ 
+@@ -99,6 +103,46 @@ from the Android device tree:
+ The display clock controller's MDSS GDSC and `mdss_ahb` offsets are not in a device tree. They come from
+ Linux `dispcc-*.c` and go in the SoC file's `clocks { }`.
+ 
++An LCD whose light is a PWM of a PMIC (`qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_pwm"`, as the Alldocube
++U880's BOE panel) takes `type = "lpg"`. The device tree says where the PWM is: the panel's `pwms` names the
++`qcom,pwm-lpg` node (its `reg`, in which PMIC), and the display's "pwm" group of *that PMIC's own* pinctrl names
++the PMIC's GPIO the PWM goes out on (the U880's: `lcd_backlight_ctrl` under `qcom,pmxr2230@1/pinctrl@8800`,
++`pins = "gpio9"`, `function = "func1"` -- not a pin of the SoC: the SoC's gpio9 there is another serial engine's
++I2C clock, and nothing to do with the light). The PWM reaches the panel's light driver through that GPIO, whose
++output's source has to be the LPG. What goes into the registers is not in the tree: Linux's `pwm-qti-lpg`
++computes the LPG's from the period asked (Android's panel driver asks for 100 µs), and its pinctrl driver the
++GPIO's from the group. The values below are those of the U880's PMXR2230, read from the PMIC in Android with the
++light at full, dim and off (`mount -t debugfs debugfs /sys/kernel/debug`;
++`/sys/kernel/debug/regmap/SLAVE/registers`, the slave being the PMIC's, `1-01` there), and are the board's to copy
++from its own phone -- the LPG's (`0xEB00`):
++
++| Register | Off | On (any brightness) |
++| --- | --- | --- |
++| `0x41` PWM_SIZE_CLK | `0x07` | `0x07` |
++| `0x42` PWM_FREQ_PREDIV_CLK | `0x02` | `0x02` |
++| `0x43` PWM_TYPE_CONFIG | `0x00` | `0x20` |
++| `0x44`, `0x45` PWM_VALUE (LSB, MSB) | `0x0000` | `0x0001` to `0x01e0`: 480 units at full |
++| `0x46` ENABLE_CONTROL | `0x00` | `0x80` |
++
++and the GPIO's (`0x900`, the PMIC's ninth), the three of its seven registers that matter:
++
++| Register | As the boot loader leaves it | As Android's driver leaves it, the light on |
++| --- | --- | --- |
++| `0x42` DIG_PULL_CTL | `0x04` | `0x05` (no pull) |
++| `0x44` DIG_OUT_SOURCE_CTL | `0x80`: the output a constant, high | `0x02`: the LPG the output's source |
++| `0x40` MODE_CTL, `0x46` EN_CTL | an output, on | an output, on |
++
++So the section is `lpg`, `lpg-slave`, `lpg-gpio`, `lpg-gpio-pwm`, `lpg-gpio-pull`, `lpg-gpio-constant`, `min = <1>`,
++`max = <480>`, `restore = <480>`, `size-clk = <0x07>`, `pre-div = <0x02>`, `type-config = <0x20>`
++(`tools/boards.py new --dts` writes these, with a note). The driver writes the two setup words once, then for a
++level the value, the type configuration and the enable (and `0x47` PWM_SYNC, 1, to take the value), all through
++the arbiter's channel of that peripheral, behind the lock the keys' driver keeps for every driver of PMICs (a
++board with this light lists `buttons-pmic`). And it makes the PMIC's GPIO the PWM's: pulled as the board says, the
++LPG its output's source, an output, on; at the run's end the GPIO is put back as found. For as the boot loader
++leaves it the output is a constant high, and the light is full on whatever the LPG says -- which is why, with no
++driver, such a panel's light is full on and cannot be switched off, and why (until this was seen to, on the
++U880, 2026-12-03) writing the LPG alone changed nothing on the panel.
++
+ To try values before writing them down, pass the `bl_*` boot arguments. A board with no description at
+ all gets the `soft` backend.
+ 
+@@ -113,13 +157,14 @@ This mirrors Linux's SDE driver in its secure-session mode, which cannot use mem
+ 5. Wait up to 20 ms for `CMD_MODE_DMA_DONE`. If it does not arrive, stop using DCS for the rest of the run.
+ 6. Clean up: TPG off, FIFO reset, `DMA_CTRL` and `DSI_CTRL` restored.
+ 
+-When the kernel returns to the loader, the panel goes back to the profile's init level.
++When the kernel returns to the loader, the panel goes back to the profile's init level (the `lpg` backend: to
++`restore` units, the light on).
+ 
+ ## Testing
+ 
+ `workbench/run.sh` covers three things:
+ - `backlight_test.c`: the arithmetic (10k checks).
+-- `backlight_driver_test.c`: the driver itself, unchanged, on stubs of the kernel interfaces (`workbench/fakekernel`), against a model of the DSI controller and the display clocks. The model rejects anything outside the protocol: a trigger without the command engine, the FIFO written with the TPG off, a length that does not match the words, an access to a register the driver has no business with.
++- `backlight_driver_test.c`: the driver itself, unchanged, on stubs of the kernel interfaces (`workbench/fakekernel`), against a model of the DSI controller and the display clocks, and for the `lpg` backend a model of the PMIC arbiter with an LPG behind it and of the pins (`phone-lpg`). The model rejects anything outside the protocol: a trigger without the command engine, the FIFO written with the TPG off, a length that does not match the words, an access to a register the driver has no business with.
+ - The scenarios:
+   - a command-mode and a video-mode panel, on two of the tests' stand-in phones (`workbench/devices/`)
+   - `backlight=1` reads only
+diff --git a/Documentation/boot-args.md b/Documentation/boot-args.md
+index 9b4f49e4e8f76a528408bb8e77b632f8d774c072..423ac41a68f6305239692adb4f82056a12b41b58 100644
+--- a/Documentation/boot-args.md
++++ b/Documentation/boot-args.md
+@@ -2,7 +2,7 @@
+ 
+ <!-- GENERATED by tools/bootargs.py from kernel/overlay and kernel/patches: do not edit. `make docs` rewrites it. -->
+ 
+-Every boot argument the kernel reads: 319 of them, by the file that reads them. The text is the comment
++Every boot argument the kernel reads: 474 of them, by the file that reads them. The text is the comment
+ beside the code, so the file named in each heading has the full explanation.
+ 
+ - Pass them with `--boot-arg NAME=VALUE` to the boot tool, or in the loader's command line.
+@@ -32,6 +32,7 @@ beside the code, so the file named in each heading has the full explanation.
+ | `adreno_watch` | adreno_watch=S after the last step, say once a second for S seconds (default 20) that the machine is still alive, and what was written last |
+ | `display_clocks` | display_clocks=1: an opt-in, read-only look at the display clocks' state. |
+ | `display_probe` | display_probe=1 before any step: read what the firmware left the display controller doing (display_probe() below; two clocks are turned on, nothing else written) |
++| `fb_gdsc_any` | (hakios) Boot-arg fb_gdsc_any=1, the display's and not the GPU's -- needed with the GPU off too (gpu=0): the switch's bit is not believed, and the interface's counter decides below. |
+ | `gpu` | gpu=1, on the phone and with the GPU's firmware in the small image: the GPU is started while the system starts and kept for the window server to draw with (the service HakiosGPU; "the GPU kept on" below). |
+ | `gpu_exact` | gpu_exact=0: the core does not wait to be idle before it notes the time |
+ | `gpu_log` | gpu_log=1: a line for every submission and the time the core spent on it |
+@@ -39,11 +40,47 @@ beside the code, so the file named in each heading has the full explanation.
+ | `gpu_recover` | gpu_recover=1: a submission the core never finishes does not cost the rest of the run. |
+ | `gpu_va` | gpu_va: 0 (the default) as it has always been. |
+ 
++### `bsd/dev/board/adreno7.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `gpu` | With boot-arg gpu=1 on this tablet the steps up to 21 are made without a pause and nothing is undone: the 3D core stays powered and taking commands, and the service HakiosGPU (iokit/Kernel/BoardGPU.cpp) hands it to programs through the interface of Linux's msm driver, which Mesa's freedreno speaks -… |
++| `gpu_bisect` | gpu_bisect=0: not done. |
++| `gpu_chicken` | gpu_chicken=0: see gpu_chicken_fix |
++| `gpu_chicken_skip` | gpu_chicken_skip: see gpu_chicken_fix |
++| `gpu_coherent` | gpu_coherent=N: with 1 the core's pages are cacheable as well (memory attribute 1 of the MAIR, write-back, the attribute Linux's msm driver gives the buffers it maps cached): the core's accesses then go through the system cache, as the K90 reference maps its A830's (its release's command line has gp… |
++| `gpu_dump_all` | gpu_dump_words=N, gpu_dump_all=N: more of a submission that did not come back, for reading where the two threads stopped (the kernel's log keeps its last 1 MB: 12,000 words of eight to a line fill a third of it) |
++| `gpu_dump_at` | hakios: boot-arg gpu_dump_at=SECONDS: the first two submissions that come SECONDS after the kernel's start and have gpu_dump_min words (boot-arg, 5000) or more have their command buffers put into the log as a stopped one's are (gpu_dump: the words, the buffers they call and the groups of CP_SET_DRAW… |
++| `gpu_dump_max` | hakios: boot-arg gpu_dump_max=W: ... and of W words at most (a submission of the words of a frame at rest, not a busy one's) |
++| `gpu_dump_min` | gpu_dump_min words (boot-arg, 5000) or more have their command buffers put into the log as a stopped one's are (gpu_dump: the words, the buffers they call and the groups of CP_SET_DRAW_STATE, two levels down), within gpu_dump_words each and gpu_dump_all in all -- for reading what a draw is made of (… |
++| `gpu_dump_skip` | hakios: boot-arg gpu_dump_skip=N: of a submission's own command buffers (not of what they call), the words before the Nth are left out: the window server's big one begins with its copies (run 244), and the draws come after them |
++| `gpu_dump_words` | gpu_dump_words=N, gpu_dump_all=N: more of a submission that did not come back, for reading where the two threads stopped (the kernel's log keeps its last 1 MB: 12,000 words of eight to a line fill a third of it) |
++| `gpu_exact` | gpu_exact=0: the core does not wait to be idle before it notes the time |
++| `gpu_ib_time` | hakios: boot-arg gpu_ib_time=1: each command buffer of a submission timed on the core -- after it a wait for the pipeline, then the counter into the submission's spare slots (GPU_TIMES' 16 a submission: two were used) -- and said with "tl: q" as "tl: i": how long a submission's time sits in its comm… |
++| `gpu_log` | board/adreno.c's boot-args gpu_va and gpu_log, which BoardGPU.cpp reads too |
++| `gpu_nop` | gpu_nop: see gpu_chicken_fix |
++| `gpu_recover` | gpu_recover=1: a core that has stopped answering is reset and given work again, as board/adreno.c's hakios_gpu_recover() does for the A6xx: its bus told to finish and start nothing more, the GMU asked to keep it powered meanwhile, the 3D core's half reset (RBBM_SW_RESET_CMD, a6xx.xml; the A6xx's seq… |
++| `gpu_unprotect` | (hakios, 2026-12-08: the protection of registers against programs as the firmware left it; boot-arg gpu_unprotect=1 switches it off -- nothing is programmed here, and a program's write the firmware's table forbids is refused silently or halts the command processor (CP_PROTECT_STATUS's ACCESS_VIOLATI… |
++| `gpu_va` | board/adreno.c's boot-args gpu_va and gpu_log, which BoardGPU.cpp reads too |
++| `gpu_wfi` | gpu_wfi=1: a wait for the pipeline after each command buffer |
++| `sgpu` | a boot-arg asks for it: sgpu=N asks for steps 1 to N. |
++| `sgpu_counters` | sgpu_dcvs=1, sgpu_counters=1 and the gpu_* boot-args: "the GPU kept on" below. |
++| `sgpu_dcvs` | sgpu_dcvs=1, sgpu_counters=1 and the gpu_* boot-args: "the GPU kept on" below. |
++| `sgpu_fuses` | Nothing is read unless sgpu_fuses=1 asks for a look at the first 0x100 bytes, for nothing in Linux's tree says which clock this block needs (Android's kernel has 0x221c8000-0x221c8fff mapped, its /proc/iomem), and a register of a block without its clock does not answer. |
++| `sgpu_gmu_xo` | sgpu_gmu_xo=1: the crystal's 19.2 MHz row, and no PLL is touched); the hub's clock at 200 MHz from GPLL0; and the clocks of the GMU, the hub, the register bus and the SMMU on -- first, with sgpu_rails=1, the rails held as Linux's GPUCC probe holds them (cx.lvl and mx.lvl at SVS, mxc.lvl at NOM) -- t… |
++| `sgpu_keep` | write this step can make (off again at the end, unless sgpu_keep=1) ---------- steps 1 to 3 write nothing unless sgpu_write=1 is given: the first run is read-only ------------ 4 writes POWER: the CX half of the GPU block on (gpu_cc_cx_gdsc): everything but the 3D core -- the GMU, the bus interface,… |
++| `sgpu_new` | Boot-args: sgpu=N steps 1 to N; sgpu_new=K steps K to N are new, and each of their accesses is said and paused for (default: step N's alone); sgpu_pause=MS that pause; sgpu_keep=1 nothing turned off; sgpu_speed=N the 3D core's speed (1: the lowest, 255 MHz, the default; 9: 950 MHz). sgpu_write=1: st… |
++| `sgpu_pause` | for (default: step N's alone); sgpu_pause=MS that pause; sgpu_keep=1 nothing turned off; sgpu_speed=N the 3D core's speed (1: the lowest, 255 MHz, the default; 9: 950 MHz). sgpu_write=1: step 3 may turn the GPU clock controller's register clock on (default: not). sgpu_fuses=1: step 2 reads the fuses… |
++| `sgpu_rails` | GPLL0; and the clocks of the GMU, the hub, the register bus and the SMMU on -- first, with sgpu_rails=1, the rails held as Linux's GPUCC probe holds them (cx.lvl and mx.lvl at SVS, mxc.lvl at NOM) -- the nodes' own (the tree's GMU: "gmu", "cxo", "axi", "memnoc", "ahb", "hub"; its GPU: "memnoc", "sno… |
++| `sgpu_speed` | speed wanted (boot-arg sgpu_speed=N, default the lowest) 17 asks the GMU to power the 3D core ("GPU_SET": its rail, clock and bus votes in RPMh), and reads the core's first registers 18 writes the 3D core's translation context (SMMU context 0, its stream 0), with its ring and its microcode (fw/gen71… |
++| `sgpu_stream1` | sgpu_stream1=N: what step 18 does with the 3D core's second stream (LPAC's on an A750) -- 0 nothing, as the tablet's tree has it (the default); 1 it goes through the core's own context, as the reference does on its phone; 2 an empty context of its own, to see what it asks for. sgpu_dcvs=1, sgpu_coun… |
++| `sgpu_write` | sgpu_write=1 lets it turn that clock on first, the one write this step can make (off again at the end, unless sgpu_keep=1) ---------- steps 1 to 3 write nothing unless sgpu_write=1 is given: the first run is read-only ------------ 4 writes POWER: the CX half of the GPU block on (gpu_cc_cx_gdsc): eve… |
++
+ ### `bsd/dev/board/backlight.c`
+ 
+ | Argument | What the source says |
+ | --- | --- |
+-| `backlight` | backlight=1 the profile's backend, read only: the DSI controller's version and state logged |
++| `backlight` | (backlight=2), the write channels mapped, the GPIO made the PWM's (pulled as the board says, the LPG its output's source, an output, on) and the LPG's setup words written. |
+ | `bl_auto` | bl_auto=1 automatic brightness from the start |
+ | `bl_backend` | bl_backend=dcs\|soft\|none |
+ | `bl_bytes` | bl_bytes=1\|2 how many bytes the panel's 0x51 takes; bl_le=1: least significant first |
+@@ -51,6 +88,9 @@ beside the code, so the file named in each heading has the full explanation.
+ | `bl_floor` | bl_floor=N backend soft: what is kept of a pixel at level 0, of 256 (default 24) |
+ | `bl_le` | bl_bytes=1\|2 how many bytes the panel's 0x51 takes; bl_le=1: least significant first |
+ | `bl_level` | bl_level=N the level at boot (default 600) |
++| `bl_lpg` | bl_lpg=ADDRESS backend lpg: the LPG's registers (physical, on its PMIC) |
++| `bl_lpg_gpio` | bl_lpg_gpio=N ... the PMIC's own GPIO that carries the PWM out: slave << 8 \| the GPIO's peripheral |
++| `bl_lpg_slave` | bl_lpg_slave=N ... the SPMI slave the PMIC is |
+ | `bl_max` | bl_min= bl_max= the panel's numbers for the lowest and the highest brightness |
+ | `bl_min` | bl_min= bl_max= the panel's numbers for the lowest and the highest brightness |
+ 
+@@ -119,6 +159,41 @@ beside the code, so the file named in each heading has the full explanation.
+ | --- | --- |
+ | `touch_lat` | touch_lat=1: for measuring how long a touch takes to reach the panel, a line for every sample posted ("tl: p TYPE FINGER X Y at US", the time in microseconds of mach_absolute_time), to be matched with the window server's lines about reading it (userland/src/inject.c), drawing (eagl.c) and the displa… |
+ 
++### `bsd/dev/board/nvt.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `lowdma` | the buffer is a page of the loader's low DMA memory (boot-args lowdma=, lowdma_mb=), seen through an uncached window and written a word at a time. |
++| `lowdma_mb` | the buffer is a page of the loader's low DMA memory (boot-args lowdma=, lowdma_mb=), seen through an uncached window and written a word at a time. |
++| `nvt_all_slots` | nvt_all_slots=1 nothing more is done for it since 2026-12-05: every record of a report is read at every look, as the mainline port's driver reads a frame (it is kept so that an image made with it still boots) |
++| `nvt_drain_ms` | nvt_drain_ms=N: nvt_scan=10, how long the chip's four lines are driven low |
++| `nvt_dsi_hs` | the stock and the port send the init in low power: nvt_dsi_hs=1 tries high speed |
++| `nvt_dsi_lane` | nvt_dsi_read=0 the panel's 0x0a not read, nvt_dsi_lane=1 the PHYs' lanes asked for again, |
++| `nvt_dsi_read` | nvt_dsi_read=0 the panel's 0x0a not read, nvt_dsi_lane=1 the PHYs' lanes asked for again, |
++| `nvt_dsi_reset` | nvt_dsi_reset=1: the controllers soft-reset once the interfaces are stopped -- what leaves the lanes in stop on the boot loader's PHY (runs 8 to 11 and 15 of 2026-12-05) |
++| `nvt_dsi_video_ctrl` | nvt_dsi_video_ctrl=N the controllers' CTRL with the video on (else as found). |
++| `nvt_fw` | nvt_fw=N: the chip's firmware, when the board's touch-i2c { } names its file in the small image's fw/: 1 the chip's flash asked what it holds through its boot loader, the file written when it is not the file's; 2 written whatever it holds; 3 only the chip's id asked, as its driver's probe asks it, a… |
++| `nvt_i2c_khz` | nvt_i2c_khz=N: the reports read by the hand's fast way at that clock (400 at most), when the data line rises fast enough for it and the chip's information reads the same at it as at 100 kHz -- as mainline's card for this tablet runs the bus (400 kHz). 0, the default: the slow way. |
++| `nvt_int` | nvt_int=N: how the interrupt's line is kept while the chip comes up, and after every look at it that changes it: 0 an input pulled down -- as Android's kernel finds the pad on the Alldocube U880 (the boot chain leaves it so; the driver's pinctrl group with the pull-up is never applied there) 1 an in… |
++| `nvt_irq_test` | nvt_irq_test=1: a window of 200 looks, from the 30th after step 5, in which the thread waits as with a finger down and none is, its looks, the time reading the chip and waiting, and the line's interrupt's count said at the end: what a finger down costs, tried without one (no edge can be made from th… |
++| `nvt_latch` | nvt_latch=1: the rising edges of the chip's line latched by the pin's interrupt detector (routed nowhere), so that an edge narrower than a look at the line, or one that comes while a report is read, is not missed; a latched edge is what the line high is. |
++| `nvt_lift_ms` | nvt_lift_ms=N: with a finger down and no report with a finger in it for N ms, every finger is said up where it was (0: never -- the mainline port's driver's way, a record alone lifts a finger). |
++| `nvt_mv` | nvt_mv=N: the analog supply's millivolts (the board's) |
++| `nvt_panel_off_ms` | nvt_panel_off_ms=N: nvt_scan=11, how long the panel is off before the chip is asked |
++| `nvt_pmic_snoop` | nvt_pmic_snoop=1 ------------------------------------------------ Every PMIC peripheral's type and its registers 0x40 to 0x4F (the enables, modes and voltages of the regulators, GPIOs and MPPs), read through the arbiter and said in the log, to be compared with what Android leaves there: the touch ch… |
++| `nvt_porz_hold_ms` | nvt_porz_hold_ms=N: ... and kept low that long after, the reset with them |
++| `nvt_porz_ms` | nvt_porz_ms=N: the chip's four lines driven low that long before its supplies are asked for |
++| `nvt_scan` | nvt_scan=29 (TEMPORARY, the Alldocube U880, 2026-12-05): the links' video stopped and started again, the panel left as the boot loader initialised it -- nothing of the panel's touched, no command sent -- to tell whether it is the restart the lanes do not take, or what the panel's re-initialisation l… |
++| `nvt_settle_ms` | nvt_settle_ms=N: from the supplies asked for to the reset let go (the board's 10) |
++| `nvt_steps` | nvt_steps=N stops after the first N: 1 the pins as they were found (reads of the pin controller only) 2 the interrupt's pin an input, the chip held in reset 3 the reset let go, the chip's address found, and the chip waited for (its reset state, or Novatek's reset command and the state again) 4 its f… |
++| `nvt_stretch` | nvt_stretch=N: how long, in half bits, the chip may hold the clock (i2c_gpio.h) |
++| `nvt_trace` | A report's bytes as the chip gave them (nvt_trace=1): the first few with a finger in them |
++| `nvt_video_restart` | nvt_video_restart=N says what is restarted: 1 the display controller's interfaces alone (their timing engines off, 20 ms, on again: the slave's, the master's) 2 the links' video alone (the video's bit off in the controllers, 20 ms, on again; the interfaces never stopped) 3 both, the interfaces first… |
++| `nvt_wait` | nvt_wait=N: how the chip's line is waited for after a read (line_wait()). 0, the way until 2026-12-17: spun on, the line looked at every 20 us, and the chip read all the same after 2 ms by the fast bus without a rise (8 by the slow): a core for as long as a finger is down, and three reads of a gestu… |
++| `nvt_wait_ms` | nvt_wait_ms=N how long the chip is asked after its first reset, the lines untouched meanwhile (20 s): a chip whose boot takes longer than a reset's (the U880's was taken for one's until 2026-12-05: it answers one millisecond after its reset, once the bus's first bit is right) |
++| `touch_flip` | touch_flip=N bit 0 mirrors the touches left to right, bit 1 top to bottom (as the other touch drivers) |
++| `touchscreen` | touchscreen=-1: step 1 and the reads of step 4 alone, nothing written: the chip asked as the firmware left it, once (nothing was reset that it could be waited for), from the event buffer and for its reset state as it is; nothing but the bus's two pins is touched, those given back as found. |
++
+ ### `bsd/dev/board/ssc.c`
+ 
+ | Argument | What the source says |
+@@ -135,10 +210,14 @@ beside the code, so the file named in each heading has the full explanation.
+ 
+ | Argument | What the source says |
+ | --- | --- |
++| `gpu_again_ms` | gpu_again_ms=N: GPU_PUSH_AGAIN_MS as a number, to measure what the pushing again costs |
+ | `gpu_cached` | freedreno; boot-arg gpu_cached=1 makes them ordinary memory, pushed out of the cache whenever the GPU is given something to do: see submit()). |
+ | `gpu_client_snapshot` | gpu_client_snapshot, default 1) The pixels as they are now, copied into memory of the GPU's own, rather than the program's pages themselves: iconservicesagent hands the window server an icon made around its own memory and then draws the next picture -- a label -- into that same memory, and the icons… |
++| `gpu_coherent` | gpu_coherent=N: 1 the core's pages cacheable (adreno7.c), 2 and nothing pushed out here, 3 Linux's way (cacheable, inner shareable: read as 2 here) |
+ | `gpu_fair_ms` | gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's 40-55 ms ones, widgets) has the window server's frames wait behind all of them. |
+ | `gpu_keep` | gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again |
++| `gpu_only` | (hakios, 2026-12-08) boot-arg gpu_only=NAME,NAME: only these programs are given the GPU; another's connection is refused (the first time each is named is said). |
++| `gpu_spin_us` | gpu_spin_us=N (2000): the first N microseconds of a wait for the core are waited by looking, not by sleeping. |
+ | `touch_lat` | touch_lat=1: a line for every wait of a program's for the GPU that took a millisecond or more ("tl: f KIND US at US"), for telling apart what holds a frame up (tools/frames.py). |
+ 
+ ### `iokit/Kernel/MiniIOMobileFramebuffer.cpp`
+@@ -152,7 +231,10 @@ beside the code, so the file named in each heading has the full explanation.
+ | `fb_flip` | Flipping (boot-arg fb_flip, 1 by default where the board names the pipe the firmware scans its framebuffer out through, soc: [display] scanout_pipe, ctl0; board: [screen] flip_region). |
+ | `fb_fps` | and second by second ("fps:" lines, fb_fps=1, the default): the frames shown in it, the time they moved (the frame-to-frame times under FRAME_PAUSE), the longest of those, how many were over 20 ms (a refresh missed at 60 a second) and over 34 (two missed) |
+ | `fb_hz` | 60 Hz (boot-arg fb_hz=N: at N), with one colour mode, 8-bit RGB. |
++| `fb_low_mb` | fb_low_mb=N (17 up): N megabytes of the loader's low DMA memory (boot-args lowdma=, lowdma_mb=), at its top less the touch screen's last page (drivers/board/nvt.c), are the buffers for frames shown by address (flipping: flipStart()), mapped Normal non-cacheable (the pmap's second range so mapped, ha… |
++| `fb_ppi` | (2026-12-09) Boot-arg fb_ppi=N: the panel's own pixels per inch (the Alldocube U880's: 343 -- an 8.8-inch panel of 1600 x 2560), and the dot pitch answered for the display user space is told of (kFBMethodGetDotPitch) is that many pixels to the inch, in proportion to its width: 319 for 1488 drawn acr… |
+ | `fb_queue` | By default two frames may wait (boot-arg fb_queue=1: one, as before): CoreAnimation draws on a clock of its own, and a SwapEnd held past its next tick makes that tick late, the clock going on from there (rc.jobs.fps: 28% of the frames over 16.7 ms with two, 33% with one). |
++| `fb_ram` | fb_ram=1: a frame that is to go into a buffer shown by address (flipping: the loader's low DMA memory on the Alldocube U880, Normal non-cacheable) is scaled into RAM first, as a frame of more than one layer is put together in RAM, and copied to that buffer after by all the drawers (copyBackBuffer())… |
+ | `fb_scan` | The panel's own refresh (boot-arg fb_scan, on by default; bsd/dev/board/adreno.c says where it is read from). |
+ | `fb_scan_lead` | fb_scan_lead=US: the first lead from a frame's start to its target, 1000 to 8000 microseconds (default 2000) |
+ | `fb_scanout` | fb_scanout (1 by default, with flipping): a frame that is the window server's one surface over the whole display, made in one piece for it (MiniIOSurfaceSetScanout), is not copied at all -- the pipe fetches the surface itself and its scaler stretches it to the panel, as Android's display driver show… |
+@@ -163,6 +245,8 @@ beside the code, so the file named in each heading has the full explanation.
+ | `fbscale` | fbscale=N: the same points drawn at N pixels a point instead of the iPhone's own scale (fbscale=2 on an iPhone X's 375 x 812 points). |
+ | `fbtrace` | fbtrace=N: log the first N calls of every selector (default 3). |
+ | `fbwidth` | fbwidth= and fbheight= change the size reported (0: the panel's). |
++| `lowdma` | N megabytes of the loader's low DMA memory (boot-args lowdma=, lowdma_mb=), at its top less the touch screen's last page (drivers/board/nvt.c), are the buffers for frames shown by address (flipping: flipStart()), mapped Normal non-cacheable (the pmap's second range so mapped, hakios_normal_nc2_lo/hi… |
++| `lowdma_mb` | N megabytes of the loader's low DMA memory (boot-args lowdma=, lowdma_mb=), at its top less the touch screen's last page (drivers/board/nvt.c), are the buffers for frames shown by address (flipping: flipStart()), mapped Normal non-cacheable (the pmap's second range so mapped, hakios_normal_nc2_lo/hi… |
+ | `metal` | With boot-arg metal=1 the service names our Metal plug-in from the start: MetalPluginName "HakiosMetal", MetalPluginClassName "HakiosMetalDevice" (components/metal/plugin/plugin/HakiosMetalCA.m, installed as /System/Library/Extensions/HakiosMetal.bundle), and a program that asks Metal for a device g… |
+ | `rec_mb` | rec_secs=N [rec_start=S] [rec_mb=M]: from S seconds after the first frame, for N seconds, every frame that is shown is also kept -- one pixel of every REC_STEP in each direction, three bytes a pixel -- in a piece of memory of M megabytes (default 480, which is 520 frames) that is left in place when… |
+ | `rec_ring` | rec_ring=1: when the memory is full the recording does not stop but goes on over its oldest frames, so that what it holds at the end is the last of the run: for something that happens once in a long session, the run is ended right after it (five fingers) and the frames before it are there. |
+@@ -178,6 +262,7 @@ beside the code, so the file named in each heading has the full explanation.
+ | `surf_clear` | surf_clear=0: kept memory is given out as it is (to see what the clearing costs; a surface is then not all zeroes) |
+ | `surftrace` | surftrace=N: log the first N surfaces created (default 24). |
+ | `surftrace_of` | surftrace_of=NAME: only the surfaces made by programs whose name begins with NAME count for surftrace (then up to N of theirs), and what becomes of them is said as well: the ports made for them and who looks them up from a port (another program, which shows it: the window server for a layer). |
++| `surfwho` | surfwho=HEIGHT (a diagnostic, 2026-12-10: patch-iris-u880-25.py): with the report of the framebuffer "the frames came in surfaces" (every few seconds while frames of new surfaces are shown), WHO HOLDS the surfaces of that height is said: how many are alive, how many each program has a ref to, how ma… |
+ 
+ ## Power, CPU and temperature
+ 
+@@ -204,9 +289,13 @@ beside the code, so the file named in each heading has the full explanation.
+ | `cpu_gov` | The speed of each group of cores by its load (boot-arg cpu_gov=0: every group at its top row all along, as before). |
+ | `cpufreq` | With cpufreq=1 every group was raised to its top row and kept there: idle cores too stood at the top row's voltage, and the SoC ran at 81-86 C on rc.jobs.fps (its thermal lines, logs/140658-run.log), where its own limits hardware held the big cores to 2131 of 2400 MHz and the prime to 2208. |
+ | `gov_hint_pct` | gov_hint_pct=N and sysctl kern.hakios.gov_hint_pct: another floor while the interface moves, 0 to 100 -- for an A/B in one boot, the governor taking a change at its next look) |
++| `gov_hold_sched` | And by time: boot-arg gov_hold_sched="SECONDS:ROW,SECONDS:ROW..." -- from each SECONDS of the run (the kernel's clock, as the window server's library's lines give it) every governed group is held at ROW (255: the governor's again), as the sysctl holds it: for an A/B in one boot without a hand. |
++| `gov_who_ms` | ...for that look, and for GOV_WHO_MS after the last look with one (2026-12-16; boot-arg gov_who_ms=N and sysctl kern.hakios.gov_who_ms, 0: that look alone, as run 691 had it). |
++| `gov_who_pri` | gov_who_pri=N and sysctl kern.hakios.gov_who_pri: that priority instead, 0 to 63; 64: by load and by hints alone -- for an A/B in one boot, the governor taking a change at its next look) |
+ | `l3` | The L3 cache's clock, for a look (boot-arg l3=1: raised to its top row; l3_probe=1: its table, the block's words that are not 0, and a load chasing through 2 MB -- past L2, inside L3 -- before and after). |
+ | `l3_probe` | The L3 cache's clock, for a look (boot-arg l3=1: raised to its top row; l3_probe=1: its table, the block's words that are not 0, and a load chasing through 2 MB -- past L2, inside L3 -- before and after). |
+ | `llcc` | llcc=1: a look (the block's version, its banks, each slice's attributes and state); llcc=2: the processors' slice (1) and the one of the SMMU's table walks (13) programmed as Linux does and activated, the GPU's two (11, 12) programmed only (activating those is the GPU's own business), and a load cha… |
++| `park_busy_looks` | park_busy_looks=N and sysctl kern.hakios.park_busy_looks, 1: at the first look, as before). |
+ | `park_small` | The small cores parked while the big ones have room (boot-arg park_small=0: not). |
+ | `thermal` | Not with thermal=2, which holds the rows back itself. |
+ 
+@@ -272,9 +361,10 @@ beside the code, so the file named in each heading has the full explanation.
+ | `adsp_listen` | adsp_listen=N: for how many seconds (default 3) the services the DSP tells of are written down |
+ | `adsp_new` | More boot-args: adsp_new=K (steps K on have not been seen to work, and wait adsp_pause=MS after each announcement, default 2200: what the loader needs to note the end of the log), adsp_wait=S (how long step 7 watches for "up", default 10), adsp_keep=1, adsp_again=1, adsp_return=1 (back to the loader… |
+ | `adsp_pause` | More boot-args: adsp_new=K (steps K on have not been seen to work, and wait adsp_pause=MS after each announcement, default 2200: what the loader needs to note the end of the log), adsp_wait=S (how long step 7 watches for "up", default 10), adsp_keep=1, adsp_again=1, adsp_return=1 (back to the loader… |
++| `adsp_rails` | adsp_rails=1 keeps our request for its two rails for as long as the DSP runs, though it says it has asked for its own; given back then otherwise, as Android's own kernel gives it back. |
+ | `adsp_step` | adsp_step=N performs steps 1 to N and stops; as with wifi_step, a step says what it is about to touch before it touches it, and a step that does not find what it needs ends the sequence. adsp=1 is all of them, on a thread beside the system's start. |
+ | `adsp_wait` | each announcement, default 2200: what the loader needs to note the end of the log), adsp_wait=S (how long step 7 watches for "up", default 10), adsp_keep=1, adsp_again=1, adsp_return=1 (back to the loader when the steps are over). |
+-| `battmgr` | The properties' numbers are this phone's firmware's, read with battmgr=2 and checked against what Android shows at the same moment (dumpsys battery, /sys/class/power_supply/battery): up to 9 they are those of Linux's qcom_battmgr.c (sm8350), from there on one more property comes before the temperatu… |
++| `battmgr` | (the numbers here as defaults, read with battmgr=2 and checked against what Android shows at the same moment: dumpsys battery, /sys/class/power_supply/battery), so its temperature is 13, not 12, and the charge counter, the cycles, the designed and the learnt full charge are 15 to 18; an SM8750's fir… |
+ | `battmgr_plug` | battmgr_plug=MS: the port looked at every MS milliseconds instead (100 to 5000); battmgr_plug=0: the rounds alone, as before. |
+ 
+ ### `bsd/dev/board/audio.c`
+@@ -290,17 +380,25 @@ beside the code, so the file named in each heading has the full explanation.
+ | Argument | What the source says |
+ | --- | --- |
+ | `cam` | sensors, modes and frame headers are cam=5's, from the same tables in fw/, but nothing of the phone is touched: the frames are a colour chart made here -- eight bars (white, beige, red, yellow, green, cyan, blue, 18 % grey) over a grey ramp -- in RAW10 in the sensor's own Bayer order, as bright as t… |
++| `cam_af_init` | cam_af_init=1: the stock's six registers are written to the DW9714 before its first position, where none are by default (Linux's dw9714.c writes none: to compare the two). |
+ | `cam_after` | cam_after=N: how many seconds after the start the camera is looked at (default 20: the system up first) |
++| `cam_both` | (EXPERIMENT 2026-12-12) cam_both=1: every sensor of the board in turn, each powered up, asked and powered down |
++| `cam_done_look` | cam_done_look=N, with cam=4. |
+ | `cam_fake` | cam_fake=1 (with cam=5; for QEMU): /dev/hakios-camera without the phone's camera. |
+ | `cam_fake_fps` | cam_fake_fps: frames a second (default 5: QEMU's processor is slow). |
++| `cam_flip` | cam_flip=N when the sensor did not answer: its reset and power-down pins driven the other three ways, the bus scanned and the chip ID read after each (N is nothing here but that it is not 0) |
++| `cam_flip_ms` | cam_flip_ms=N the milliseconds waited after each of cam_flip's three ways (0: 10) |
+ | `cam_frames` | cam_frames=N: how many frames are taken, 1 to 300 (default 8) |
+ | `cam_gain` | LINES, cam_gain=N (OV02B10: 0x22, 16 is 1x; |
++| `cam_id` | EXPERIMENT: cam_id=N: the chip ID read N times more (each read is said) |
+ | `cam_keep_mb` | Memory in one piece for the host (cam_keep_mb, default 24: a 12-megapixel NV12 picture of cam=5, or two frames of cam=3 and cam=4 up to 12 MB each), taken now, while the system's memory still is in large pieces. |
+ | `cam_mode` | table ("resN": boot-arg cam_mode=N, or the mode with the fewest pixels: the macro's 1600x1200 RAW10 on one lane at 665.6 Mbit/s, 30 frames a second; the wide one's 1920x1080 RAW10 on three C-PHY trios at 3.11 Gbit/s each, 120 frames a second); the sensor's CSIPHY, CSID-lite 0's RX from that PHY and… |
+ | `cam_pattern` | The OV02B10's own colour bars (cam_pattern=1) are still taken for GBRG, as before: the module file says nothing of them. |
++| `cam_scan` | cam_scan=1 the sensor's bus asked address by address, a bare write to 0x08 to 0x77: those that acknowledge are said -- as the power sequence left the pins, and again after each of cam_flip's |
+ | `cam_sensor` | cam_sensor=NAME picks one by its name in the board (the start of it, up to a dash, will do: "ultra"); without it, the board's test-sensor, and for cam=5 its darwin-sensor (the back camera; darwin-front, the front one). |
+ | `cam_settle` | cam_settle=N sets it instead. |
+ | `cam_shutter` | for a look in other light, written the sensor's way: cam_shutter= LINES, cam_gain=N (OV02B10: 0x22, 16 is 1x; |
++| `cam_swap` | cam_swap=1, with cam=5 -- the front sensor is Darwin's back camera for the run (the frames' header says so, and the sessions begin on it), to see what the Camera application makes of the front one, the tablet lying with its back camera on the table, without a touch given to it. |
+ | `cam_vblank` | LINES, cam_gain=N (OV02B10: 0x22, 16 is 1x; S5KHM2SD: 0x0204, 32 is 1x), cam_vblank=LINES (the frame that much longer: OV02B10 0x14/0x15; |
+ 
+ ### `bsd/dev/board/haptic.c`
+@@ -312,6 +410,15 @@ beside the code, so the file named in each heading has the full explanation.
+ | `haptic_settle` | haptic_settle=N: how much of Darwin's waveform, in frames at 48 kHz, is heard before a tap starts (its loudness says the tap's gain); 256 (5.3 ms of waveform) unless said. 0: by the clock only, SETTLE_US after the waveform's first write. |
+ | `haptic_tap_gain` | haptic_tap_gain=N with 5: every tap at this one gain (1..0x80, Android's; more is taken as 0x80), whatever Darwin's loudness, and as the shortest of Android's short waveforms (1..10, by their lengths in the file), started as soon as Darwin's waveform is heard. 0, the default: taps as above. |
+ 
++### `bsd/dev/board/haptic_ldo.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `haptic` | haptic=2 ... and one play: the motor on at Android's voltage for haptic_ms (300) milliseconds, the registers said while it is on and after. |
++| `haptic_ms` | haptic_ms=N haptic=2's play, in milliseconds (1 to 1000). |
++| `haptic_mv` | haptic_mv=N a lower voltage for every play, in millivolts (1504 to the board's: more, or less, is the board's). |
++| `haptic_tap_ms` | haptic_tap_ms=N with 3: the shortest play, in milliseconds (the stock's 50; 1 to 1000). |
++
+ ### `bsd/dev/board/mic.c`
+ 
+ | Argument | What the source says |
+@@ -324,22 +431,56 @@ beside the code, so the file named in each heading has the full explanation.
+ | `mic_tap` | mic_tap=1 with haptic=5 (the vibration motor from 2 s to 3 s of listening, once in a run: the motor's 175.5 Hz in the samples) |
+ | `mic_test` | mic_adc=0 (ADC1 left off), mic_test=1 (no mic bias), mic_test=2 (ADC1's input held), |
+ 
++### `bsd/dev/board/mic_reach.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `mic` | Nothing here happens unless boot-arg mic=N asks for it, with adsp=1 (board/adsp.c), which calls hakios_mic_reach_dsp_up() once the DSP's audio services are up; the board lists the feature "mic-wcd939x" and says how its microphones are wired (mic { }: which DMIC each is, the decimator, the codec DMA… |
++| `mic_analog` | mic_analog=1 (the sweep), mic_combo=N (that one alone); 0, of itself: all of them |
++| `mic_bias_mv` | (EXPERIMENT: boot-arg mic_bias_mv=N, 1000 to 2800.) |
++| `mic_codec` | mic_codec=1: with mic=1, the codec brought up on the bus, nothing listened to |
++| `mic_combo` | mic_analog=1 (the sweep), mic_combo=N (that one alone); 0, of itself: all of them |
++| `mic_dec` | mic_dec=N: the decimator of the TX macro the codec DMA interface reads (0..7; default: the board's) |
++| `mic_div` | mic_div=N: the DMIC clock's divider, an index into {2, 3, 4, 6, 8, 16} (default 5: 19.2 MHz / 16 = 1.2 MHz, as the K90 has it; the stock software of the OnePlus 13 writes 0) |
++| `mic_dmic` | mic_dmic=N: the DMIC listened to (0..7; default: the board's bottom microphone) |
++| `mic_intf` | mic_lpaif=N, mic_intf=N: the codec DMA interface (default: the board's: the RXTX block, interface 4) |
++| `mic_lpaif` | mic_lpaif=N, mic_intf=N: the codec DMA interface (default: the board's: the RXTX block, interface 4) |
++| `mic_mux` | mic_mux=N: what is written to the decimator's DMIC mux for it (default: the DMIC's number and one) |
++| `mic_padmode` | EXPERIMENT, boot-arg mic_padmode=N: 0 as first written (0x2c4, 0xc4: no pull, bit 10 cleared); 1 the stock driver's way of it -- read, change the function, the strength, the output, leave the rest (0x6c5, 0x4c5 of a pad found at 0x401); 2 bit 10 as found, no pull (0x6c4, 0x4c4); 3 a pull-down (0x2c5… |
++| `mic_probe` | EXPERIMENT (boot-arg mic_probe=1): what the pads themselves show. |
++| `mic_regdump` | EXPERIMENT, boot-arg mic_regdump=1: the codec's registers said before anything of ours is written to them |
++| `mic_secs` | mic_secs=N: the microphone listened to for N seconds (mic=2; default 10, at most 600) |
++| `mic_sweep` | mic_sweep=1 with mic=2: one combination after another tried, each listened to for mic_sweep_secs seconds (default 2) -- which DMIC, which decimator, the clock's divider and the frame counters' way --, and said of each: so one round tells a dead input (a constant stream, or the fill's pattern still t… |
++| `mic_sweep_secs` | Mic_sweep=1 with mic=2: one combination after another tried, each listened to for mic_sweep_secs seconds (default 2) -- which DMIC, which decimator, the clock's divider and the frame counters' way --, and said of each: so one round tells a dead input (a constant stream, or the fill's pattern still t… |
++| `mic_tenths` | EXPERIMENT: mic_tenths=1, with mic=4, what the microphone gives Darwin said by tenths of a second -- the rms, the peak and the zero crossings --, a line a second, to set against the file Darwin's recording makes (run 461) |
++| `mic_v41` | mic_v41=N: the frame counters of the macros written as the LPASS codec v4.1 has them (default 1: bypass set while enabled; 0: the stock software's plain clear and enable) |
++
+ ### `bsd/dev/board/sound.c`
+ 
+ | Argument | What the source says |
+ | --- | --- |
+ | `sound` | unless boot-arg sound=N asks for it, with adsp=1 (board/adsp.c), which starts the DSP and calls hakios_sound_dsp_up() once its audio services are up. |
++| `sound_beep` | (hakios, 2026-12-08) sound=4's beeps: boot-arg sound_beep=N, the kernel's own tone where Darwin's is on its way to the DSP -- a second every three seconds from the feeder's first period, the amplifiers started for it as for Darwin's -- so that what is heard of them says where the way carries and whe… |
+ | `sound_below` | and holds back as it would there -- with sound_below=720 (the amplifiers at -90 dB) what it does at the loudest can be seen in the log and the recording without a sound. |
++| `sound_dump` | sound_dump=1: the first period that has Darwin's frames while the amplifiers are on is read at its three stages (the ring, after the guard, the window) and said. |
+ | `sound_gain` | sound_gain eighths of a dB of gain (default and most 96, 12 dB: Darwin's own processing keeps its top that far under full scale), a high-pass filter, three averages of the power at the speakers and a peak limiter. sound_guard_as=N, for a test: the guard reckons the amplifiers N eighths of a dB under… |
+ | `sound_guard_as` | sound_guard_as=N, for a test: the guard reckons the amplifiers N eighths of a dB under Android's level (louder than they are) and holds back as it would there -- with sound_below=720 (the amplifiers at -90 dB) what it does at the loudest can be seen in the log and the recording without a sound. |
++| `sound_hwcore` | sound_hwcore=0: on a DSP that speaks AudioReach, the two hardware cores of the audio island are not asked for before the graph starts (they are by default) |
++| `sound_off` | sound_off=0: the graph is not stopped at the run's end |
++| `sound_pad` | sound_pad=N: on a DSP that speaks AudioReach, a fixed pad on everything that goes to the speakers, N shifts of 6 dB (default 1; 0: none; at most 3) -- the amplifiers stay at Android's own level there (speaker { } playing), and the DSP is not asked for less: this, with the guard's, is where Darwin's… |
+ | `sound_pause` | sound_pause=MS: the pause after each step is said, for the loader to note it (default 1000; 0: none) |
+ | `sound_secs` | Held for sound_secs (default 3), then everything stopped and put back |
++| `sound_smmu` | sound_smmu=N: on a DSP that speaks AudioReach, whether the periods are mapped for the DSP through the SMMU (1, the default: a context of ours, the periods at their own addresses) or given as they are (0) |
++| `sound_step` | sound_step=N: the bring-up stops after its Nth step, and the run ends there -- for a phone that does not live through all of it, to tell which step it does not live through: 1, 2 after the sink's open and its interface 3 after the stream's open and its configurations 4 both subgraphs prepared, nothi… |
++| `sound_streambits` | sound_streambits=N: on a DSP that speaks AudioReach, whether the address a write carries has the stream's low bits in 32..35 (1, the default: as K90's does, and as the tree's iommus of the dais say) or is the period's own, plain (0) |
+ 
+ ### `bsd/dev/board/speaker.c`
+ 
+ | Argument | What the source says |
+ | --- | --- |
+-| `speaker_probe` | ---- speaker_probe=N: a look ------------------------------------------------------------------------ |
++| `speaker_blind` | speaker_blind=1: a register that does not read back as written is gone on from, said -- as the stock's driver and mainline's write the profile without reading |
++| `speaker_fail_reads` | speaker_fail_reads=N: how many of them at every stop |
++| `speaker_probe` | speaker_probe=5: the preamble of run 89 (the ID register read six hundred times at 100 kHz, two hundred at 25 kHz), after which the registers of the other indices read wrong half the time there; then six registers of default values -- which a misread transaction can only write the read address into,… |
+ 
+ ### `bsd/dev/board/torch.c`
+ 
+@@ -361,7 +502,9 @@ beside the code, so the file named in each heading has the full explanation.
+ 
+ | Argument | What the source says |
+ | --- | --- |
++| `wifi_power_tell` | waits for, boot-arg wifi_power_tell=N says: the event is told again every N seconds, five times, so that a wifid that came after the first (the radio is up at the thirtieth second of the kernel, wifid starts at the seventy-third) hears it too. |
+ | `wifi_rssi_threshold` | wifi_rssi_threshold=DBM: the weakest network auto-join takes, -127 to -1 (default -80). |
++| `wifi_take` | With wifi_take=1 they are answered as taken, to see whether wifid goes on to a scan once they are; without it they are refused as before. |
+ 
+ ### `bsd/dev/board/bt_host.c`
+ 
+@@ -374,8 +517,10 @@ beside the code, so the file named in each heading has the full explanation.
+ 
+ | Argument | What the source says |
+ | --- | --- |
+-| `bt` | bt=-1: read and log only; bt=1: power, UART and HCI identification; bt=2: then the controller Darwin's (bluetoothd's); bt=0/absent: off. |
++| `bt` | own controller: 1 its bring-up under way, 2 the controller is Darwin's, 3 identified only (bt=1), -1 the bring-up failed and the controller is powered down. |
++| `bt_ask` | bt_ask=version the ROM asked for its version first (EDL_PATCH_GETVER), as Linux's hci_qca and board/bt_wcn6750.c have a WCN6750: the engine set up and tried on its own loopback while the controller is held in reset, and no HCI_Reset until its firmware is in. |
+ | `bt_fw` | bt_fw=0: at bt=2, the controller handed over as its ROM runs, without the firmware bluetooth { } names |
++| `bt_sleepclk` | bt_sleepclk=1: the board's 32 kHz sleep clock for the chip, PMK8550 GPIO3 (PPID 0x0ba: slave 0, and each GPIO of a PMIC a peripheral of its own -- pinctrl@b800 is the first's, GPIO3's is at 0xba00, as the backlight's "gpio9" of its PMIC is at 0x9000 of 0x8800), made the output the stock's own device… |
+ 
+ ### `bsd/dev/board/bt_wcn6750.c`
+ 
+@@ -387,6 +532,12 @@ beside the code, so the file named in each heading has the full explanation.
+ | `bt_nvm` | bt_nvm=N: 1 (the default) the NVM made fit (bt_qca_nvm_fit); 2 the same with its deep sleep (tag 27) left as the phone's file has it; 0 no NVM at all, the controller on its patch's defaults -- for finding what of the controller's configuration the Wi-Fi of the same chip minds. |
+ | `bt_nvm_file` | bt_nvm_file=NAME: another NVM of fw/ in its place (a bisection of what of it the Wi-Fi of the same chip minds) |
+ 
++### `bsd/dev/board/lx.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `wifi_country` | wifi_country=XX the country the radio is to work in, told to the driver as Linux's regulatory core tells a user's hint (iw's "reg set XX"): ath11k sends it to the firmware and starts no 11d scan. |
++
+ ### `bsd/dev/board/mpss.c`
+ 
+ | Argument | What the source says |
+@@ -442,17 +593,21 @@ beside the code, so the file named in each heading has the full explanation.
+ | `wifi_dirty` | A kernel that ends otherwise (or with wifi_dirty=1) leaves its match register for the stream valid, and a second one for the same stream is a conflict to the SMMU: the next kernel takes that one over, with its context, instead of adding one -- the stream sent to fault at once, as the tables it leads… |
+ | `wifi_file` | wifi_file=0 with wifi=1: the network of fw/network is not joined at the start |
+ | `wifi_fine` | wifi_fine=1 such a step waits like that before every single write and call |
++| `wifi_iova_base` | wifi_iova_base=N where the radio's addresses begin (0xb0000000, the stock's tree's for this tablet, is the default since run 191, at which the firmware stopped asserting: RADIO_ADDRESSES below; the first phone had 0xa0000000; mainline's allocator gives a 32-bit device the top of the 4 GB first, back… |
+ | `wifi_listen` | wifi_listen=S how long step 14 waits for the Wi-Fi firmware's service (default 3) |
+ | `wifi_loud` | (wifi_loud=1 with it: nothing is kept back, for looking into a start that goes wrong.) The rest of this comment is about the steps one by one, wifi_step=N, which is how all this was found out. |
+ | `wifi_lx` | With wifi_lx=2 and wifi_smmu=2, 100 words of ring set-up go into the registers of copy engines 0, 1, 2, 3, 4, 5 and 7 without an abort, 510 buffers are posted on each of the three receiving rings, and 9 ms later the firmware's first message is in a buffer of copy engine 2: HTC's "ready" (2 credits o… |
+ | `wifi_mac` | wifi_mac=A the radio's own address for the driver (hakios_wifi_radio_address() below; bench takes it from a file that is not in the repository) |
+ | `wifi_new` | wifi_new=K steps K and later have not been seen to work (default: the last one) |
+ | `wifi_pause` | wifi_pause=MS how long such a step waits after announcing a group of accesses (default 2200: the loader, watching from another core, notes the end of our log every two seconds, and after a silent reset that is all there is) |
++| `wifi_radio_cached` | wifi_radio_cached=1 the radio's memory cached and inner-shareable in its SMMU context, as Linux maps it (the stock node is dma-coherent); uncached and outer-shareable without |
++| `wifi_radio_dsp` | wifi_radio_dsp=1 the DSP's own memory (where its firmware's image lies) shown to the radio's stream as it lies: a look, Linux maps nothing of the kind for this node |
+ | `wifi_radio_read` | with wifi_radio_read=1, and only with the firmware in mission mode (outside it a read there has ended the kernel) Steps 1 to 5 are the survey; they write to nothing but the arbiter's command word. |
+ | `wifi_return` | wifi_return=1 when all is over, go back to the loader instead of starting the system |
+ | `wifi_step` | wifi_step=N performs steps 1 to N and stops; a step says what it is about to touch before it touches it and what it found after, reads come before writes, and a step that does not find what it needs ends the sequence instead of going on blind. |
+ | `wifi_wait` | wifi_wait=S how long step 11 watches for the DSP to say that it is up (default 10) |
+ | `wifi_watch` | wifi_watch=S ... and how long it goes on watching once it has (default 3) |
++| `wifi_xo` | wifi_xo=1 the DSP's oscillator held by our vote (xo.lvl = 3, as Linux's remoteproc holds the tree's "xo" clock from the start of the DSP to its stop): asked for with its rails, given back at its shutdown. |
+ 
+ ### `bsd/dev/board/wlfw.c`
+ 
+@@ -500,12 +655,17 @@ beside the code, so the file named in each heading has the full explanation.
+ 
+ | Argument | What the source says |
+ | --- | --- |
++| `dsu_check_mb` | dsu_check_mb=N with it: also the first N MB of the image (past its end: all of it), read from its start, a CRC-32 for every 256 MB as "oem ramdisk crc" counts them, and how fast it was read -- every extent's blocks against the host's. |
++| `dsu_probe` | dsu_probe=1 (a loader that keeps no core, ufs_native=1): the DSU image's first and last 64 KB read through the extents and said here -- an FNV-1a and a CRC-32 of each -- for the host to compare with its own of the image it installed; |
++| `dsu_spin` | dsu_spin=US: how long a thread that asks for the image looks at its slot before it sleeps (board/ufshc.c: the controller's interrupt stays off, a read is seen done by its doorbell). 2000 (the default): a read is done by then, and asleep it cost a millisecond and more under the system's load -- 1.2 m… |
++| `klog` | klog=N: the kernel's message buffer written into the logdump partition every N seconds while the run lasts -- the live log, which a run that hangs, and is reset by hand, leaves behind (every 5 s in the run's first two minutes, when boots fail; 2 s at the least) -- and once when the way out has begun… |
+ | `ufs_bench` | ufs_bench=1: what one request through the loader costs, by size. |
+ | `ufs_check` | ufs_check=1 reads, once at start, the partitions there are images of in the ROM's firmware-update/ (bluetooth, xbl, tz, ...) through the same path and prints an FNV-1a hash of as many bytes as each image has: tools/ufs-survey.py compares those with the images and with what the loader read itself bef… |
+ | `ufs_native` | ufs_native=1: through this kernel's own driver instead, its own transfer list in the controller for the run, if all is as expected; 2: only look; 3: a dry run -- the list in and out again, and in once more for the end of the run to take out, no command sent. |
+ | `ufs_native_bench` | ufs_native_bench=1 (with ufs_native=1): what the flash gives with N reads in flight -- N threads each reading at random places of darwin, a size at a time -- MB/s and microseconds a read, for 1, 2, 4, 8, 16 and 31 threads. |
+ | `ufs_native_check` | ufs_native_check=1: what this kernel's own driver reads is what the loader reads, byte for byte. |
+ | `ufs_shared_pa` | page (ufs_shared_pa=) with the table of partitions, a request and an answer, and a buffer; this driver writes a request -- which partition, which blocks -- and core 0 reads them with that driver's ReadBlocks into the buffer (xnuloader/loader.c, block_poll). |
++| `ufs_var` | The data volume on the tablet's own storage (boot-arg ufs_var=1: ufs_var_file_taken, below): a pinned file of userdata's, as the system image is. ufs_var_file says the run has it; then /dev/ufs_darwin_var and /dev/rufs_darwin_var are that file, read and written through its extents, where on the refe… |
+ | `ufs_var_native` | Its writes through this kernel's own driver into that window alone (ufs_var_native=0: through the loader), when the driver is in and knows darwin's unit. |
+ | `ufs_workers` | ufs_workers=N: the requests that do not wait (read-ahead) served by N threads of this driver's own, up to 16 (default 4); 0: each in the thread that asks, as before. |
+ | `ufs_write` | With ufs_write=1 one character device alone takes writes -- /dev/rufs_darwin, the port's own partition -- and in it only whole blocks from UFS_WRITE_FIRST on, past the Darwin volume and both cryptexes that the build writes from the computer (tools/darwin-write.py); that is where the data volume of D… |
+@@ -567,6 +727,12 @@ beside the code, so the file named in each heading has the full explanation.
+ | `errtrace` | errtrace=NAME:ERRNO (hakios): every system call of a process named NAME that fails with ERRNO, said with its number and first four arguments -- which call it is that a daemon dies of ("Operation not supported by device" and no word of what was asked), to be made to work rather than the daemon kept f… |
+ | `systrace` | Bring-up aid: boot-arg systrace=1 logs every BSD system call that fails, |
+ 
++### `bsd/dev/board/blackbox.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `blackbox` | Nothing is written unless boot-arg blackbox=ID names the SDAM (ID: the slave << 8 \| the peripheral, as the arbiter's table has it: 0x074 is sdam@7400 of the PMIC at slave 0): the stock's device tree names most SDAMs with nothing using them, but which the firmware keeps to itself it does not say. |
++
+ ### `bsd/dev/board/cell.c`
+ 
+ | Argument | What the source says |
+@@ -582,6 +748,26 @@ beside the code, so the file named in each heading has the full explanation.
+ | `soc_gsi_base` | soc_gsi_base (tools/soc-args.py reads them off the phone's fdt). |
+ | `soc_ipa_base` | Compatible is "qcom,ipa" (reg-names "ipa-base" and "gsi-base"), passed as boot-args soc_ipa_base and soc_gsi_base (tools/soc-args.py reads them off the phone's fdt). |
+ 
++### `bsd/dev/board/iris_hfi.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `iris_av1` | iris_av1=1 lets an AV1 session be tried on the tablet's video firmware, which by default is not asked: the firmware of 2024-07-24 (video-firmware.3.4-83d88af) cannot make an AV1 session -- any second packet of the session is fatal to it (752, 778, 785-789; 793 too, with the packets one to a header a… |
++| `iris_comv` | iris_comv=N the count of COMV buffers the firmware is told of (HFI_PROP_COMV_BUFFER_COUNT) and the buffer is sized for: 8 (the default), the reference port's; |
++| `iris_props` | iris_props=N a bit for each of Linux's that is sent too: 1 PIPE (the tablet's two); 2 BUFFER_HOST_MAX_COUNT (64); 4 DEC_START_FROM_RAP_FRAME (1); 8 the stream's CROP_OFFSETS (none), LUMA_CHROMA_BIT_DEPTH (8 bit), CODED_FRAMES (progressive), BUFFER_FW_MIN_OUTPUT_COUNT (4) and PIC_ORDER_CNT_TYPE (0) b… |
++| `iris_stage` | iris_stage=N the stage: 0 (the default) 1 always, the reference port's finding; 1 Linux's rule (iris_set_stage()): 1 below 1280 x 720, 2 from there |
++| `iris_trace` | iris_trace=1 every buffer the firmware hands back on the picture's port is said, with what it is (a picture lost on the way is looked for with it) |
++
++### `bsd/dev/board/iris_hw.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `iris_cycle` | iris_cycle=1 once brought up, the decoder is put away as on the way back (each step said), and brought up again: the same register writes, tried while the system still runs and its log still reaches the host. |
++| `iris_hw` | iris_hw=1 .. 4 the bus; ... and the clocks; ... and the SMMU; ... and the firmware (no argument) all of it, the first time a process asks whether the hardware is there |
++| `iris_quiesce` | iris_quiesce=N what is put away on a run's way out, while the system still runs (osfmk/arm64/loader_return.c: the decoder first of all, by hakios_iris_stop), as far as N says: 0 nothing but the firmware's shutdown (through TrustZone) and the SMMU's context; 1 what was seen to come back in run 364 (t… |
++| `iris_rails_back` | iris_rails_back=1: the two rails are given back at the end of the put-away, as was done up to run 388. |
++| `iris_slow` | with each step said two seconds before it is made (slow, or iris_slow=1): the last line that reaches the host names the step that does not end. |
++
+ ### `bsd/kern/kern_exec.c`
+ 
+ | Argument | What the source says |
+@@ -615,23 +801,42 @@ beside the code, so the file named in each heading has the full explanation.
+ | --- | --- |
+ | `regtrace` | regtrace=1: report the registry properties user space asks for and does not find (regtrace=2: every property asked for). |
+ 
++### `iokit/Kernel/MiniM2Scaler.cpp`
++
++| Argument | What the source says |
++| --- | --- |
++| `m2_log` | m2_log=1: one line for each kind of transfer a process asks for (flags, formats and sizes), the first time it asks, to tell which rotation and flips a picture went through. |
++
+ ### `iokit/bsddev/IOKitBSDInit.cpp`
+ 
+ | Argument | What the source says |
+ | --- | --- |
+ | `rd` | rd=mdN, a root on a memory device, needs no file system's driver: no 30-second wait for one |
+ 
++### `osfmk/arm/cpuid.c`
++
++| Argument | What the source says |
++| --- | --- |
++| `arm64e` | arm64e=0 has ARM64_V8 told instead. |
++
+ ### `osfmk/arm64/loader_return.c`
+ 
+ | Argument | What the source says |
+ | --- | --- |
+ | `bootcpu` | With a core of its own (bootcpu=) the kernel does not go back into the loader's code on this processor: the stub leaves the log where the loader's core finds it and has the firmware switch this one off. |
++| `calltrace` | calltrace=NAME (a diagnostic, 2026-12-11: a page's sound would not start): what the program NAME is answered by the kernel's Mach interfaces, said in the kernel's log with the kernel's time -- a trap that answers something else than success (osfmk/arm64/bsd_arm64.c), a message one of the kernel's MI… |
++| `calltrace_at` | the windows' beginnings (boot-arg calltrace_at=SECONDS[,SECONDS...]): the failing calls are said from the first of them on |
++| `calltrace_for` | each window's length (boot-arg calltrace_for=SECONDS): every call of the program is said in a window |
+ | `hv_wdt_pet` | hv_wdt_pet=1: the loader has armed the Qualcomm hypervisor's virtual watchdog (it resets the phone when a kernel hangs, so that test runs need nobody at the device). |
+ | `keep_words` | keep_words="a,b": any line containing one of them (e.g. the wallpaper's: keep_words=oster,allpaper) |
+ | `loader_return_after` | loader_return_after=<seconds>: hand control back to the loader after that long, whatever the kernel is doing. |
+ | `return_cpu` | For trying the ways out when there is more than one processor: boot-arg return_cpu=<n> has that processor make the timed return, from an interrupt handler -- any but the boot processor has to hand it over (psci_smp_stop_others()) --, and return_panic=1 makes a panic of it. |
++| `return_early_stop` | return_early_stop=N, a diagnostic: the first N of the way out's early steps are made, the others not) |
+ | `return_panic` | has to hand it over (psci_smp_stop_others()) --, and return_panic=1 makes a panic of it. |
++| `return_stop_after` | return_stop_after=N, a diagnostic: the N-th of the quiesces is the last -- then the loader, with its log; the |
+ | `stacks` | stacks="name name ..." (p_comm, at most 16 characters each); by default the window server and the system shell. |
++| `user_wire` | user_wire=MB: the limits of memory a process may wire (mlock; vm.global_user_wire_limit and vm.user_wire_limit are the same two): 64 MB or more, as asked of both; 0, the default: what is wired at the kernel's start and four fifths of the rest -- Apple's rule's 80 percent of all the kernel's memory l… |
++| `way_out_pause` | way_out_pause=MS, at most 5000: after each early step of a run's way out that long, that the step's last lines leave for the host) |
+ 
+ ### `osfmk/arm64/machine_routines.c`
+ 
+diff --git a/Documentation/drivers.md b/Documentation/drivers.md
+index 97746aab23c206a0f081130d7dcb06fad3e9a725..7b3de81ee23270d71df300a3474e2549d4f2918e 100644
+--- a/Documentation/drivers.md
++++ b/Documentation/drivers.md
+@@ -53,13 +53,16 @@ global surfaces.
+ 
+ | File | Part | Feature / boot argument | Portability |
+ | --- | --- | --- | --- |
+-| `bsd/dev/board/backlight.c` | Panel brightness: MIPI DCS through a Qualcomm DSI controller, or software. Automatic brightness. | `backlight { }` / `backlight=` | data |
++| `bsd/dev/board/backlight.c` | Panel brightness: MIPI DCS through a Qualcomm DSI controller; an LCD's light as a PWM of a PMIC (Qualcomm's LPG) out on a GPIO of that PMIC; or software. Automatic brightness. | `backlight { }` / `backlight=`; the `lpg` backend needs `spmi { }` in the SoC file | data |
+ | `bsd/dev/board/adreno.c` | Adreno 642/642L bring-up, step by step: clocks, GMU, zap shader, first frame. | `gpu-a660`, `gpu { }` / `gpu=1`, `adreno=` | data for a 642 or 642L (`gpu { }`, and `adreno { }` of the SoC file for where its blocks are); another Adreno generation: the driver |
++| `bsd/dev/board/adreno7.c` | The Alldocube U880's Adreno 732 (an a7xx behind a GMU), brought up step by step from the reference port's Adreno 750 ladder: `sgpu=1`..`3` read only, `sgpu=4` on writes, `gpu=1` keeps it for HakiosGPU. | the board `u880` / `sgpu=`, `gpu=1` | its constants are that tablet's (mainline's a7xx_catalog.c, a6xx_gmu.c, gcc- and gpucc-cliffs.c, quoted beside each `#define`); proper board data (`adreno { }`, `gpu { }`) is to come |
+ | `bsd/dev/board/input.c` | `/dev/hakios-touch`: the queue of touches and button presses every source feeds. | — | any |
+ | `bsd/dev/board/goodix.c` | Goodix GT9916 or FocalTech FT3680 touch controller on an SPI serial engine. | `touch-goodix` / `touchscreen=1`; `touchscreen=-1` only looks | part; which engine, its clocks, the pins and the supply are data (`touch { }`) |
+ | `bsd/dev/board/fts.c` | FocalTech FT3658U touch controller on an SPI serial engine. | `touch-ft3658u` / `touchscreen=1`; `touchscreen=-1` only looks | part; which engine, its clocks, the pins and the supplies are data (`touch { }`) |
+ | `bsd/dev/board/ft5x06.c` | FocalTech touch controller of the FT5x06 register family (FT5x06, FT5x46, FT6x36 ...) on I2C, the bus driven by hand on two of the SoC's pins. Reads only: nothing is written into the chip, no firmware is uploaded (a chip without its own flash, an FT8719, is not this driver's). Not run on a phone. | `touch-ft5x06`, `touch-i2c { }` / `touchscreen=1`; `touchscreen=-1` only looks (the pins, the chip's identity); `ft5x06_steps=N` | part; its pins, address, supplies, fingers and coordinates are data (`touch-i2c { }`) |
++| `bsd/dev/board/nvt.c` | Novatek touch controller of the NT36xxx family (NT36523, NT36525, NT36526, NT36772 ...) on I2C, the bus driven by hand on two of the SoC's pins, from Novatek's own Linux driver for the family. Nothing is written into the chip but the page it is read through and, if need be, its reset command -- unless `nvt_fw` asks for the firmware: the chip's boot loader is asked what its flash holds (the NT36523N's own driver's protocol, read from it: `nvt_report.h`), and the board's firmware file written when it is not that. Written for the Alldocube U880's NT36523N (the `u880` port). | `touch-nvt`, `touch-i2c { }` / `touchscreen=1`; `touchscreen=-1` only looks; `nvt_steps=N`; `nvt_all_slots=1`; `nvt_fw=N` | part; its pins, address, fingers, coordinates and firmware file are data (`touch-i2c { }`) |
+ | `bsd/dev/board/buttons.c` | Power and volume keys on the PMIC, through the SPMI arbiter. | `buttons-pmic` / `buttons=1` | data (`spmi { }`, `buttons { }`); arbiter versions 5, 7 and 8 ([chipsets.md](chipsets.md)) |
++| `bsd/dev/board/reboot.c` | The PMIC's restart cell (the reboot reason Android's kernel leaves before a restart) cleared at the start of a run, so that the reset at the run's end starts the system and not the boot loader's fastboot: a run started from `adb reboot bootloader` + `fastboot boot` otherwise ends in the fastboot, where it stays. | `reboot-reason` / `reboot_reason=1` | data (`spmi { }`; `reboot_cell=0xNN`, `reboot_offset=0xNN` for another cell than the PMK8550's SDAM one); the arbiter's versions the keys' driver knows |
+ | `bsd/dev/board/rtc.c` | The PMIC's real-time clock, read once at boot and never written: `hw.rtc_seconds`, which process 1 keeps the time of day by across boots without the host (`/private/var/db/rtc-offset`). | `rtc { }` / on unless `rtc=0` | data (`spmi { }`, `rtc { }`); the RTC_RW block of the PM8941's layout (PM8998, PM8150, PM8250) and the PMK8350's |
+ | `bsd/dev/board/virtio_input.c` | QEMU's tablet and keyboard as touch and buttons. | `virtio` / `virtio_input=1` | any (QEMU) |
+ | `bsd/dev/board/imu.c` | An ST LSM6DSO or a Bosch BMI160 accelerometer and gyroscope on I2C (the board's feature says which chip; the BMI160's part is from its datasheet as remembered and has not met a chip): the phone's orientation, `hw.sensors.*`, which backboardd's library gives to Darwin as an iPhone's always-on processor does (`userland/userland/src/hid_orientation.h`; `orientation_hid=0`: not), and its samples, about 10 a second, to Darwin's motion stack as an iPhone's motion processor does (`userland/userland/src/hid_motion.h`; `motion_hid=0`: not), with the gyroscope's rates in the same samples, from a gyroscope service of their own (`userland/userland/src/hid_gyro.h`; the gyroscope is switched on only for that, and `gyro_hid=0` keeps it powered down). | `imu-lsm6dso` or `imu-bmi160` / `sensors=` | part; which pins it is on, its address, its range and how it is turned on the board are data (`imu { }`); each chip's facts are a header of its own, `board/lsm6dso_core.h` and `board/bmi160_core.h`, and a row of the driver's table of chips; the turn and the orientation are `board/sensor_axes_core.h`, `board/sensors_core.h` |
+@@ -115,12 +118,15 @@ side to see it by.
+ | `bsd/dev/board/adsp.c` | The audio DSP: started, and spoken to. Also carries the battery manager. | `adsp`, `adsp { }` / `adsp=1` | phone: the firmware directory, memory size and the gauge's units are data (`adsp { }`); the DSP's own addresses are the 7-series' |
+ | `bsd/dev/board/ssc.c`, `board/fastrpc.c` | Qualcomm's sensor hub (SSC) on the audio DSP, its registry served over FastRPC: the accelerometer, gyroscope, magnetometer, light and proximity sensor, steps and the pick-up gesture, for backboardd (`sys/board/motion.h`). | `adsp=1 sensors=1` | phone |
+ | `bsd/dev/board/audio.c` | `/dev/hakios-audio`: what Darwin plays, to whichever sink is there. | — | any |
+-| `bsd/dev/board/sound.c`, `board/guard.c` | What the DSP is told so the AW88261 speakers play; speaker protection. | `speaker-aw88261` / `sound=N` with `adsp=1` | part; the sound's pins, its TDM interface and the DSP's stream are data (`speaker { }`, `smmu { }`) |
++| `bsd/dev/board/sound.c`, `board/guard.c` | What the DSP is told so the AW88261 speakers play -- over APR (ASM, ADM, AFE), or over GPR through a graph of the driver's own on a DSP that speaks AudioReach (`adsp { }` `audio = "apm"`; the periods then in the shared memory, `ipc { }`, and `smmu { }` `audio-stream-2` if the dais have a second stream; and before the first graph what the phone's own audio asks: `adsp { }` `amdb`, `prm-asks`) --; speaker protection. -- and where the sound's interface is the audio island's own, as on a phone whose MI2S is a LPAIF_VA's, the pins are the LPASS pin controller's, the island's cores and clocks are asked of the PRM before they are touched, and the graph is as mainline's topology has it: `speaker { }` `sound-pins-lpi`, `sound-functions-lpi`, `graph = "mainline"`, `bit-width`, `i2s-clock`, `lpaif`, `data-line`, `island-clock`, with `lpass { }` `lpi`; and `sound-window = "kernel"`, the periods in memory of the kernel's own behind 0x10000000, where the shared memory's second megabyte is not free) | `speaker-aw88261` / `sound=N` with `adsp=1` | part; the sound's pins, its TDM interface and the DSP's stream are data (`speaker { }`, `smmu { }`) |
+ | `bsd/dev/board/mic.c` | The microphones on a WCD938x codec, through the DSP. | `mic-wcd938x` / `mic=N` with `adsp=1` | part; the codec's reset pin is data (`mic { }`), and so are the LPASS blocks and the SoundWire pins (`lpass { }`) |
+-| `bsd/dev/board/speaker.c` | Two Awinic AW88261 amplifiers on I2C. | `speaker-aw88261` / `speaker_probe=` | part; the bus's pins, each amplifier's address and interrupt and the sound's four pins are data (`speaker { }`) |
++| `bsd/dev/board/mic_reach.c` | A board's microphones behind the low-power audio subsystem, recorded through a DSP that speaks AudioReach: the resource manager asked for the cores and the clocks (mic { } prm-cores, prm-clocks), the VA and TX macros' frame generators, the DMIC's clock and the decimator the stock software records through, and over GPR two graphs (a codec DMA source; the reader, the encoder, the converter and the multi-format converter) fed with four reads in flight -- the other SM8750 phone's, as it was heard there. | `mic-wcd939x` / `mic=` |
++| `bsd/dev/board/speaker.c` | Two Awinic AW88261 amplifiers on I2C -- or another of the family's, as `speaker { }` says of them (`chip`, `resets`, `egpios`, `enables`, `playing`, `tolerate-missing`, `clock-with-samples`, `sound-outputs`). | `speaker-aw88261` / `speaker_probe=` | part; the bus's pins, each amplifier's address and interrupt and the sound's four pins are data (`speaker { }`) |
++| `bsd/dev/board/haptic_ldo.c` | A vibration motor on an LDO of a PMIC (Qualcomm's vibrator-LDO, through the SPMI arbiter). | `haptic-pmic-ldo` / `haptic=` | part; `vibrator { }` |
+ | `bsd/dev/board/haptic.c` | An Awinic AW86927 vibration motor driver. | `haptic-aw86927` / `haptic=` | part; which pins it is on and the motor's calibration are data (`haptic { }`) |
++| `bsd/dev/board/iris.c`, `board/iris_hw.c`, `board/iris_hfi.c` | Qualcomm's Iris video decoder (the reference port's driver, brought to the tablet's own): its firmware loaded, authenticated and started through TrustZone (PAS 9), the video clock controller and its two domains in Linux's order for the SoC, the streams' context in the SoC's SMMU, and the firmware's interface (HFI, generation 2) behind `/dev/hakios-iris`, where a VideoToolbox plug-in of ours decodes with (`userland/userland/src/videotoolbox_iris.c`). | `video-iris` / `iris_hw=N` (how far one boot brings it up: -1 a look, 1 the bus, 2 the clocks, 3 the SMMU, 4 the firmware, 5 all) | phone: the register numbers are the Alldocube U880's (a VPU 3.3 with the "qcom,sm8650-videocc" clock controller, as Linux's drivers have them); where the blocks are is the SoC file's `iris { }` |
+ | `bsd/dev/board/torch.c` | The flash LED module of a PM8350C. | `torch-pm8350c` / `torch=` | part; the arbiter and where the module is on the PMICs' bus are data (`spmi { }`, `torch { }`) |
+-| `bsd/dev/board/camera.c` | cameras on an SM7325 as the board's `camera { }` wires them: sensors (four chips known), CSI, ISP. | `camera-sm7325` / `cam=` | part; each sensor's wiring and supplies, and which is Darwin's back and front camera, are data (`camera { }`), as are where the camera's clocks are in its clock controller and how its PLLs are configured (the SoC file's `camera { }`) |
++| `bsd/dev/board/camera.c` | cameras on an SM7325's or an SM7675's camera blocks as the board's `camera { }` wires them: sensors (six chips known), CSI, ISP. | `camera-sm7325`, `camera-sm7675` / `cam=` | part; each sensor's wiring and supplies, and which is Darwin's back and front camera, are data (`camera { }`), as are where the camera's clocks are in its clock controller and how its PLLs are configured (the SoC file's `camera { }`) |
+ | `bsd/dev/board/virtio_sound.c` | QEMU's sound device as the sink. | QEMU only | any (QEMU) |
+ 
+ ## Wi-Fi, network
+@@ -189,7 +195,7 @@ driver's work (`cancel_work_sync`) as before.
+ | `bsd/miscfs/apfs/` | APFS: reads the Darwin images in RAM; writes for the data volume. | any |
+ | `bsd/miscfs/ramfs/` | The RAM file system for `/private/var`. | any |
+ | `bsd/dev/board/image.c` | A file of one of the RAM disks by path, for drivers that need firmware before there is a root. | any |
+-| `bsd/dev/board/ufs.c`, `board/ufshc.c` | The phone's UFS: through the resident UEFI's driver, or the host controller directly: its own reads (`ufs_native=1`), and writes only inside one window of the port's own partition (the data volume, `ufs_write=1`). | Through UEFI: any phone the loader runs on. Directly: where the controller is is data (`ufs` in `platform { }` of the SoC file), the controller is taken to be Qualcomm's, as on the SM7325 and SM7350 |
++| `bsd/dev/board/ufs.c`, `board/ufshc.c` | The phone's UFS: through the resident UEFI's driver, or the host controller directly: its own reads (`ufs_native=1`), and writes only inside one window of the port's own partition (the data volume, `ufs_write=1`). And where the loader keeps no core while the kernel runs (it jumps into the kernel: the Alldocube U880), the DSU image is read by the kernel's own driver through the extents the loader's page names (`ufs=2 ufs_native=1`): the system volume read from the storage as it is needed. | Through UEFI: any phone the loader runs on. Directly: where the controller is is data (`ufs` in `platform { }` of the SoC file), the controller is taken to be Qualcomm's, as on the SM7325 and SM7350 |
+ | `bsd/miscfs/apfs/apfs_w.c`, `apfs_bt.c`, `apfs_fsw.c`, `apfs_node.c`, `apfs_rw.c`, `iokit/Kernel/BoardMedia.cpp` | A writer of APFS and the vnode layer over it: `/private/var` as the data volume on the flash (`var_apfs=1`), committed 1 s after a change; `disk0`'s size for Settings. | `var_apfs=1` | phone |
+ | `bsd/dev/board/sparse.c`, `board/virtio_blk.c`, `board/apfs_check.c` | An image with only some of its blocks; QEMU's block device; a walk of a volume for comparison with the host tools. | any |
+ 
+@@ -203,7 +209,7 @@ says what each test covers and what it leaves out.
+ | Driver | Test | The hardware's model |
+ | --- | --- | --- |
+ | `board/board.c` | `board_test.c` | (none: the generated tables) |
+-| `board/backlight.c` | `backlight_driver_test.c` | the DSI controller and the display's clocks |
++| `board/backlight.c` | `backlight_driver_test.c` | the DSI controller and the display's clocks; the PMIC arbiter with an LPG and a GPIO behind it (`phone-lpg`) |
+ | `board/thermal.c` | `thermal_driver_test.c` | two TSENS controllers, three frequency domains |
+ | `board/cpufreq.c` | `cpufreq_driver_test.c` | the frequency block's tables |
+ | `board/ddr.c` | `ddr_driver_test.c` | RPMh's slot set, a command database |
+@@ -215,7 +221,7 @@ says what each test covers and what it leaves out.
+ | `board/imu.c` | `imu_driver_test.c` | the SoC's pins with an LSM6DSO on them, or a BMI160 |
+ | `board/speaker.c` | `speaker_driver_test.c` | the pins with two amplifiers, a configuration file |
+ | `board/guard.c` | `guard_test.c` | (none: tones in, samples out) |
+-| `board/ufs.c` | `ufs_driver_test.c` | the loader on core 0: its page and buffer over a made-up disk, noting every write and whether the port may make it |
++| `board/ufs.c` | `ufs_driver_test.c` | the loader on core 0: its page and buffer over a made-up disk, noting every write and whether the port may make it; and a loader that keeps no core (a page of version 4): the DSU image read through its extents over a model of its unit, the unit told by its GPT, or not |
+ | `board/ufshc.c` (its whitelist) | `ufs_whitelist_test.c` | (none: commands made up and never sent) |
+ | `board/ufshc.c` (its reads) | `ufs_native_read_test.c` | the controller's registers and slot 0, a thread that answers its doorbell |
+ | `board/scmi_perf.c` | `scmi_perf_test.c` | the firmware behind the SCMI channel: its shared memory and doorbell, answering, late, wrongly or not at all |
+@@ -233,6 +239,7 @@ says what each test covers and what it leaves out.
+ | `board/goodix.c`, `board/fts.c` (their reports), `board/fts_protocol.h` | `touch_reports_test.c`, `touch_fts_reports_test.c` | (none: a controller's reports in, touches out) |
+ | `board/fts.c` (its thread: bring-up, polling, powering off) | `touch_fts_thread_test.c` | the controller behind its SPI transfer (its identity, a report, reads that fail, slowly or at once, or never end); the pins' and the clock controller's registers; RPMh and its command database |
+ | `board/ft5x06.c`, `board/ft5x06_report.h` | `touch_ft5x06_test.c` | the pins' registers with the controller on two of them as an I2C device (`i2c_device_model.h`): its identity, its mode, reports it puts out whole; it answers only powered and out of reset, and not at once; it can fall silent, hang until reset, or hold the bus; RPMh and its command database |
++| `board/nvt.c`, `board/nvt_report.h` | `touch_nvt_test.c` | the pins' registers with the controller on two of them as an I2C device answering at its two addresses: its reset state, its firmware's information on its event buffer's page, its reports; it comes up from its reset pin at once, or only after a while (it boots its firmware from its flash: `boots_late`), or only after the reset command, and can fall silent |
+ | `board/geni_spi.h` (the touch drivers' SPI) | `geni_spi_test.c` | the serial engine in its FIFO mode, with a device that answers each byte, and that can say an error, stay busy or take no cancel |
+ 
+ The two SPI touch drivers, the camera's, the sound's and the microphones' are compiled into host programs too, but
+diff --git a/Documentation/features.md b/Documentation/features.md
+index d1eecdb90b39a4f1c743970fda1de7fd051846d3..d21d0c79913adad63cb5f6fa8cc22cf5140be7db 100644
+--- a/Documentation/features.md
++++ b/Documentation/features.md
+@@ -12,34 +12,44 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
+ | Feature | SoC file | Board file | Started with |
+ |---|---|---|---|
+ | `cpufreq-epss` | `cpufreq { }` | nothing | `cpufreq=1` |
+-| `ddr-rpmh` | `rpmh { }` | nothing | `ddr=1 looks; ddr=2 with cpufreq=1 votes` |
++| `ddr-rpmh` | `rpmh { }` | nothing | `ddr=1 looks; ddr=2 with cpufreq=1 votes; ddr=3 only prepares kern.hakios.ddr_vote` |
+ | `battery-uefi` | nothing | nothing | `battery=1` |
+ | `buttons-pmic` | `spmi { }` | `buttons { }`: `pon`, `volume-up` | `buttons=1` |
+ | `adsp` | `rpmh { }`; `ipc { }` | `adsp { }`: `firmware`, `memory`, `memory-size` | `adsp=1` |
+ | `touch-goodix` | `pins { }`; `clocks { }`; `rpmh { }` | `touch { }`: `serial-engine`, `clocks`, `vote-register`, `votes`, `bus-pins`, `interrupt`, `reset`, `io-supply`, `analog-enable`, `vendor-pins`, `coordinates` | `touchscreen=1` |
+ | `touch-ft3658u` | `pins { }`; `clocks { }`; `rpmh { }` | `touch { }`: `serial-engine`, `clocks`, `vote-register`, `votes`, `bus-pins`, `interrupt`, `reset`, `io-supply`, `analog-supply` | `touchscreen=1` |
+-| `speaker-aw88261` | `pins { }`; `clocks { }`; `rpmh { }`; `smmu { }`: `audio-stream` | `speaker { }`: `sda`, `scl`, `addresses`, `interrupts`, `sound-pins`, `sound-function` | `speaker_probe=N looks; sound=N with adsp=1` |
++| `speaker-aw88261` | `pins { }`; `clocks { }`; `rpmh { }`; `smmu { }`: `audio-stream` | `speaker { }`: `sda`, `scl`, `addresses`, `sound-pins` | `speaker_probe=N looks; sound=N with adsp=1` |
+ | `haptic-aw86927` | `pins { }` | `haptic { }`: `sda`, `scl`, `reset`, `interrupt`, `f0-calibration` | `haptic=N` |
+ | `torch-pm8350c` | `spmi { }`: `channels` | `torch { }`: `flash`, `alarm` | `torch=1 looks; torch=3 is the light for Darwin` |
+-| `camera-sm7325` | `spmi { }`: `channels`; `pins { }`; `clocks { }`; `rpmh { }`; `smmu { }`: `camera-stream`; `camera { }` | `camera { }`: `pmic-pins`, `pmic-reset`, `sensors` | `cam=N` |
++| `camera-sm7325` | `spmi { }`: `channels`; `pins { }`; `clocks { }`; `rpmh { }`; `smmu { }`: `camera-stream`; `camera { }` | `camera { }`: `sensors` | `cam=N` |
+ | `wifi-wcn6750` | `rpmh { }`; `pins { }`; `spmi { }`; `ipc { }`; `smmu { }`: `wifi-stream` | `wifi { }`: `radio-model`, `dsp-memory`, `dsp-memory-size` | `wifi=1` |
+ | `mic-wcd938x` | `pins { }`; `lpass { }` | `mic { }`: `codec-reset` | `mic=N with adsp=1` |
+ | `display-scan` | `display { }`: `intf1`; `clocks { }`: `gcc-disp-ahb-cbcr`, `dispcc`, `dispcc-mdss-gdscr`, `dispcc-mdss-ahb-cbcr` | nothing | `fb_scan=1, the default` |
+ | `gpu-a660` | `adreno { }`; `clocks { }`: `gcc-disp-ahb-cbcr`; `rpmh { }` | `gpu { }`: `model`, `chip-id`, `firmware`, `gmem-kb`, `primitive-fifo`, `hang-cycles`, `speed-fuse`, `gaming-fuse`, `highest-bank-bit`, `gcc-debug-gpucc`, `speeds-khz`, `speed-levels`, `default-speed` | `gpu=1` |
+ | `virtio` | `virtio { }` | nothing | `virtio_net=1, virtio_input=1` |
+ | `cpufreq-scmi` | `scmi-perf { }` | nothing | `scmi_perf=1` |
+-| `bluetooth-wcn-uart` | `pins { }`; `clocks { }`; `rpmh { }`; `spmi { }`: `channels` | `bluetooth { }`: `serial-engine`, `wrapper`, `clocks`, `clock-source`, `vote-register`, `votes`, `uart-pins`, `uart-function`, `enable-ppid`, `sw-ctrl`, `supplies`, `supply-mv`, `rf-clock` | `bt=-1 looks; bt=1 powers and identifies; bt=2 then hands it to Darwin` |
++| `bluetooth-wcn-uart` | `pins { }`; `clocks { }`; `rpmh { }`; `spmi { }`: `channels` | `bluetooth { }`: `serial-engine`, `wrapper`, `clocks`, `clock-source`, `vote-register`, `votes`, `uart-pins`, `uart-function`, `sw-ctrl`, `supplies`, `supply-mv` | `bt=-1 looks; bt=1 powers and identifies; bt=2 then hands it to Darwin` |
+ | `modem-sm7325` | nothing | nothing | `modem=1` |
+ | `imu-lsm6dso` | `pins { }` | `imu { }`: `sda`, `scl`, `interrupt`, `address`, `full-scale`, `mount` | `sensors=1 looks; sensors=2 follows the orientation` |
+ | `imu-bmi160` | `pins { }` | `imu { }`: `sda`, `scl`, `interrupt`, `address`, `full-scale`, `mount` | `sensors=1 looks; sensors=2 follows the orientation` |
+ | `touch-ft5x06` | `pins { }` | `touch-i2c { }`: `sda`, `scl`, `interrupt`, `reset`, `address`, `contacts`, `coordinates` | `touchscreen=-1 looks; touchscreen=1` |
+ | `bluetooth-wcn6750` | `pins { }`; `clocks { }`; `rpmh { }` | `bt-wcn6750 { }`: `serial-engine`, `wrapper` | `bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin` |
++| `touch-nvt` | `pins { }` | `touch-i2c { }`: `sda`, `scl`, `interrupt`, `reset`, `address`, `contacts`, `coordinates` | `touchscreen=-1 looks; touchscreen=1` |
++| `haptic-pmic-ldo` | `spmi { }`: `channels` | `vibrator { }`: `ldo`, `mv` | `haptic=1 looks; haptic=2 plays once; haptic=3 is the motor for Darwin` |
++| `video-iris` | `clocks { }`; `smmu { }`; `rpmh { }`; `iris { }` | nothing | `iris_hw=-1 looks; iris_hw=1 to 4 bring the decoder up to the bus, the clocks, the SMMU, the firmware; without the argument all the way, at the first decode` |
++| `mic-wcd939x` | `lpass { }` | `mic { }`: `codec-reset` | `mic=1 looks; mic=2 listens; mic=4 is the microphone for Darwin` |
++| `camera-sm7675` | `pins { }`; `clocks { }`; `rpmh { }`; `smmu { }`: `camera-stream`; `camera { }` | `camera { }`: `sensors` | `cam=N` |
+ 
+ The brightness (`backlight { }`), the thermal floors (`thermal { }`), the PMIC's clock (`rtc { }`, which
+ needs `spmi { }` in the SoC file) and the partition that may be written (`storage { }`) are not
+ features: a board has them by giving the section. `display-scan` follows a video panel's readout as well.
+-`touch-ft5x06` needs `rpmh { }` in the SoC file as well when its `touch-i2c { }` names a regulator
++The I2C touch controllers (`touch-ft5x06`, `touch-nvt`) need `rpmh { }` in the SoC file as well when their
++`touch-i2c { }` names a regulator
+ (`io-supply`, `analog-supply` with `analog-millivolts`): a supply that is always on is not named.
++`touch-nvt` asks the chip what its flash holds only when `touch-i2c { }` names `firmware` (and boot-arg
++`nvt_fw`). `bluetooth-wcn-uart` takes the controller's enable as `enable-ppid` (a PMIC GPIO) or as
++`enable-pin` (a pin of the SoC: exactly one of the two), and `rf-clock` only when the controller has a
++clock of its own.
+ 
+ "nothing" is what the checker asks for, not what the driver needs of the phone. `modem-sm7325` has
+ where an SM7325 keeps its shared memory, its command database and the modem's memory in its code
+diff --git a/Documentation/glossary.md b/Documentation/glossary.md
+index b973818c66ca8d9c78a956abad1ca5c0fd1eb3a0..8cc6111e0d231a0355577b1c53b7b04db6da8979 100644
+--- a/Documentation/glossary.md
++++ b/Documentation/glossary.md
+@@ -21,7 +21,7 @@ the term is in general and, where it helps, where it shows in this repository.
+ | **Fake kernel** | `workbench/fakekernel/`: just enough of XNU's interfaces for a driver's own source file to be compiled and run as a host program, against a model of its registers. See [workbench/README.md](../workbench/README.md). |
+ | **Feature** | A name in a board file's `features` list that lets one driver start on that board (`cpufreq-epss`, `gpu-a660`, `touch-goodix`). In the kernel it is a `HAKIOS_HAS_...` bit of `drivers/board/board.h`, asked with `hakios_board_has()`. |
+ | **I/O window** | One range of physical addresses that covers the SoC's peripherals, which the loader tells the kernel of. `io-base` and `io-size` in `platform { }` of the SoC file; it is not in a device tree. |
+-| **Identity** | Which iPhone Darwin is told it runs on: the model, the screen, the haptics and the camera's flash, copied from the device tree of an iPhone's IPSW (`arch/arm64/boot/mkidentity.py`). Apple's data: built into a loader for its builder's own phone (`identity.h`), or carried in the payload (`identity` entry, `tools/image.py personalize`), never in what is published. Not to be confused with a unit's serial number and ECID (`identity=` among the boot arguments, `tools/identity.py`). |
++| **Identity** | Which iPhone or iPad Darwin is told it runs on: the model, the screen, the haptics, the camera's flash and the audio's acoustic identity (an iPad's: iPadOS's virtual audio device names the folder of its tunings by it), copied from the device tree of the device's IPSW (`arch/arm64/boot/mkidentity.py`). Apple's data: built into a loader for its builder's own phone (`identity.h`), or carried in the payload (`identity` entry, `tools/image.py personalize`), never in what is published. Not to be confused with a unit's serial number and ECID (`identity=` among the boot arguments, `tools/identity.py`). |
+ | **Image** | One file of a phone's loader, kernel and boot arguments (`tools/image.py build`, [images.md](images.md)): `NAME.payload`, and `boot.img` with the phone's UEFI in it, with a `manifest.json` of what went in. |
+ | **Inserted library** | A small library of this project that the kernel puts into a named Darwin process when it starts (`kern.exec_inject`); also called injected. Sources are `darwin/userland/inject_*.c`; the small image's `etc/inject.conf` says which process gets which. |
+ | **Loader** | `arch/arm64/boot/`: a UEFI application that plays iBoot's part. It finds the payload in RAM, builds the Apple-format device tree and `boot_args`, names the board and jumps to the kernel; afterwards it receives the kernel's log. |
+diff --git a/Documentation/metal-plugin.md b/Documentation/metal-plugin.md
+index febede283d40634b34a5b81733be21f0a4bc1e8f..f9834fe363ecb49941bf78e8c81f969cee2b08c1 100644
+--- a/Documentation/metal-plugin.md
++++ b/Documentation/metal-plugin.md
+@@ -50,7 +50,9 @@ week before these were 20 frames a second everywhere and 31–36 ms for the home
+ | The bundle | `darwin/userland/metal.sh` | the plug-in over the driver and Mesa, arm64e, pacstrip, ldid → `$OBJ/HakiosMetal` |
+ | The images | `darwin/userland/root26-darwin.sh`, `darwin/tools/mkimage26.py --metal` | the bundle in the small image (`/hakios/lib/HakiosMetal.bundle`); in the system image the link `/System/Library/Extensions/HakiosMetal.bundle` to it, and the system's `.metallib` files |
+ 
+-Only the window server is shown the device (the plug-in's default). `metal_all=1` shows it to every process.
++The window server is shown the device, and the processes of `HM_SHOWN` in `HakiosMetalCA.m` (the icon agent, Weather, Maps, the
++posters, WidgetRenderer and -- since 2026-12-13, for the Alldocube U880's camera -- `cameracaptured`). `metal_all=1` shows it to
++every process.
+ 
+ ## Building and booting
+ 
+@@ -160,7 +162,8 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
+ - **Compiled stages across boots.** `/private/var` starts empty at every boot of iOS 27 here. The stages a run
+   compiled are taken off the phone over SSH (`darwin/tools/metal-cache-pull.sh`) into the next small image, where
+   the plug-in reads them after its own cache (`/hakios/share/hakios-metal-cache`).
+-- **Other processes.** The window server, iconservicesagent, Weather and Maps are shown the device (`metal_procs=NAME,NAME`
++- **Other processes.** The window server, iconservicesagent, Weather, Maps, PosterBoard, AegirPoster, MercuryPosterExtension,
++  WidgetRenderer_Default and cameracaptured are shown the device (`metal_procs=NAME,NAME`
+   shows it to others). Weather draws its skies with VFX on Metal and, without a device, ends at launch.
+   iconservicesagent draws iOS 26's icons with RenderBox, SwiftUI's renderer, and downsamples them with CoreImage.
+   With `metal_procs=iconservicesagent` every pipeline it asks for now compiles: its custom effects link the visible
+@@ -174,6 +177,13 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
+   pixel with any alpha at all -- measured inside Preferences, on the `_image` of each row's `_SwiftUIProxyImage`;
+   the same rows on every opening, with the icon cache moved aside or the agent restarted. With the device all ten
+   rows of the first screen have their icons and the home screen's are whole.
++- **The camera's daemon (cameracaptured), 2026-12-13, the Alldocube U880.** The preview pipeline's initializer asks
++  `+[FigMetalContext metalDevice]` before it builds one node of the preview (the image queue sink node among them); with
++  no device it makes the preview sink and adds it with nothing in it, and the Camera application's preview stays black
++  while the still image's graph runs whole (runs 529 to 533). With the device the preview is a live picture (run 535).
++  The camera runs give `metal_profile=4` as well (`MTLGPUFamilyApple3`: what the reference port answers, and what a
++  connection's live video rendering asks for). `metal_all=1` is not for this tablet: with it SpringBoard ended
++  fifteen times in one run (run 534), as the plug-in's own note by `HM_SHOWN` says of the home screen.
+ - **Tile shaders** stay refused while `supportsTileShaders` is NO, as it is.
+ - **Other phones' GPUs.** The driver's tables are the A635's (chip 0x06030500, redwood's Adreno 642L). It
+   refuses another chip by name rather than hang it (`hakios_metal_chip_known`). Renoir's Adreno 642
+diff --git a/Documentation/troubleshooting.md b/Documentation/troubleshooting.md
+index 0adcee54a598d1e2459ae4307670361ed5c68690..98a82058c0f50827be40edde6d5d3486dbc089c0 100644
+--- a/Documentation/troubleshooting.md
++++ b/Documentation/troubleshooting.md
+@@ -122,7 +122,7 @@ feature on ([porting.md](porting.md), step 4).
+ | `touch: touchscreen=1, but this board's board.dts lists no touch controller ("touch-...")` (or `touchscreen=-1`) | Neither touch feature is in `features`. | The same part wired the same way: list it. Another part needs a driver ([porting.md](porting.md), step 6). |
+ | `ddr: no RPMh vote on this board (its board.dts lists no "ddr-rpmh")`, `ddr: no RPMh vote: the SoC file has no rpmh { }` | `ddr=` was passed without the feature, or without RPMh's addresses. | Fill in `rpmh { }` in the SoC file and list `ddr-rpmh`. `ddr=1` only looks. |
+ | `MiniIOMobileFramebuffer: panel scan: no readout counters on this board: frames written at once` | The board does not list `display-scan`, or its SoC file has no `intf1` in `display { }` or no `clocks { }`, or the display block could not be read. Frames are written on a timer, which works. | Nothing for a video-mode panel. For a command-mode panel: `display-scan` and `intf1`; then `panel scan:` lines with a period near 16.7 ms ([porting.md](porting.md), step 5). |
+-| `ramfs: files have half of the kernel's shared data range: pages go to the private data range` | `/private/var` (ramfs, in RAM) holds more than half of the kernel's shared data range in files, and its pages now come from the private one. The shared range is also where the kernel keeps what it shares with other domains -- the data of Mach messages among them -- and a kernel that let the files fill it saw SpringBoard and a dozen daemons die within a second ("Too many corpses being created"). | Nothing: this is the limit working. A later `ramfs: kmem_alloc refused a page` means both ranges are as full as files may make them, and writes fail with `ENOSPC`. |
++| `ramfs: the kernel's shared data range refuses a slab (xx): the files' pages stay as they are, writes fail with ENOSPC` | `/private/var` (ramfs, in RAM) keeps its pages in 2 MB slabs of the kernel's shared data range, which could not take another: full, or with no hole of a slab's size left in it. That range is a third of what the kernel's map has left after the zones (24 GB of it), the compressor (7 GB) and the kernel's static region -- in which the system image lies: on an Alldocube U880, 223 MB, and the files, at 34 MB, were refused one 92 s into a boot on eight cores (2026-12-03). Every daemon with a database then fails ("database or disk is full"), SpringBoard among them, and is started again and again: the Apple logo blinking. | The data volume on the phone's storage instead of the memory filesystem (`var_apfs=1`, [drivers.md](drivers.md)), whose pages are not the kernel's; or more room for the range (what the `kmem:` lines of the log say). |
+ | `lsd` (or `installd`, `pkd`, `fileproviderd`, `containermanagerd`) killed for its memory limit (a jetsam report with `per-process limit`), an application installed from a file that does not start | The daemon's own limit, from Apple's jetsam properties, is a few megabytes, and building the LaunchServices database from nothing takes more. The kernel raises those five daemons' limits to a floor: `memfloor: lsd[PID]: ... raised to 128 and 128 MB` in the log. | Without that line, the kernel predates it or was booted with `memfloor=0`. If it is there and the daemon is still killed, try a higher floor: `memfloor=256`. |
+ | Darwin 27 stays at the boot spinner with `fbscale=2` | `fbscale=2` does not work with Darwin 27. | Leave it out ([darwin26-boot.md](darwin26-boot.md), Darwin 27, item 9). |
+ | A driver behaves differently than before the restructuring | Constants that were in the drivers became data of the board and SoC files. | Compare `sysctl hw.board` and the driver's first log lines with the board file: every value is printed or can be read there ([building.md](building.md)). |
+diff --git a/darwin/tools/fips26.py b/darwin/tools/fips26.py
+index cc12c1f397f7abc0044398ac63647fe79e22c299..5d4be9069b29eaeb94bbdcb3b0dda457b566b7a6 100644
+--- a/darwin/tools/fips26.py
++++ b/darwin/tools/fips26.py
+@@ -10,9 +10,12 @@ and the boot ends with "FIPS_POST failed!". The rewrite is deterministic: the va
+ computes from the rewritten code is printed by the test ("MAC generated: ..."), and put here in place
+ of the stored one ("In variable: ..."); then the file's page hashes are made again (pacstrip resign).
+ 
+-The values below belong to Darwin 26.6.2 (23G90, iPhone12,1) and to the pacstrip that rewrote the cache.
+-For another build (Darwin 27.2, 24B119) or another pacstrip, boot once, read the two lines from the log
+-("In variable" is STORED, "MAC generated" is COMPUTED) and give them as arguments.
++A pair of values belongs to one dyld shared cache and to the pacstrip that rewrote it: STORED is what
++Apple's corecrypto holds, COMPUTED what its integrity test computes of the rewritten code.  The known pairs
++are below, one a cache (an iPad's cache of a build is another binary than an iPhone's); the one whose stored
++value is in the cache is taken.  For another cache (another build: Darwin 27.2 is 24B119) or another
++pacstrip, boot once, read the two lines from the log ("In variable" is STORED, "MAC generated" is
++COMPUTED) and give them as arguments.
+ 
+ PACSTRIP: the pacstrip that resigns, by default arch/arm64/tools/pacstrip (darwin/userland/env.sh builds it).
+ Run again over a cache that already has the computed value, it makes the page hashes of those files again:
+@@ -22,19 +25,43 @@ import os
+ import subprocess
+ import sys
+ 
+-STORED = bytes.fromhex('B06786FCC46A8BBCF25DDD5C1CCD33E732292939A0C1CA59BA62F05C634772B2')
+-COMPUTED = bytes.fromhex('03BB3661D3F751049F94095E02F1DA842595709E6F8610943C2A6A7626548434')
++PAIRS = [
++    # Darwin 26.6.2 (23G90), the iPhone's cache (iPhone12,1)
++    (bytes.fromhex('B06786FCC46A8BBCF25DDD5C1CCD33E732292939A0C1CA59BA62F05C634772B2'),
++     bytes.fromhex('03BB3661D3F751049F94095E02F1DA842595709E6F8610943C2A6A7626548434')),
++    # Darwin 26.6.2 (23G90), the iPad's cache (iPad16,1): read off the boot of the Alldocube U880
++    (bytes.fromhex('839559D67B642A63C05D29A28AAEE4C66C3087EB7E733F2FB736E4986DF8021E'),
++     bytes.fromhex('F276DB5DB9587D39D173A3417EB1E9E2610960AD38BB4FC39F62F430DDA8F9B2')),
++]
+ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ PACSTRIP = os.environ.get('PACSTRIP') or os.path.join(REPO, 'arch/arm64/tools/pacstrip')
+ 
+ 
++def files_of(directory):
++    return [os.path.join(directory, name) for name in sorted(os.listdir(directory))]
++
++
+ def main():
+     global STORED, COMPUTED
+     if len(sys.argv) not in (2, 4):
+         sys.exit(__doc__)
+     directory = sys.argv[1]
++    STORED = COMPUTED = None
+     if len(sys.argv) == 4:
+         STORED, COMPUTED = bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3])
++    else:
++        # the pair whose stored value this cache holds; a cache where one of them was put already keeps its computed value
++        for stored, computed in PAIRS:
++            for path in files_of(directory):
++                with open(path, 'rb') as f:
++                    data = f.read()
++                if stored in data:
++                    STORED, COMPUTED = stored, computed
++                elif computed in data:
++                    STORED, COMPUTED = STORED or stored, computed
++    if STORED is None:
++        sys.exit('fips26: the stored value is not in this cache (none of the known pairs): boot once, read the two lines of '
++                 'the log ("In variable" is STORED, "MAC generated" is COMPUTED) and give them as arguments')
+     # (before a byte is written: a value replaced and its pages not hashed again is a cache dyld refuses)
+     if not os.access(PACSTRIP, os.X_OK):
+         sys.exit(f'fips26: no pacstrip at {PACSTRIP} (darwin/userland/env.sh builds it; or PACSTRIP=FILE)')
+diff --git a/darwin/tools/mkimage26.py b/darwin/tools/mkimage26.py
+index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..1b6a231d6521edaab33c1e37888b3c0c55425cb8 100644
+--- a/darwin/tools/mkimage26.py
++++ b/darwin/tools/mkimage26.py
+@@ -3,7 +3,7 @@
+ phone's ARMv8.2 cores: every arm64e Mach-O goes through pacstrip, the dyld shared cache is the one
+ pacstrip rewrote (darwin26/dyld-strip).
+ 
+-usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--metal] OUT.apfs      (IOS: the unpacked IPSW, default ios27 beside the
++usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--metal] [--flash] OUT.apfs      (IOS: the unpacked IPSW, default ios27 beside the
+                                                               repository; darwin/tools/unpack.sh)
+ 
+   --min   only what proves the user space runs: launchd, dyld, the cache and a few programs of /bin
+@@ -17,6 +17,8 @@ usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--
+           them (the machine-learning ones excepted: METAL_LEFT_OUT). About 0.3 GB more: an image for the
+           flash (darwin/tools/darwin-write.py), past what one fastboot download takes into RAM; and so with
+           the frameworks' resources whole as well (flash_resource: models, tables; 2.6 GB more)
++  --flash the image goes to a storage of its own -- written there by a device repository, and read by the kernel from
++          there --, not downloaded into RAM over fastboot: past 4 GiB - 1 it is made all the same (without this, stopped)
+ 
+ /System/Library/Extensions/HakiosMetal.bundle leads to /hakios/lib/HakiosMetal.bundle, the plug-in Metal opens
+ when the kernel names it (boot-arg metal=1; components/metal/plugin/plugin, built by darwin/userland/metal.sh into the small image).
+@@ -29,6 +31,8 @@ as on 16.5 (enough for the restore-mode boot of the first probes, not for a norm
+ 
+ PACSTRIP=FILE: the pacstrip the arm64e files go through, by default arch/arm64/tools/pacstrip (darwin/userland/env.sh builds it).
+ """
++import glob
++import hashlib
+ import importlib.util
+ import os
+ import plistlib
+@@ -50,6 +54,7 @@ APFS = REPO + '/tools/apfs/mkapfs.py'
+ PACSTRIP = os.environ.get('PACSTRIP') or REPO + '/arch/arm64/tools/pacstrip'    # (darwin/userland/env.sh builds it)
+ WORK = os.environ.get("WORK", I + "/image-tree")
+ CACHE_DIR = 'System/Cryptexes/OS/System/Library/Caches/com.apple.dyld'
++IDENTITY = 'System/Library/CoreServices/HakiosImageID'    # of the content of the image: image_identity(), var_store keeps or makes again by it
+ IMAGE_ROOT = 'hakios'                            # where stage0 mounts the small image
+ STAGE0 = os.environ.get('STAGE0') or OBJ + '/stage0'
+ 
+@@ -98,7 +103,37 @@ EMOJI = 'System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc'
+ # Database.swift:80: Fatal error: Failed to open database connection: databaseFileMissing"); and
+ # QuartzCore's shader resource stays beside its bundle, even with hardware graphics disabled.
+ KEPT_FILES = ('System/Library/PrivateFrameworks/AppIntentSchemas.framework/AppIntentSchemas.sqlite',
+-              'System/Library/Frameworks/QuartzCore.framework/default.metallib')
++              'System/Library/Frameworks/QuartzCore.framework/default.metallib',
++              # (hakios on the Alldocube U880, 2026-12-13, after runs 544 to 596) the capture stack's own: CMCapture's shader library
++              # (FigMetalContext's: without it the stack's GPU toolbox is not made, and its still image processing cannot begin)
++              # and its preview stitcher's CoreImage library; beside the video processors it loads from /System/Library/VideoProcessors
++              # (select-system.py keeps that directory since). Not its two binary archives (37.7 MB and 5.1 MB), which the road
++              # reads no more than the others'.
++              'System/Library/PrivateFrameworks/CMCapture.framework/default.metallib',
++              'System/Library/PrivateFrameworks/CMCapture.framework/BWPreviewStitcherNode.ci.metallib',
++              # (hakios, 2026-12-08) the Chinese glyphs of Darwin 26: not /System/Library/Fonts/LanguageSupport/PingFang.ttc any
++              # more (select-system.py's TRIMMED_FONTS), which Darwin 26 has not got, but the FontServices framework's own
++              # collection, 61 MB and one 'hvgl' table of 55 MB under its 32 faces (so no face of it can be left out to make
++              # it smaller): ".PingFangUITextSC-Default" and its kin are what the system font falls back to for Chinese. Left
++              # out, as a file of PrivateFrameworks over SMALL is, Safari and the rest drew Chinese as boxes with a question
++              # mark (run 318).
++              'System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc',
++              # (hakios on the Alldocube U880, 2026-12-09, after run 324) the shader libraries of the system's own drawing, which
++              # the rules leave out with every .metallib (as --metal takes them all in): the reference port's volume of the same
++              # build has them (its icons were blank without IconRendering's two: its finding of 2026-11-26), and on the tablet's
++              # Metal road (metal2vulkan reads AIR) without them iconservicesagent and the widgets' renderer abort with the device
++              # (RenderBox draws with Metal and aborts without its own shaders), the widgets come out blank and the Control
++              # Center's page empty (runs 322 to 324). CoreImage's without their binary archives (which the road
++              # reads no more than QuartzCore's), MetalPerformanceShaders' not yet (56 MB: nothing asks for them at the desktop).
++              'System/Library/PrivateFrameworks/IconRendering.framework/binary.metallib',
++              'System/Library/PrivateFrameworks/IconRendering.framework/default.metallib',
++              'System/Library/PrivateFrameworks/RenderBox.framework/archive.metallib',
++              'System/Library/PrivateFrameworks/RenderBox.framework/default.metallib',
++              'System/Library/PrivateFrameworks/CoreUI.framework/default.metallib') + \
++    tuple('System/Library/Frameworks/CoreImage.framework/' + name for name in (
++        'CoreImage.metallib', 'ci_filters.metallib', 'ci_filters_stitchable.metallib', 'ci_stdlib.metallib', 'ci_stdlib_h.metallib',
++        'ci_stdlib_stitchable.metallib', 'ci_stdlib_stitchable_h.metallib', 'ci_ubershader.metallib', 'ci_uberwrapper.metallib',
++        'default.metallib', 'CIPortraitBlurStitchableV2.metallib', 'CIPortraitBlurStitchableV3.metallib'))
+ LOCTABLE_KEEP = ('en', 'Base', 'English', 'en_US', 'en_GB')
+ # METAL=1: what the Metal driver (components/metal/src/metal_driver.m) needs that the rules above leave out. SpringBoard
+ # makes an MPSImageGaussianBlur (Siri's orb) as soon as Metal has a device, and MetalPerformanceShaders asserts
+@@ -383,19 +418,21 @@ def default_wallpaper():
+     wallpaper" and PosterBoard falls back to a Mercury poster, which draws with Metal: a black screen.
+     The Stripe wallpapers are drawn by CoreAnimation layers for any screen class: Stripe Yellow (7370),
+     or the colour WALLPAPER= names (green, yellow, orange, red, purple, blue, black). (The file in WORK
+-    is a hard link to the extracted rootfs: replaced, not written through.)
++    is a hard link to the extracted rootfs: replaced, not written through.)  Every DefaultWallpapers~*.plist the
++    image has: an iPhone's IPSW names its list for the iPhone, an iPad's for the iPad.
+     """
+-    import plistlib
+-
+     identifier = wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
+-    path = os.path.join(WORK, 'Library/Wallpaper/DefaultWallpapers~iphone.plist')
+-    with open(path, 'rb') as f:
+-        defaults = plistlib.load(f)
+-    defaults['default'] = {'wallpaperIdentifier': identifier, 'collectionIdentifier': STRIPE_COLLECTION}
+-    os.remove(path)
+-    with open(path, 'wb') as f:
+-        plistlib.dump(defaults, f)
+-    print(f'mkimage26: the default wallpaper is Stripe {identifier}')
++    paths = sorted(glob.glob(os.path.join(WORK, 'Library/Wallpaper/DefaultWallpapers~*.plist')))
++    if not paths:
++        raise SystemExit('mkimage26: no Library/Wallpaper/DefaultWallpapers~*.plist in the image')
++    for path in paths:
++        with open(path, 'rb') as f:
++            defaults = plistlib.load(f)
++        defaults['default'] = {'wallpaperIdentifier': identifier, 'collectionIdentifier': STRIPE_COLLECTION}
++        os.remove(path)
++        with open(path, 'wb') as f:
++            plistlib.dump(defaults, f)
++        print(f'mkimage26: the default wallpaper of {os.path.basename(path)} is Stripe {identifier}')
+ 
+ 
+ JB = os.environ.get('JB') or REPO + '/components/tweaks/jb/root/var/jb'
+@@ -497,11 +534,37 @@ def write_job_cache(jobs):
+     print(f'mkimage26: launchd job cache with {len(daemons)} jobs')
+ 
+ 
++def image_identity():
++    """This image's identity, of its content alone: every file's path and bytes (a link's: its target), in an order of the
++    names, whatever the file system's -- hashed into a UUID.  The same files give the same identity on any machine and at any
++    build; one file differing gives another.  The file that carries the identity is left out: it is being written."""
++    h = hashlib.sha256()
++    for root, dirs, files in os.walk(WORK):
++        dirs.sort()
++        for name in sorted(files):
++            path = os.path.join(root, name)
++            rel = os.path.relpath(path, WORK)
++            if rel == IDENTITY:
++                continue
++            h.update(rel.encode('utf-8', 'surrogateescape') + b'\0')
++            if os.path.islink(path):
++                h.update(b'L' + os.readlink(path).encode('utf-8', 'surrogateescape'))
++            elif os.path.isfile(path):
++                f = hashlib.sha256()
++                with open(path, 'rb') as src:
++                    for chunk in iter(lambda: src.read(4 << 20), b''):
++                        f.update(chunk)
++                h.update(b'F' + f.digest())
++            h.update(b'\0')
++    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'hakios-image:' + h.hexdigest())).upper()
++
++
+ def main():
+     global PRUNE, METAL
+     minimal = '--min' in sys.argv
+     PRUNE = '--prune' in sys.argv
+     METAL = '--metal' in sys.argv
++    flash = '--flash' in sys.argv
+     out = [a for a in sys.argv[1:] if not a.startswith('--')]
+     if len(out) != 1:
+         sys.exit(__doc__)
+@@ -523,11 +586,6 @@ def main():
+     with ThreadPoolExecutor(os.cpu_count()) as pool:
+         stripped = sum(pool.map(place, chosen))
+     lprojs = english_lprojs()
+-    # an identity of this image, new at every build: var_store keeps LaunchServices' database across boots only while the
+-    # image on the flash is the one it was made under, as Darwin makes it again after an update and not otherwise
+-    # (init/var_store.c, launchservices_settle; init/init.c for a data volume on the flash)
+-    with open(os.path.join(WORK, 'System/Library/CoreServices/HakiosImageID'), 'w') as f:
+-        f.write(str(uuid.uuid4()).upper() + '\n')
+     # launchd: ours first (stage0), Apple's as launchd.darwin
+     os.replace(os.path.join(WORK, 'sbin/launchd'), os.path.join(WORK, 'sbin/launchd.darwin'))
+     shutil.copy2(STAGE0, os.path.join(WORK, 'sbin/launchd'))
+@@ -609,15 +667,23 @@ def main():
+             print(f'mkimage26: sapd + SAP cache placed at /usr/local/sapd (from {sapd_dir})')
+         else:
+             print(f'mkimage26: SAPD_DIR={sapd_dir} has no sapd-ios/sap-cache; sapd left out', file=sys.stderr)
++    # the identity of this image, of the tree as it stands complete: var_store keeps LaunchServices' database across boots only
++    # while the image on the storage is the one it was made under, as Darwin makes it again after an update and not otherwise
++    # (init/var_store.c, launchservices_settle; init/init.c for a data volume on the flash).  It names the content, not the
++    # build: an image made again of the same files is no update (a first boot without its icons, for the minutes the database
++    # is made again)
++    identity = image_identity()
++    with open(os.path.join(WORK, IDENTITY), 'w') as f:
++        f.write(identity + '\n')
+     print(f'mkimage26: {len(chosen)} files ({stripped} arm64e Mach-Os rewritten by pacstrip), {lprojs} empty English '
+-          f'.lproj directories, cache from {CACHE}')
++          f'.lproj directories, cache from {CACHE}; the identity of the content {identity}')
+     subprocess.run([sys.executable, APFS, '-z', '-o', out[0], 'System=' + WORK], check=True)
+     if os.path.getsize(out[0]) > 0xffffffff:
+-        if not METAL:
++        if not METAL and not flash:
+             raise SystemExit('System image exceeds fastboot\'s 4 GiB - 1 download limit')
+-        # (--metal: an image for the flash, which has no such limit)
+-        print(f'mkimage26: {os.path.getsize(out[0]) / 1e9:.2f} GB: for the flash only (darwin/tools/darwin-write.py), '
+-              'past what one fastboot download takes into RAM')
++        # (--metal, --flash: an image for a storage, which has no such limit)
++        print(f'mkimage26: {os.path.getsize(out[0]) / 1e9:.2f} GB: for a storage only (darwin/tools/darwin-write.py, or a device '
++              'repository that writes it there), past what one fastboot download takes into RAM')
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/darwin/tools/select-system.py b/darwin/tools/select-system.py
+index a8336f7f14ec61d492dea61079e0eb8c196841a4..7658e7106f726b68959cee078c21e16f18662fa0 100755
+--- a/darwin/tools/select-system.py
++++ b/darwin/tools/select-system.py
+@@ -43,10 +43,13 @@ WHOLE = ('usr/libexec/', 'usr/sbin/', 'usr/bin/', 'usr/lib/', 'usr/share/', 'sbi
+ # (not OnBoardingBundles, the privacy notices: an application's first screen links to its notice, and
+ # News refuses to start without its own -- "a legal requirement"; nor Health, the plug-ins the Health
+ # application and its daemon are made of: both stop with a fatal error when the directory is not there.
+-# Of Health only the pictures and films of the activity awards are left out, see SKIP_PREFIX and HEALTH)
++# Of Health only the pictures and films of the activity awards are left out, see SKIP_PREFIX and HEALTH.
++# Not VideoProcessors since 2026-12-13, hakios on the Alldocube U880, runs 544 to 596: the capture stack's still image
++# processing is made of those bundles (/System/Library/VideoProcessors: NRFV3.bundle, STF.bundle, ..., 123 MB), and
++# without the directory every photograph ended in -16808, none saved.)
+ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 'Audio',
+                        'Assistant', 'AccessibilityBundles',
+-                       'VideoProcessors', 'ScreenReader', 'Photos', 'Carrier Bundles', 'NanoPreferenceBundles',
++                       'ScreenReader', 'Photos', 'Carrier Bundles', 'NanoPreferenceBundles',
+                        'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders', 'UserNotifications',
+                        'Caches')
+ FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
+@@ -84,9 +87,13 @@ ALL_PICTURES = ('System/Library/PrivateFrameworks/ProgressUI.framework/',)
+ BIG_CATALOGS = ('System/Library/PrivateFrameworks/SFSymbols.framework/',)
+ # taken whole in principle, but not these: big and of no use until much later
+ # (/Library is the wallpapers and a few tables of regional settings, apart from the sounds)
++# (Library/Ringtones/ is not among them since 2026-12-09, hakios on the Alldocube U880, runs 327 and 328: the system's ringtone
++# changed in Settings, none of them was heard -- the list is ToneKit's table (TKRingtones.plist: "system:Marimba"),
++# the sounds are the 85 files of /Library/Ringtones, 44 MB, and the volume had the table without them. The unlock's and the
++# lock's own sounds are /System/Library/Audio/UISounds, which the rule for AUDIO keeps.)
+ HEALTH = 'System/Library/Health/'
+ SKIP_PREFIX = ('usr/share/tokenizer/', 'usr/share/firmware/', 'usr/share/mecabra/',
+-               'usr/standalone/', 'Library/Audio/', 'Library/Ringtones/',
++               'usr/standalone/', 'Library/Audio/',
+                HEALTH + 'Assets/FitnessUIAssets.bundle/') + \
+     tuple(f'System/Library/{name}/' for name in SKIP_SYSTEM_LIBRARY)
+ BIG_PROGRAM = 10 << 20           # daemons bigger than this (locationd, lskdd, ...) are not on the way to the screen
+@@ -169,10 +176,23 @@ def wanted_file(path, size):
+             return size <= MAX_STRING_TABLE
+         if path.startswith(DATA_FRAMEWORKS) and path.lower().endswith(('.dat', '.bin')):
+             return size <= SMALL
++        if shader_library(path):
++            return True
+         return size <= SMALL and not path.lower().endswith(SKIP_EXT) and '.mlmodelc/' not in path
+     return path.startswith(WHOLE)
+ 
+ 
++# A framework's shader libraries, whatever their size (2026-12-13, hakios on the Alldocube U880, runs 544 to 597): the capture
++# stack's still image processing is made of them -- CMImaging's (FigMetalContext's library), MetalPerformanceShaders' (its matrix
++# kernels are asked for as the camera starts, and MPS aborts the daemon without them), CMCapture's, and the video processors'
++# bundles under /System/Library/VideoProcessors, kept since. Out: the GPU binary archives (a name with "archive" or "_bin."), which
++# the tablet's Metal road reads no more than Apple's own GPUs' elsewhere. (The seventeen that remake-metal.sh linked for the
++# system's own drawing were the first of them.)
++def shader_library(path):
++    lower, name = path.lower(), path.rsplit('/', 1)[-1].lower()
++    return lower.endswith('.metallib') and 'archive' not in name and '_bin.' not in name
++
++
+ def main():
+     listing, files_out, manifest_out = sys.argv[1:4]
+     meta = {}                   # path in our image -> (mode, uid, gid, target, size)
+diff --git a/darwin/userland/blue_test.entitlements b/darwin/userland/blue_test.entitlements
+index 1d2ee596db51b48c5643f79fd110f15d3615b317..a048a0cb4c88120cbe37783db42581ea5eb6d463 100644
+--- a/darwin/userland/blue_test.entitlements
++++ b/darwin/userland/blue_test.entitlements
+@@ -6,5 +6,11 @@
+ 	<array>
+ 		<string>kTCCServiceBluetoothAlways</string>
+ 	</array>
++	<!-- what bluetoothd of 27.2 asks of a client before it answers (-[CBDaemonXPCConnection _entitledAndReturnError:]:
++	     without one of these bluetoothd says "### CoreBluetooth denied" and the client's manager never reports its state) -->
++	<key>com.apple.bluetooth.system</key>
++	<true/>
++	<key>com.apple.bluetooth.internal</key>
++	<true/>
+ </dict>
+ </plist>
+diff --git a/darwin/userland/blue_test.m b/darwin/userland/blue_test.m
+index 0fafb7f7f2c9e34f2b2f998d9350041d2fe0789e..72a74ff99c5958a68b7e2c6b1438f74541b1a53d 100644
+--- a/darwin/userland/blue_test.m
++++ b/darwin/userland/blue_test.m
+@@ -163,6 +163,20 @@ int
+ main(int argc, char **argv)
+ {
+ 	@autoreleasepool {
++		/*
++		 * blue_test wait SECONDS scan ...: that long waited first, in steps of 100 ms -- a job of etc/rc.jobs has no shell
++		 * around it (as vk_test), and the stack is up some seconds after the jobs begin.
++		 */
++		if (argc > 2 && strcmp(argv[1], "wait") == 0) {
++			int tenths = 10 * atoi(argv[2]);
++
++			printf("blue_test: %s s waited first, in steps of 100 ms\n", argv[2]);
++			for (int t = 0; t < tenths; t++) {
++				usleep(100000);
++			}
++			argv += 2;
++			argc -= 2;
++		}
+ 		const char *what = argc > 1 ? argv[1] : "";
+ 		dispatch_queue_t queue = dispatch_queue_create("blue_test", DISPATCH_QUEUE_SERIAL);
+ 		int seconds;
+diff --git a/darwin/userland/inj26.sh b/darwin/userland/inj26.sh
+index e16c8d8811efcb046192c8118073e33e606c89c6..67f12691937a062b15838e0d6e2bd705766254a4 100755
+--- a/darwin/userland/inj26.sh
++++ b/darwin/userland/inj26.sh
+@@ -10,6 +10,9 @@ sed_inplace() {
+ 	if [ "$(uname -s)" = Darwin ]; then sed -i '' "$@"; else sed -i "$@"; fi
+ }
+ BUILD=${BUILD:-$(python3 -c "import plistlib, sys; print(plistlib.load(open(sys.argv[1], 'rb'))['ProductBuildVersion'])" "$IOS/BuildManifest.plist")}
++# and the machine the IPSW is for: its first identity's device class (an iPad's cache of a build is another binary than an
++# iPhone's: the same methods lie at other addresses)
++CLASS=$(python3 -c "import plistlib, sys; print(plistlib.load(open(sys.argv[1], 'rb'))['BuildIdentities'][0]['Info'].get('DeviceClass', ''))" "$IOS/BuildManifest.plist")
+ O=$OBJ
+ mkdir -p "$O" "$O/src"
+ cp "$US"/src/*.c "$O/src/"
+@@ -27,9 +30,15 @@ cp -R "$US/src/board" "$O/src/"    # (the headers the libraries share with the k
+ #     and the explanation through its pointer, as on 16.5; on 27.2 the switcher is offered (HAKIOS_POSTER_SWITCHER=1):
+ #     with PosterBoard a launch angel again (mkimage26.py) it opens, where 16.5's is black
+ SB_DEFS=()
+-case $BUILD in
+-23G90)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
+-24B119)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 SB_DEFS=(-DHAKIOS_IOS27) ;;   # 27.2: the reason at +0x38 now; the hook passes 0 on
++SB_ALERT_WILL_ACTIVATE=''            # -[SBUserNotificationAlert willActivate]: the source's address is 27.2's (inject_sb.c)
++case $BUILD.$CLASS in
++23G90.j410ap)
++	# iPad16,1's 26.6.2, read off its cache and seen on a tablet of it (the Alldocube U880): the two the iPhone's has, and two
++	# the iPhone's 23G90 leaves alone (its code was read to do what 16.5's does there): the side button's long press and the
++	# snapshot's format
++	SB_ACTIVATION=0x2242c3dc0 SB_SETUP=0x224429b68 SB_SNAPSHOT_FORMAT=0x27550fde4 SB_LONG_PRESS=0x2247d7c14 SB_POSTER='' SB_ALERT_WILL_ACTIVATE=0x22426b1b4 ;;
++23G90.*)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
++24B119.*)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 SB_DEFS=(-DHAKIOS_IOS27) ;;   # 27.2: the reason at +0x38 now; the hook passes 0 on
+ *)	echo "inj26.sh: no SpringBoard addresses for $BUILD: those hooks will be left alone" >&2
+ 	SB_ACTIVATION='' SB_SETUP='' SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
+ esac
+@@ -37,6 +46,7 @@ esac
+ [ -z "$SB_SNAPSHOT_FORMAT" ] || sed_inplace -e "s/0x1f1c91480UL/${SB_SNAPSHOT_FORMAT}UL/" "$O/src/inject_sb.c"
+ [ -z "$SB_LONG_PRESS" ] || sed_inplace -e "s/0x1c4f6ab44UL/${SB_LONG_PRESS}UL/" "$O/src/inject_sb.c"
+ [ -z "$SB_POSTER" ] || sed_inplace -e "s/0x1c507e0fcUL/${SB_POSTER}UL/" -e 's/"SBMainDisplayPolicyAggregator"/"SBPolicyAggregator"/' "$O/src/inject_sb.c"
++[ -z "$SB_ALERT_WILL_ACTIVATE" ] || sed_inplace -e "s/0x226d32354UL/${SB_ALERT_WILL_ACTIVATE}UL/" "$O/src/inject_sb.c"
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios.dylib" "$O/src/inject.c"
+ # the status bar's clock past the hole punch: components/statusbar/inject_statusbar.c (16.5's statusbar.c checks 16.5's addresses)
+ # (what it knows of each board, user_boards.h, is made from the device packages that are there now)
+@@ -83,13 +93,22 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework Cor
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios-wallpaper.dylib -framework Foundation -framework QuartzCore -framework CoreGraphics -lobjc -o "$O/libhakios-wallpaper.dylib" "$RN/../components/wallpaper/inject_wallpaper.m"
+ # BlueTool: bluetoothd's "boot" and "init" answered by what the kernel did with the WCN6750's Bluetooth
+ # (darwin/userland/inject_bluetool.c)
+-$DYN -dynamiclib -install_name /hakios/lib/libhakios-bluetool.dylib -o "$O/libhakios-bluetool.dylib" "$RN/userland/inject_bluetool.c"
++$DYN -dynamiclib -install_name /hakios/lib/libhakios-bluetool.dylib -framework IOKit -o "$O/libhakios-bluetool.dylib" "$RN/userland/inject_bluetool.c"
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
+ # the flashlight and the camera in cameracaptured, iOS 27's camera daemon: the kernel's /dev/hakios-torch and
+ # /dev/hakios-camera (components/camera/src/inject_capture.c; the capture device and its picture processor are 16.5's,
+ # components/camera/src/camera_device.c and camera_isp.c, with the iPhone 11's formats: HAKIOS_IOS27)
++# (IRIS_ENCODER=1: the video encoder is Qualcomm's Iris, in the kernel -- HAKIOS_IRIS_ENCODER and
++# components/camera/src/vt_encoder_iris.c, VideoToolbox's compression sessions interposed; the ioctl set of the encoder is the
++# kernel's drivers/board/iris_ioctl.h.  Without: the library as it is, with VideoToolbox's own encoder)
++IRIS=()
++if [ -n "${IRIS_ENCODER:-}" ]; then
++	mkdir -p "$O/include"; cp "$RN/../drivers/board/iris_ioctl.h" "$O/include/"     # (alone in a directory of its own: -I of drivers/board itself would put its time.h in the SDK's place)
++	IRIS=(-DHAKIOS_IRIS_ENCODER -I"$O/include" -framework VideoToolbox -Wl,-undefined,dynamic_lookup \
++		"$RN/../components/camera/src/vt_encoder_iris.c")
++fi
+ $DYN -O2 -DHAKIOS_IOS27 -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation \
+-	-framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc -o "$O/libhakios-capture.dylib" \
++	-framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc "${IRIS[@]}" -o "$O/libhakios-capture.dylib" \
+ 	"$RN/../components/camera/src/inject_capture.c" "$RN/../components/camera/src/camera_device.c" "$RN/../components/camera/src/camera_isp.c"
+ # locationd's Mescal signer given up before it waits on fairplayd for good (components/location/inject_locationd.c)
+ $DYN -dynamiclib -install_name /hakios/lib/liblocationd-silo.dylib -lobjc -o "$O/liblocationd-silo.dylib" "$RN/../components/location/inject_locationd.c"
+@@ -109,6 +128,15 @@ ${DYN/xnu-clang/xnu-clang++} -std=c++17 -fvisibility=hidden -dynamiclib -install
+ # (components/location/inject_locationd_gnss.c; linked two-level to CoreGPS for the one Swift function it replaces)
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios-locationd.dylib -framework CoreFoundation -o "$O/libhakios-locationd.dylib" \
+ 	"$RN/../components/location/inject_locationd_gnss.c" "$RN/../components/location/tbd/CoreGPS.tbd"
++# the Files app and the document picker never crash on a missing boot volume's node (components/documentmanager/inject_files.mm):
++# +[FINode fileSystemNodeFromURL:options:] answered nil where TNode::GetNodeFromPath would read through a nil node; the hook is
++# left off where the private function's opening is not found once in the process's DesktopServicesPriv
++$DYN -fno-exceptions -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework Foundation -lobjc \
++	-o "$O/libhakios-files.dylib" "$RN/../components/documentmanager/inject_files.mm"
++# Reduce Transparency and Reduce Motion as Settings sets them, for a SpringBoard whose library is another's
++# (darwin/userland/ui_lite.m: given to SpringBoard by etc/inject.conf; the boot-argument ui_lite=1 in a process of its own)
++$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-lite.dylib -framework Foundation -lobjc -o "$O/libhakios-lite.dylib" \
++	"$RN/userland/ui_lite.m"
+ for f in "$O"/*.dylib "$O/HakiosAudio"; do
+ 	pac_strip "$f"
+ 	"$LDID" -S "$f"
+diff --git a/darwin/userland/inject_bluetool.c b/darwin/userland/inject_bluetool.c
+index bea988e095d10de15332bcf544d8ed69c8101816..50656ffad4ce453041a0e8a4a98fca7acb1ec2c7 100644
+--- a/darwin/userland/inject_bluetool.c
++++ b/darwin/userland/inject_bluetool.c
+@@ -33,6 +33,7 @@
+ #include <string.h>
+ #include <sys/sysctl.h>
+ #include <unistd.h>
++#include <IOKit/IOKitLib.h>
+ 
+ /* libxpc, which the SDK here has no header of (as inject_store.c, by its declarations) */
+ typedef void *xpc_object_t;
+@@ -74,14 +75,45 @@ say(const char *format, ...)
+ 	}
+ }
+ 
+-/* the kernel's controller: 0 none, 1 coming up, 2 Darwin's, 3 identified only, -1 failed (board/bt_wcn6750.c); -2 no such sysctl */
++/*
++ * Whether the kernel's Bluetooth service is there: the IOKit service "bluetooth" (drivers/iokit/BoardBluetooth.cpp), published
++ * once the kernel's controller is Darwin's and not before -- the other sign of state 2, for a process that cannot read the
++ * sysctl. On the Alldocube U880's iPad (27.2) this stand-in got -2 for it in run 190, the word being in the kernel: a
++ * sandboxed service is answered "not there" for a name it has not (boot-arg trace_sysctl=1 says whether the ask reached
++ * the kernel's lookup).
++ */
++static int
++service_there(void)
++{
++	io_iterator_t iterator = IO_OBJECT_NULL;
++	io_object_t service;
++	int there = 0;
++
++	/* (the default port is 0 here: the SDK has kIOMasterPortDefault for macOS only) */
++	/* (by its name: the service is of the class BoardBluetooth, named "bluetooth" -- board_bt_publish(), BoardBluetooth.cpp) */
++	if (IOServiceGetMatchingServices(0, IOServiceNameMatching("bluetooth"), &iterator) == KERN_SUCCESS &&
++	    iterator != IO_OBJECT_NULL) {
++		while ((service = IOIteratorNext(iterator)) != IO_OBJECT_NULL) {
++			there = 1;
++			IOObjectRelease(service);
++		}
++		IOObjectRelease(iterator);
++	}
++	return there;
++}
++
++/* the kernel's controller: 0 none, 1 coming up, 2 Darwin's, 3 identified only, -1 failed (board/bt_wcn6750.c); -2 no such sysctl
++ * and no service either */
+ static int
+ bt_state(void)
+ {
+ 	int state = 0;
+ 	size_t size = sizeof(state);
+ 
+-	return sysctlbyname("kern.hakios.bt_state", &state, &size, NULL, 0) == 0 ? state : -2;
++	if (sysctlbyname("kern.hakios.bt_state", &state, &size, NULL, 0) != 0) {
++		state = service_there() ? 2 : -2;
++	}
++	return state;
+ }
+ 
+ /* boot and init: done by the kernel -- 0 once the controller is Darwin's, 1 when it is not and will not be */
+diff --git a/darwin/userland/oslog/oslog.m b/darwin/userland/oslog/oslog.m
+index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a16637496143efab 100644
+--- a/darwin/userland/oslog/oslog.m
++++ b/darwin/userland/oslog/oslog.m
+@@ -7,11 +7,20 @@
+  * PREDICATE is an NSPredicate over the events, as `log stream --predicate` takes it:
+  *   oslog 'process == "PhotosReliveWidget"'
+  *   oslog 'eventMessage CONTAINS "exception"'
++ *   oslog @FILE       the predicate as it is in FILE (one line): one with blanks in it, for a job list's line (etc/rc.jobs
++ *                      has no quoting)
+  * One line per event: time, process[pid], type, subsystem:category, message.
+  *
+  * oslog --boot: from the start of the run (a line of rc.jobs), for what happens once, as the system comes up, and is
+  * gone by the time anyone can log in: with boot-arg oslog=NAME[,NAME...] the events of the processes whose name
+  * contains one of the NAMEs go to /private/var/tmp/oslog-boot.txt; without the boot-arg it does nothing.
++ *
++ * oslog --secs N [PREDICATE]: the stream ends by itself N seconds after it began (2026-12-10, the Alldocube U880: with a
++ * stream on, every os_log of the programs it hears waits in SpringBoard's main thread -- a fifth of the samples of its
++ * turn of the interface -- and a run wants the two halves of one boot compared).
++ *
++ * oslog --out FILE [--secs N] [PREDICATE]: the lines written to FILE, a line as it comes (2026-12-13: a job list's line has
++ * no redirection, and a job's standard output is no file's).
+  */
+ #import <Foundation/Foundation.h>
+ #include <dlfcn.h>
+@@ -82,7 +91,25 @@ main(int argc, char **argv)
+ 	@autoreleasepool {
+ 		NSPredicate *predicate = nil;
+ 		NSDateFormatter *clock = [NSDateFormatter new];
++		double secs = 0;
++		const char *out = NULL;
+ 
++		/* --secs N and --out FILE, wherever they stand: the rest of the arguments are what they were */
++		for (int i = 1; i + 1 < argc; i++) {
++			if (strcmp(argv[i], "--secs") == 0) {
++				secs = atof(argv[i + 1]);
++				argc -= 2;
++				memmove(argv + i, argv + i + 2, (argc - i) * sizeof(argv[0]));
++				argv[argc] = NULL;
++				i--;
++			} else if (strcmp(argv[i], "--out") == 0) {
++				out = argv[i + 1];
++				argc -= 2;
++				memmove(argv + i, argv + i + 2, (argc - i) * sizeof(argv[0]));
++				argv[argc] = NULL;
++				i--;
++			}
++		}
+ 		if (argc > 1 && strcmp(argv[1], "--boot") == 0) {
+ 			predicate = boot_predicate();
+ 			if (predicate == nil) {
+@@ -92,13 +119,27 @@ main(int argc, char **argv)
+ 				return 1;
+ 			}
+ 		} else if (argc > 1) {
++			NSString *text = @(argv[1]);
++
++			if (argv[1][0] == '@') {
++				/* @FILE: the whole file is the predicate (its ends of line are not) */
++				text = [[NSString stringWithContentsOfFile:@(argv[1] + 1) encoding:NSUTF8StringEncoding error:NULL]
++				    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++				if (text.length == 0) {
++					fprintf(stderr, "oslog: not read: %s\n", argv[1] + 1);
++					return 2;
++				}
++			}
+ 			@try {
+-				predicate = [NSPredicate predicateWithFormat:@(argv[1])];
++				predicate = [NSPredicate predicateWithFormat:text];
+ 			} @catch (NSException *e) {
+ 				fprintf(stderr, "oslog: not a predicate: %s\n", e.reason.UTF8String);
+ 				return 2;
+ 			}
+ 		}
++		if (out != NULL && freopen(out, "w", stdout) == NULL) {
++			return 1;
++		}
+ 		if (dlopen("/System/Library/PrivateFrameworks/LoggingSupport.framework/LoggingSupport", RTLD_NOW) == NULL) {
+ 			fprintf(stderr, "oslog: %s\n", dlerror());
+ 			return 1;
+@@ -129,6 +170,12 @@ main(int argc, char **argv)
+ 			}];
+ 			[stream activate];
+ 			(void)CFBridgingRetain(stream);
++			if (secs > 0) {
++				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(secs * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++					fprintf(stderr, "oslog: %.0f s are over\n", secs);
++					exit(0);
++				});
++			}
+ 		}];
+ 		dispatch_main();
+ 	}
+diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
+index 13a8591586c3ff05489064ab192eebd912795bdb..3bb1d95a15e558b6264bcf17b34d0aabeb20f873 100644
+--- a/darwin/userland/root26-darwin.sh
++++ b/darwin/userland/root26-darwin.sh
+@@ -10,6 +10,8 @@
+ # Writes $IOS/root26-darwin.apfs, $IOS/jobs26, $OBJ/stage0 (the system image's /sbin/launchd) and $IOS/flashboot.apfs
+ # (the RAM part of a boot whose system image is on the flash).
+ # JOBS="label ..." replaces the named jobs; OSLOG as for mkjobs.py; RC_JOBS=FILE: what com.hakios.demo runs.
++# STAGE0DSU=1: the system image on the tablet's own storage (/dev/ufs_dsu): this image the kernel's first root, stage0dsu its /sbin/launchd.
++# EXTRA=DIR: its files and directories over the image's tree, before it is made.
+ # SHARE=1: an image that is going to somebody else, without the Wi-Fi network and this machine's ssh keys.
+ # (pipefail: mkapfs.py's output goes through tail, which would otherwise hide a failed image)
+ set -eo pipefail
+@@ -46,7 +48,7 @@ CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protec
+ LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+ $CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
+ $CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
+-for prog in init stage0 child var_store; do
++for prog in init stage0 stage0dsu child var_store; do
+ 	$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
+ done
+ # what the default job list asks the network (net_test waitaddr), as the libraries are: arm64e, pacstrip
+@@ -87,6 +89,15 @@ pac_strip "$OBJ/oslog"
+ rm -rf "$T"
+ mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
+ cp "$OBJ/init" "$T/sbin/init"
++# STAGE0DSU=1: the system image is not in RAM but on the tablet's own storage, read by the kernel's own driver (board/ufs.c:
++# /dev/ufs_dsu): this small image is then the kernel's first root (rd=md0), and its /sbin/launchd is stage0dsu (init/stage0dsu.c),
++# which mounts that image as the root and this one on /hakios, and runs its init
++[ -z "${STAGE0DSU:-}" ] || {
++	cp "$OBJ/stage0dsu" "$T/sbin/launchd"
++	# (and what a root has and an image on /hakios has not: /dev, where the kernel's devfs gives the console to the first
++	# program; /flash, where stage0dsu mounts the system volume before it makes that the root)
++	mkdir -p "$T/dev" "$T/flash"
++}
+ cp "$OBJ/child" "$T/bin/child"           # (init execs it and collects its exit status: one of its checks)
+ # /private/var between boots (init/var_store.c): init unpacks the last one with boot-arg var_store=1, and the
+ # job list's first line saves it when the run ends (ufs_write=1 lets it write darwin past the system's volumes)
+@@ -600,6 +611,11 @@ fi
+ # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
+ # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
+ # an image of megabytes: said here, and the image is then readable by its owner alone.
++# EXTRA=DIR: its files and directories over the tree as it stands, before the image is made -- what another step staged of the
++# identity's own (a device's camera resources, read out of the system image: tools/camera-resources.py of a device's repository)
++if [ -n "${EXTRA:-}" ]; then
++	cp -a "$EXTRA/." "$T/"
++fi
+ secrets=
+ [ -f "$T/fw/network" ] && secrets="$secrets fw/network (the name and passphrase of your Wi-Fi)"
+ [ -f "$T/etc/ssh/dropbear_ed25519_host_key" ] && secrets="$secrets /etc/ssh/dropbear_ed25519_host_key (a private key)"
+diff --git a/userland/userland/src/board/audio.h b/userland/userland/src/board/audio.h
+index d37ed54a4a9b3c4ab7764422f2dfd4a53771a3f6..c77dc8c2a0399e87afcf855d3f7691186b6921c2 100644
+--- a/userland/userland/src/board/audio.h
++++ b/userland/userland/src/board/audio.h
+@@ -63,6 +63,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
+ bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
+ bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
+ bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */
++bool hakios_speaker_broken(void);     /* a fault powered both down at once: nothing more is written, until they are prepared again */
+ void hakios_speaker_stop(void);        /* faded out, muted, powered down, in Android's order */
+ void hakios_speaker_quiesce(void);     /* powered down at once, without sleeping: on a panic's way out */
+ 
+diff --git a/userland/userland/src/eagl.c b/userland/userland/src/eagl.c
+index 4d97dd6d893f7be8a18c8d12d042e88db6c38672..4f4074f420bf37d9ce1a167b7ff3aa3f99632ac2 100644
+--- a/userland/userland/src/eagl.c
++++ b/userland/userland/src/eagl.c
+@@ -56,9 +56,11 @@
+  * fetch_offered), glgroup=0 leaves vibrant layers inside groups as they were (see group_draw_begin()), glprecision=0 leaves the shaders' "lowp" and "mediump" as they are (see all_highp), glenv=NAME=VALUE puts that into the environment for the library to find
+  * (its own switches: FD_MESA_DEBUG=sysmem, say), vblur=0 blurs nothing whose radius varies and
+  * vblur=2 paints such blurs by their masks instead (see vblur_on), glframes=1 writes a line for
+- * every frame (see frame_end()).
++ * every frame (see frame_end()), glconsole=1 writes the lines to /dev/console instead of the standard error
++ * (see say(): where the kernel's log keeps them, when the window server's standard error does not reach it).
+  */
+ #include <CoreFoundation/CoreFoundation.h>
++#include <fcntl.h>
+ #include <IOKit/IOKitLib.h>
+ #include <IOSurface/IOSurfaceRef.h>
+ #include <mach/mach_time.h>
+@@ -154,20 +156,47 @@ static long eagl_missing(void *context, unsigned offset);
+ #include "eagl_gen.h"
+ #undef EAGL_GEN_DECLARATIONS
+ 
++static int console_lines = -1;       /* boot-arg glconsole=1: the lines to /dev/console, where the kernel's log keeps them (-1: not asked yet) */
++static int console_fd = -1;
++
+ static void
+ say(const char *format, ...)
+ {
+ 	char line[1024];
+ 	va_list ap;
+-	int n;
++	const char *argument;
++	char arguments[1024] = "";
++	size_t size = sizeof(arguments) - 1;
++	int n, fd = 2;
+ 
++	/*
++	 * (the Alldocube U880, 2026-12-08, Darwin 26.6.2: the window server's standard error reaches the kernel's log
++	 * only while the window server starts -- the lines of its frames, from "hakios-gl: frame 1" on, never came
++	 * out of a run. With glconsole=1 they are written to the console instead)
++	 */
++	if (console_lines < 0) {
++		console_lines = 0;
++		if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 &&
++		    (argument = strstr(arguments, "glconsole=")) != NULL && (argument == arguments || argument[-1] == ' ') &&
++		    argument[10] != '0') {
++			console_lines = 1;
++		}
++	}
++	if (console_lines) {
++		if (console_fd < 0) {
++			console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
++		}
++		if (console_fd >= 0) {
++			fd = console_fd;
++		}
++	}
+ 	va_start(ap, format);
+ 	n = vsnprintf(line, sizeof(line), format, ap);
+ 	va_end(ap);
+ 	if (n > (int)sizeof(line) - 1) {
+ 		n = sizeof(line) - 1;
+ 	}
+-	write(2, line, (size_t)n);
++	write(fd, line, (size_t)n);
+ }
+ 
+ static void
+diff --git a/userland/userland/src/inject_sb.c b/userland/userland/src/inject_sb.c
+index 92f975509b40fe273cb7032c7208c96b8e01e9ab..4393aebb548efddf347d98c667cc236d755deaeb 100644
+--- a/userland/userland/src/inject_sb.c
++++ b/userland/userland/src/inject_sb.c
+@@ -214,6 +214,49 @@ set_setup_required_reason(id self, SEL selector, long reason)
+ 	original_set_setup_required_reason(self, selector, 0);
+ }
+ 
++/*
++ * Boot-arg auto_deny=1: the permission prompt of the notifications ("“Wallet” Would Like to Send You
++ * Notifications", Don't Allow / Allow) is answered with Don't Allow, without being shown.
++ * Nothing outlives a run on the Alldocube U880 (the data volume is a RAM disk), so Wallet asks anew at every
++ * first launch, and the prompt comes up 2 minutes into the run over Settings. Touches from our kernel's
++ * digitizer open applications and press rows and icons, but did not press this one's buttons (runs 199 to 202).
++ * Who shows it: Wallet's -[UNUserNotificationCenter requestAuthorizationWithOptions:completionHandler:] goes to
++ * usernotificationsd, whose UserNotificationsServer has the words (PERMISSION_ALERT_DENY, PERMISSION_ALERT_ALLOW,
++ * USER_NOTIFICATION_PERMISSION_ALERT_TITLE in its Localizable.loctable) and UNNotificationAuthorizationAlertController;
++ * it has the prompt presented by SpringBoard, in SpringBoard's own process, as an SBUserNotificationAlert (an
++ * SBAlertItem of SpringBoard.framework, like every system alert: _originatingPID and _replyPort say who waits for
++ * the answer). So it is ours to answer where it is made.
++ * How: -[SBUserNotificationAlert willActivate] (v16@0:8; SpringBoard.framework 24B119, unslid 0x2273dd354) is
++ * called when the alert item is about to be shown. We let it (the alert item's presentation is started in
++ * order), and when the header is that of the permission prompt -- the title ends with "Would Like to Send You
++ * Notifications" (or "... Critical Alerts"), which covers the three alert controllers of usernotificationsd --
++ * we do on the next turn of the main run loop what SpringBoard itself does when the screen locks under an alert
++ * or the alert is retired: -[cancel] (0x2273df158), which notes _canceled and, nothing having been answered,
++ * calls _sendResponseAndCleanUp: with response 3: the answer goes to usernotificationsd over the reply port, and
++ * the item is taken down by the usual path. (The button of "Don't Allow" was not read: which of the responses
++ * that is lives in usernotificationsd's UNNotificationAuthorizationAlertController, which I did not disassemble;
++ * "canceled" is a way of refusing that SpringBoard takes on every path it knows.)
++ */
++#define SBUserNotificationAlertWillActivateIMP    0x226d32354UL
++
++static void (*original_alert_will_activate)(id self, SEL selector);
++
++static void
++alert_will_activate(id self, SEL selector)
++{
++	id header = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("alertHeader"));
++
++	original_alert_will_activate(self, selector);
++	if (header == NULL || CFStringFind((CFStringRef)header, CFSTR("Would Like to Send You"), 0).location == kCFNotFound) {
++		return;
++	}
++	say("hakios: notification permission prompt refused without showing it: \"%s\"\n",
++	    CFStringGetCStringPtr((CFStringRef)header, kCFStringEncodingUTF8) ? : "?");
++	dispatch_async(dispatch_get_main_queue(), ^{
++		((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("cancel"));
++	});
++}
++
+ /*
+  * +[XBApplicationSnapshotManifestImpl _outputFormatForSnapshot:] chooses the file format of the picture
+  * SpringBoard takes of an application that leaves the screen: 0 = PNG, 1 and 2 = ATX (an ASTC texture),
+@@ -458,6 +501,38 @@ plain_vibrancy(void)
+ 	say("hakios: SpringBoard: no GPU draws, vibrant views are plain (the lock screen's clock is white)\n");
+ }
+ 
++/*
++ * Boot-arg ui_lite=1: the system's own "Reduce Transparency" and "Reduce Motion" (Settings, Accessibility), for this
++ * boot and, through var_store, the next. CoreAnimation then draws the dock, folders and widgets' platters in plain
++ * colours instead of blurring what is behind them every frame, and opens and closes applications with a fade instead
++ * of a zoom of the whole home screen -- the two things the Adreno spends a frame's GPU time on through Metal (2
++ * November: 6 to 10 ms a frame in motion, ~30 ms for an application's close). ui_lite=0 turns both off again (what
++ * var_store kept from a ui_lite=1 boot); without the boot-arg the settings are left alone. On the Alldocube U880's iPad
++ * (27.2, run 200): a commit's way to its completion 60 ms before, 50 with it, and a tenth less of the frames over 128 ms.
++ */
++static void
++ui_lite(void)
++{
++	char arguments[1024] = "";
++	size_t size = sizeof(arguments) - 1;
++	const char *argument;
++	CFBooleanRef on;
++
++	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0 ||
++	    (argument = strstr(arguments, "ui_lite=")) == NULL || (argument != arguments && argument[-1] != ' ')) {
++		return;
++	}
++	on = argument[8] == '0' ? kCFBooleanFalse : kCFBooleanTrue;
++	CFPreferencesSetValue(CFSTR("EnhancedBackgroundContrastEnabled"), on, CFSTR("com.apple.Accessibility"),
++	    kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
++	CFPreferencesSetValue(CFSTR("ReduceMotionEnabled"), on, CFSTR("com.apple.Accessibility"),
++	    kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
++	CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
++	notify_post("com.apple.accessibility.cache.enhance.background.contrast");
++	notify_post("com.apple.accessibility.cache.reduce.motion");
++	say("hakios: SpringBoard: ui_lite=%c: Reduce Transparency and Reduce Motion %s\n", argument[8], on == kCFBooleanTrue ? "on" : "off");
++}
++
+ /* ---- the side button's long press ---------------------------------------------------------------- */
+ 
+ /*
+@@ -1870,12 +1945,17 @@ hakios_springboard_init(void)
+ 	snapshot_format = replace_method_of_kind('+', "XBApplicationSnapshotManifestImpl", "_outputFormatForSnapshot:",
+ 	    0x1f1c91480UL, (IMP)snapshot_output_format, NULL);
+ 	plain_vibrancy();
++	ui_lite();
+ 	replace_method("SBLockHardwareButton", "longPress:", 0x1c4f6ab44UL, (IMP)lock_long_press,
+ 	    (IMP *)&original_lock_long_press);
+ 	poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
+ 	    0x1c507e0fcUL, (IMP)poster_switcher_allowed, (IMP *)&original_poster_switcher_allowed);
+ 	replace_method("SBAppSwitcherPageView", "_createOrDestroyWallpaperOverlayView", 0x1c4af7860UL,
+ 	    (IMP)switcher_wallpaper_overlay, (IMP *)&original_switcher_wallpaper_overlay);
++	if (boot_arg_is_set("auto_deny=1")) {
++		replace_method("SBUserNotificationAlert", "willActivate", SBUserNotificationAlertWillActivateIMP,
++		    (IMP)alert_will_activate, (IMP *)&original_alert_will_activate);
++	}
+ 	/*
+ 	 * Battery hooks on UIDevice: these are the methods every app and SpringBoard itself calls, so
+ 	 * hooking them here in the SpringBoard process covers both the status bar and any app that

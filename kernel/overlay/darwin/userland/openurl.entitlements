@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- what SpringBoard asks of whoever would open a URL or launch an application (openurl.m) -->
+	<key>com.apple.springboard.openurl</key>
+	<true/>
+	<key>com.apple.springboard.launchapplications</key>
+	<true/>
+	<key>com.apple.private.frontboard.openurl</key>
+	<true/>
+</dict>
+</plist>

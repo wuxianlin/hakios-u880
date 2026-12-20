@@ -1,0 +1,78 @@
+# The Alldocube U880 with its hardware, iPadOS on it: the boot arguments the tablet runs with besides its board's own (board.dts:
+# the storage, the log, the microphones...), for tools/image.py build --defconfig phone_u880.  Each line replaces the board's
+# argument of that name; what neither has is off as phone_first has it (the vibration motor's LDO, the battery manager), and
+# what belongs to a run is not here: the log's filters, the session's length (loader_return_after: the launcher's SECS), the
+# clock of the epoch, the address of the Wi-Fi where one is given (wifi_mac).
+#   the screen    the panel at 1488 x 2266 (the iPad mini's own: 744 x 1133 points at two pixels a point), its light by the
+#                 slider (backlight=2), and nothing of the kernel's on it (console_screen=0).  The block that scans it is taken
+#                 over whatever its power switch says (fb_gdsc_any=1): on this tablet the switch reads "off" while the panel
+#                 scans (drivers/board/adreno.c, scan_start), and without the argument the kernel leaves the display to the
+#                 firmware: the window server and the home screen crash and are started again as long as the run lasts
+#   the GPU       the Adreno 732 behind its GMU, brought up by the kernel by itself (gpu=1: drivers/board/adreno7.c's steps),
+#                 and Metal over Vulkan for the system's drawing: the tree's Metal plug-in, AdrenoMetal and metal2vulkan over
+#                 Mesa's Turnip, built of this repository (tools/gpu/build.sh) and carried by the small image.  The device is
+#                 shown to SpringBoard (metal_procs=) and hidden from iconservicesagent (metal_hide=), which composes the
+#                 icons on the processor: with the device it left every icon of the home screen a placeholder, in the port's
+#                 runs.  Eight cores with their clocks governed by their load
+#                 (cpus=8 cpufreq=1).  (gpu=0 metal=0 metal_m2v=0 would be all of it in software: slow, and six icons of
+#                 the home screen never drawn)
+#   the rest      the touch screen (its bus at 400 kHz, a lift latched: drivers/board/nvt.c), the buttons, the sound through
+#                 the audio DSP and the two amplifiers (sound=4: what the HAL plug-in writes), the sensors' hub, both cameras
+#                 and the flashlight, Wi-Fi (the SoC's own Wi-Fi DSP) and Bluetooth (the controller asked for its version
+#                 first, as Linux's btqca does)
+#   the system    the data volume kept between boots (var_store=1); the notification permission's prompt answered "Don't
+#                 Allow" by SpringBoard's library (auto_deny=1), Reduce Transparency and Reduce Motion on (ui_lite=1)
+ddr=0
+haptic=0
+battery=0
+cpus=8
+systrace=0
+console_screen=0
+backlight=2
+bl_level=100
+buttons=1
+touchscreen=1
+nvt_i2c_khz=400
+nvt_latch=1
+bt=2
+bt_sleepclk=1
+bt_ask=version
+adsp=1
+sound=4
+sound_below=16
+# the GPU brought up by itself: the switches the bring-up proved safe (one clock's bit written, the rails held, a core that
+# stops answering reset, the sixth row of speeds)
+gpu=1
+sgpu_write=1
+sgpu_rails=1
+gpu_recover=1
+sgpu_speed=6
+# Metal for the system's drawing: the plug-in the kernel names, over Metal on Vulkan (AdrenoMetal's frontend and
+# metal2vulkan's runtime, on Turnip); nothing of the GPU's work left out for a bisect
+metal=1
+metal_m2v=1
+metal_procs=SpringBoard
+metal_hide=iconservicesagent
+gpu_bisect=0
+fb_gdsc_any=1
+fb_low_mb=17
+cpufreq=1
+fb_ram=1
+fbwidth=1488
+fbheight=2266
+fb_ppi=343
+legacy_cache=1
+msgbuf=1048576
+cputop=10
+auto_deny=1
+ui_lite=1
+sensors=1
+cam=5
+torch=3
+wifi=1
+wifi_xo=1
+wifi_no_imps=1
+wifi_take=1
+wifi_power_tell=15
+var_store=1
+identity=edae9e9b04f8cf93

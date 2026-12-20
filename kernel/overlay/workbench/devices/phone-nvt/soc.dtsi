@@ -1,0 +1,12 @@
+/dts-v1/;
+
+// A made-up chip for the test of a Novatek touch controller on I2C (workbench/touch_nvt_test.c): the SoC's pins, at
+// an address where no real chip has them, and nothing else.
+/ {
+	name = "soc-nvt";
+	description = "A made-up chip for the tests, with pins only";
+
+	pins {
+		tlmm = <0x03400000>;
+	};
+};
