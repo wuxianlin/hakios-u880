@@ -19,6 +19,7 @@ upstream can be taken by making the patches anew.
 | `board.dts`, `soc.dtsi` | The device package: what the tablet has and where (the form HakiOS's `tools/device.py` reads) |
 | `darwin/` | The user space of ours: the tools, the injected libraries and their build scripts |
 | `tools/` | The images (the small root, the system image of an IPSW), the place on the tablet's storage, the chain of a run, the live log, the launcher (Linux and Windows) |
+| `firmware/` | How the tablet's firmware is taken off its own system (nothing of Qualcomm's or Alldocube's is published here) |
 | `.github/workflows/` | The CI: from a bare runner to one package |
 
 ## Building, running
