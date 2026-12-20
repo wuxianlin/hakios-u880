@@ -1,0 +1,152 @@
+# The design: the ways taken, and why
+
+What this repository does and how, decided on 2026-12-21 from the port's own experience (eight hundred runs on the
+tablet) and from six projects that solved the same problems elsewhere.  The end: an image the CI builds, booted on a user's tablet with one command.  Each section says what was taken from
+where, so that a later reader can find the source.
+
+## Principles
+
+- **Elegant, general, small against upstream.**  A change of the upstream repository is a last resort: what can be an
+  addition (a file of the port's own, a driver, a plug-in) is one; what must change an upstream file is kept to the least
+  lines and written so that it is true of any board, not only of this one.  Upstream has no device-level drivers (a driver
+  goes to its main branch, the board's data to the package), so the kernel's delta is two things: `kernel/overlay/`, the
+  port's own files laid over the tree as they are -- the tablet's drivers, the plug-ins, the tools, the tests --, and six
+  patches (`kernel/patches/`), each one a feature and only what had to change in the repository's own files; a patch that
+  could be upstreamed should be written to be.
+- **A hook into a binary is general or it is not made.**  A hook finds what it hooks by a name -- a class, a selector,
+  a symbol, a format string it can read -- and checks what it found before using it; never an address that is true of one
+  build only.  A binary that need not be changed is not changed: what the kernel can do, what a plug-in can do by the
+  runtime's own ways, is done there first.
+- **Nothing is flashed.**  The tablet boots over `fastboot boot`; its partitions are Android's; a reboot is Android's.
+- **Nothing needs hands at the tablet.**  Every step -- making the place on the storage, booting, a run's whole length,
+  coming back to Android, reading the log -- is done from the host (Linux or Windows) and is tried that way; what would
+  need somebody at the tablet (a key pressed in a menu, a tap on the glass) is not made until it can be.
+- **Patches, never sources.**  Upstream's code and Mu-Silicium's are not kept here; what is kept makes them anew on a
+  pinned revision, so that a newer one can be taken.
+- **Driver code is downloaded, the tablet's firmware is kept.**  Code of others -- the Wi-Fi driver's (Linux's ath11k on
+  FreeBSD's LinuxKPI), the GPU's (Mesa, Turnip, the Metal road's), dav1d, the maker's own image, an IPSW, the toolchains -- is
+  not in this repository: it is fetched where the build is (the CI and a local build alike) from its origin, at a version and
+  a sum written here, and what the port changes of it is a patch on it.  The **firmware pulled off the U880 itself** (with root:
+  the Wi-Fi's, the GPU's, the audio DSP's, the sensors', the video decoder's) is kept in `firmware/`, so that a build works
+  out of the box, with the script that pulls it and refreshes it (`firmware/pull.sh`), as the dodge repository keeps its
+  phone's.  Apple's files are never published from here, and neither is anything of a tablet that is its user's own (the
+  network it joins, its calibration).  The tablet's DXE drivers of its UEFI firmware are kept the same way (`uefi/binaries/`),
+  with the script that reads them again.
+
+## The place of the system image: blocks reserved in `/data`, written in plaintext
+
+Three ways were looked at.
+
+| The way | On this tablet | Why |
+| --- | --- | --- |
+| Android's own DSU (`gsi_tool install`), as ios-hyper does on the Xiaomi 17 Pro Max | not usable | The tablet's `/data` is encrypted below its file system (`ro.crypto.metadata.enabled=true`: f2fs on a device-mapper device), so the image Android would write is ciphertext on the flash, and the loader -- in UEFI, without the key -- cannot read it |
+| A partition of the port's own carved out of `/data` (a new GPT), as hackios-redmi-k90-annibale does | not taken | It writes the partition table: one wrong number and the tablet is Android's no more; against the rule above |
+| **Blocks reserved by a pinned file, the image written by the loader** | **the way** | Below: the port's own, run eight hundred times |
+
+How it works (`launcher/hackios.py put`, `tools/hakios-pin/`, `tools/lpmeta.py`): an empty file in `/data/hakios` is pinned
+(f2fs never moves a pinned file's blocks) and allocated; the loader writes the system image onto those blocks of the raw
+partition **in plaintext** (`oem dsu patch`), where Android never reads; liblp metadata in the `/metadata` partition
+(which is not encrypted) names the blocks as a partition `system_gsi`, the way Android's Dynamic System Updates are
+named -- the loader and the kernel find the image by reading that metadata, as Linux's and Android's own tools do.  The
+data volume is a second pinned file, named `hakios_var` in the same metadata, kept by the kernel (`var_store`: two slots,
+a generation, a canary).  It needs root on the tablet for the pinning and the metadata (the tablet's is APatch); a tablet
+without root boots from memory only.
+
+Taken from ios-hyper: the image can be replaced while the data stays (only the system's blocks are rewritten); a CRC of
+every 256 MB is compared before the first boot of an image, then the image is trusted until it changes; the same image can
+be read into memory (`oem dsu load`, the "memory boot") when the place on the storage is not to be depended on.
+
+## Mu-Silicium: patches on a pinned revision
+
+As ios-hyper keeps it: the upstream commit in `uefi/BASE`; no source of Mu-Silicium here.  The patches, one per feature so that
+each is useful on its own:
+
+1. `0001-u880.patch` -- the tablet on stock Mu-Silicium: the platform package (the memory map, the configuration, the drivers it
+   links) and the little it needs of Mu-Silicium's own files;
+2. `0002-hakios.patch` -- what HakiOS needs of it: the boot shim hands the payload that follows the firmware to the loader's
+   reserved address (64 MB the memory map keeps), the boot manager starts the loader instead of a menu, and a watchdog and a log
+   for the stage;
+3. `0003-mu-basecore.patch` -- four changes in Mu_Basecore (the timer's counter where CNTFRQ is zero, the USB bus's priority, no
+   writes to the variable store at runtime, the menu's entries).
+
+The tablet's DXE drivers are kept (`uefi/binaries/`): Qualcomm's and Alldocube's, as the dodge repository keeps its phone's,
+read off the tablet by `uefi/binaries/pull.sh` -- with the seven byte patches the port makes to them as *data* (`patches.json`:
+the offset, the bytes that were there, the bytes now, and why), applied by `patch-drivers.py` to whatever `pull.sh` reads off a
+tablet, so that a new firmware of the tablet is one command, each patch refused where its bytes are not found.  A boot menu is
+not made (it would be answered by hands at the tablet): the firmware starts HakiOS by itself.
+
+The build is Mu-Silicium's own (`uefi/build.sh`, in the container): its submodules at the commits of `uefi/SUBMODULES` -- taken
+one by one, not recursively (the recursive way is a gigabyte of openssl for libraries the tablet never links) --, its tools
+fetched by stuart, nasm the container's where stuart would fetch it as a NuGet package (which wants Mono).  It is built by
+the clang-20 the kernel is built by, the container's one toolchain.  It is not the firmware the tablet ran before this
+repository (built by LLVM 18: another compiler makes every module another); built by LLVM 18, the sources kept here give that
+one in every one of its 45 modules (compared with the stamps of the build left out), and the one made here ran on the tablet on
+2026-12-21.
+
+## The images, made in the CI
+
+The system volume is Apple's: it is never here.  A release is made -- by the CI on a tag, or by `build.sh` -- from an IPSW
+downloaded from Apple's own CDN by its hash (the address and the SHA-256 in the workflow), unpacked by the common repository's
+`darwin/tools/unpack.sh`; the dyld shared cache is made runnable on cores without pointer authentication by pacstrip; the
+libraries the kernel inserts into processes are built of the tree's sources (`darwin/userland/inj26.sh`), at the addresses of
+the IPSW's own cache (SpringBoard's methods: the tree takes them by the iOS build, and for the iPad's by the IPSW's device
+class, since an iPad's cache of the same build is another binary); the system volume is pruned (`mkimage26.py --prune`) with
+our launchd jobs on it, and the small image (`/hakios`: our programs, the libraries, the tablet's firmware, the jobs) is made
+by the tree's `root26-darwin.sh`.  Nothing of another port's build is in an image: what the port had been taking from the
+reference port's images (its libraries, its jobs) is made here of sources, and what the from-source way found missing in the
+tree's scripts was mended in the tree's scripts (three libraries of the port's patches had link needs the build lines did not
+carry; the small image, a first root on this tablet, needed the two directories a root has).
+
+On this tablet the small image is the kernel's *first* root (`rd=md0`), since the system volume is not in memory but on the
+tablet's storage, read by the kernel's own UFS driver as a page is wanted: its `/sbin/launchd` is the tree's stage0dsu, which
+mounts `/dev/ufs_dsu` as the root and the small image on `/hakios` -- the tree's `STAGE0DSU=1` of `root26-darwin.sh`.
+
+The tablet's boot arguments are a preset of the tree (`arch/arm64/configs/phone_u880_defconfig`, the kernel commit's overlay):
+what the port had been passing run by run, made the device's own.
+
+**The sensors' registry** is the one thing a release cannot carry: it is the calibration of the tablet it ran on (Android's
+sensors hub wrote it), and without it the hub does not know its sensors.  `firmware/pull.sh --write` reads it off a tablet into
+`build/`; a release made on a CI has none.  The way out, not made yet: the launcher reads it off the user's own tablet with the
+root it needs anyway, and it travels in the payload, the kernel's file service of the hub looking there for what the image has
+not.
+
+**The GPU's libraries** of the m2v road (Mesa's Turnip and the Metal plug-in over it) are not built by this repository yet: its
+image draws with the OpenGL ES road (`metal=0`) or in software (`gpu=0`).  The kernel driver is the port's own
+(`drivers/board/adreno7.c`).
+
+For iPadOS 27:
+
+- the base is the common repository's own Darwin 27 support (`build.config.darwin27`, `Documentation/darwin26-boot.md`),
+  which the port moves to (`kernel/BASE` is its branch common of 2026-12-06; moving to the newest is the next kernel
+  commit, `hakios-xnu-kernel`'s tree on 2026-12-21 being the starting point);
+- what iPadOS 27 needed elsewhere, each checked on the tablet before it is taken: ios-hyper's list (the kernel interfaces
+  its 26/27 user space asked for, the launchd job cache, the SpringBoard hooks, the graphics), and UniXNU-uke's
+  (`docs/IPADOS27-BASELINE.md`: the same SoC, iPadOS 27.0.1);
+- a hook into SpringBoard or another binary follows the principle above: by names, checked, or not at all.  The Files app's
+  is of that kind now (`components/documentmanager/inject_files.mm`: the ObjC method taken by its name, the private function
+  found by its instructions in the process's own DesktopServicesPriv, the hook left off where they are not found) -- in place
+  of one word of that binary's text changed at an address that was true of one build;
+
+The App Store: the common repository's `components/apple-id` (the storefront hooks, the Mescal signer's stand-in, the
+activation), and ios-hyper's pipeline after it (the download with ipatool, the decryption, the installing daemon): the
+identity of the device is not changed for it.
+
+## Linux and Windows
+
+The launcher is dodge's (`launcher/hackios.py`; only Android's `platform-tools` beside it -- `run.sh` on Linux and macOS,
+`run.bat` on Windows; no WSL to run), with this tablet's way of booting: the system volume's place on the tablet's storage
+made once with root, a run from Android back to Android.  The rules of the port are kept in it as commands rather than as
+habits -- nothing flashed (an allow-list of fastboot commands), nothing needs hands at the tablet (a payload without the
+loader kept on USB or without a length of run is refused), nothing under 25 % of battery, the last word always `fastboot
+reboot`.  Building is in the container (`docker/`) on Linux, macOS or WSL.
+
+## The projects this was learned from
+
+| Project | What was taken |
+| --- | --- |
+| [hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel) (branch common) | The base of it all: the kernel, the loader, the device package, the user space and the images of Darwin 26/27; this repository is its patches and nothing more of it |
+| [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | The UEFI the tablet boots (`uefi/`: its revision pinned, three patches on it) |
+| [hakios_devices_dodge](https://github.com/wuxianlin/hakios_devices_dodge) | The form of a device repository, the CI from a bare runner to one zip, the launcher of Linux and Windows |
+| [ios-hyper](https://github.com/melvincarroz/ios-hyper) | How Mu-Silicium is kept as patches and the stock firmware unpacked; the App Store pipeline; the iPadOS 27 notes; that Android's own DSU cannot serve on a tablet whose `/data` is encrypted below its file system |
+| [hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale) | The patch-and-overlay round trip; the loader's boot menu |
+| [UniXNU-uke](https://github.com/Allenwdk/UniXNU-uke) | The same SoC on iPadOS 27: its baseline notes and its device tree, to compare with |

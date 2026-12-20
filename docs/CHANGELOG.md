@@ -1,0 +1,607 @@
+# The changelog of the port
+
+The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
+changelog is no feature), newest last as they were.
+
+- **`fb_gdsc_any=1` is the display's argument, not the GPU's (2026-12-21, the Alldocube U880).** It was taken for one of the GPU's
+  switches and left out of an image drawn in software (`gpu=0`): `scan_start` answered "off" (`drivers/board/adreno.c`: the switch
+  reads 0x104 while the panel scans), the kernel's framebuffer did not take the display over ("the display block's registers have
+  no clock: off"), and backboardd, SpringBoard and locationd crashed -- signal 11, a read through zero -- and were started again
+  every ten seconds as long as the run lasted: the home screen never whole.  With the argument the same image boots as it
+  should.  Said beside the read now.
+- **A system image's identity is of its content (2026-12-21, the Alldocube U880).** `darwin/tools/mkimage26.py` wrote into
+  `System/Library/CoreServices/HakiosImageID` a UUID made anew at every build, and `var_store` keeps LaunchServices' database
+  across boots only under the identity it was made with (`init/var_store.c`, `launchservices_settle`, as Darwin makes the
+  database again after an update and not otherwise): every build was an update to Darwin, and the first boot of every image its
+  minutes without icons while `lsd` made the database again.  The identity is now a UUID of a hash over every file's path and
+  bytes of the image as it stands finished (`image_identity()`: in an order of the names, whatever the file system's): the same
+  files give the same identity on any machine, and an image made again is no update.
+- **AV1 by software: dav1d in the VideoToolbox plug-in (2026-12-20, the Alldocube U880).** The tablet's video decoder makes no AV1 session
+  (its firmware's, and the SoC's: `devices/u880/tools/chain/NOTES-AV1.md`, 16), so the reference port's plug-in (`userland/userland/src/
+  videotoolbox_iris.c`) decodes 'av01' itself with dav1d 1.5.5 -- built for iOS, linked into the plug-in by its build
+  with `IRIS_VT_DAV1D`; without that flag the source is as it was -- and fills the session's pixel buffers as
+  the hardware's are filled (`videotoolbox_iris_sw.inc`, `videotoolbox_iris_pack.h`; the host's test of the packing against ffmpeg:
+  `userland/userland/src/videotoolbox_iris_pack_test.sh`). Seen on the tablet: a film with sound in AV1 plays to its end in Safari's own player;
+  the pictures of films of 320x240, 1280x720, ten bits, monochrome, reordered and 322x242 are as they are to be, picture by picture, save each
+  film's first (the decode way's old defect, the hardware's too). A picture costs the decode thread about 10 ms at 720p and at 1080p in Safari's player (videocodecd 5 to 8 ms of CPU a picture over four threads). The reference port read the 'av1C' record's bits one place
+  off (a film of ten bits taken for one of eight): read as the specification has them since.
+- **The live log: a run that hangs leaves its log (2026-12-19, the Alldocube U880).** Boot-arg `klog=N`: the kernel's message buffer is
+  written, as it stands, into the `logdump` partition by the kernel's own UFS driver while the run lasts -- every N seconds (5 in the run's
+  first two minutes), as the way out begins and once more before the storage is let go -- into a second window of the driver's beside the
+  data volume's (those blocks of `logdump`'s own unit, and nowhere else: `ufshc_set_log_window`, `drivers/board/ufshc.c`). Two slots in turn,
+  the bytes first and the head last, the numbers going on from run to run, so that the reader takes the highest number whose sum is right and
+  never the run before's last for the newest (`devices/u880/tools/logdump.sh` and `klog.py` read it back from Android after a reset by hand).
+  It needs the data volume's file (`ufs_var=1`) and `ufs_native=1`; where `klog=` is not asked for, nothing of it runs. The run that asked
+  for it: 799, which stayed on its boot logo for seven minutes and took its log with the reset. Its first kernel on the tablet, in run 800,
+  wrote none: the write list's self-test, which the driver makes before it takes a window, had a case expecting the refusal of a write inside
+  the window -- and no host test ran that self-test. Both are mended (`workbench/ufs_whitelist_test.c`: `write_list`). Seen working in run
+  801: two whole snapshots read back after the run, the last one holding the way out's last lines.
+- **The Wi-Fi of the Alldocube U880: no assert (2026-12-07, run 191).** The firmware of the WCN6750 asserted 0.2 s into every scan in its
+  receive path (runs 101 to 125) while the radio's addresses began at 0xa0000000, the first phone's; at the stock tree's own pool for this tablet,
+  0xb0000000 (`qcom,iommu-dma-addr-pool`), it scanned 99 channels whole and heard 28 access points ("lx: THE SCAN HEARD 28 NETWORKS").
+  `board/wifi.c`: `RADIO_ADDRESSES` is 0xb0000000 (`wifi_iova_base=N` names another). With `wifi=1` (run 193) the radio is the link behind en0 beside the system's start and wifid asks the
+  kernel's Apple80211 -- but never for a scan: its automatic scans look for known networks only and a first boot has none (wifid's own log,
+  run 202: "autoJoinNotAllowedReason=33, EmptyKnownNetworksList", "Setup not completed, allow user-interactive scans"); a scan of what
+  is near is asked for by Settings' Wi-Fi pane (`devices/u880/drivers.md`, the Wi-Fi section). `darwin/userland/openurl.m` opens it by
+  URL (`ios27/obj-u880-tools/build-openurl.sh`).
+- **Bluetooth: the stack opens the transport (2026-12-07, runs 190 to 195).** bluetoothd opens the transport only once BlueTool has answered its
+  "boot": BlueTool's stand-in (`darwin/userland/inject_bluetool.c`, built by `ios27/obj-u880-tools/build-bluetool.sh`, given to BlueTool by
+  `etc/inject.conf`) answers by `kern.hakios.bt_state`, and that word is now written by the UART controller's driver too (`board/bt_uart.c`: not
+  static in `bt_wcn6750.c` -- it keeps its name: a `#define` of it would go through `SYSCTL_INT`'s argument as the new name); when the sysctl
+  is not to be read the stand-in asks the IOKit service "bluetooth" by its name. The controller's in-band sleep words are answered
+  (`bt_uart.c`). With that: "bt: com.apple.uart.sk.bluetooth connected by bluetoothd", 366 packets each way in a session. `bt_trace=N` says
+  the first N packets of every session (it said those of the first only before) and one line a vendor command. The Broadcom command
+  every session ended on (0xfd23, 0x0a) is answered as bluetoothd of 27.2 matches an answer: with an echo of the sub-opcode in the
+  first byte (`_BCM_SubOpcodeChecker` reads it for 0xfd23 and 0xfce9), then what its parser reads (run 201: one session for the
+  whole run, the stack on into the LE scan's set-up).
+- **The GPU service of the U880: what its calls take, how late the core comes and how late its end is seen, the waits' sleeps, and the
+  caller's clock (2026-12-07, runs 187 to 196; `drivers/iokit/BoardGPU.cpp`, `drivers/board/adreno7.c`).** Boot-arg `gpu_spin_us=2000`: the first
+  two milliseconds of a wait are spent looking. The five-second lines now say what the submit and the wait calls took and who asks with no time to
+  wait; how long after the doorbell the core came to a submission and how long after its last word its end was first seen
+  (`hakios_gpu_lateness`); and once a submission whose end is late, where the command processor's two threads stand (the render thread
+  through everything, the visibility thread's number written, the submission's not: the render thread's last event, `CACHE_CLEAN`, is
+  what waits). A wait's deadline is read in the caller's CLOCK_MONOTONIC from run 196 -- here that is the calendar less the boot time,
+  46 s behind `mach_absolute_time()`, by which every deadline was "past" and every blocking wait a busy one. A surface is pushed out of the
+  cache once in 16 ms, not once a submission; a program's own pages are pushed whole with one barrier at the end
+  (`hakios_flush_physical`, `board/cache.h`: XNU's `flush_dcache64` ended every page's range with one; 3 GB/s before, 12 after). The core at
+  736 MHz (`sgpu_speed=6`) is seen on the tablet (run 190: no recovery).
+- **`m2v/tools/vk_test.c`: the three calls timed apart, and `vk_test SECONDS`** waits first (`m2v/build-vk-test.sh` builds it alone).
+- **TrustZone's calls one at a time (2026-12-07, runs 194 to 199; `board/scm.h`, `board/board.c`).** With `wifi=1` the Wi-Fi DSP's image, the audio DSP's and
+  the GPU's zap shader are loaded in one boot, each on its own thread; in two of the four runs with all three (194, 196) TrustZone refused two -- and by the
+  loader's uptime-stamped log, in both the audio DSP's request was made while the Wi-Fi DSP's was in flight, was refused at once ("the call returns 2"), and
+  the one in flight failed with it ("the call returns 3"); with a DSP not there, the kernel then took an external abort 40 s on. `hakios_scm_call` now holds a
+  flag (`hakios_scm_take`/`hakios_scm_give`, weak, defined in `board/board.c`) for the length of a call. Runs 198 and 199 took all three.
+- **`keep_words=` is read until the boot arguments are there (arch/arm64/kernel/loader_return.c).** The list was read once, on the log's
+  first line -- which the cores' bring-up writes, possibly before the kernel has its arguments -- and a list read as empty then stayed empty
+  for the boot; it is read again until it is there. It keeps only what goes through the loader's channel (a driver's `say`, user space's
+  console output): the kernel's `printf` does not go there after the kernel's first second, which is the next entry.
+- **The Apple80211 lines through the loader's log (2026-12-07, run 201; `board/apple80211.c`).** The kernel's `printf` is not in the
+  live log after its first second (the console's screen; the message buffer's last part is appended at the end), so wifid's requests
+  and the events were never to be read where they begin; they are said with `hakios_say` now, one line a request.
+- **`ui_lite=1` and `auto_deny=1` in SpringBoard's library (`userland/userland/src/inject_sb.c`).** `ui_lite=1` is the reference port's hook: the
+  system's own "Reduce Transparency" and "Reduce Motion" for the boot (on the Alldocube U880's iPad, 27.2: a commit's way to its completion
+  60 ms before, 50 with it, run 200). `auto_deny=1` refuses the notification permission prompt ("... Would Like to Send You Notifications")
+  without showing it: `-[SBUserNotificationAlert willActivate]` lets the alert item start and cancels it on the next turn of the main loop
+  (run 203: the prompt comes within seconds of Settings opening, and touches injected through the kernel's digitizer do not press its buttons;
+  the method is at 0x226d32354 in the iPad's SpringBoard, read by a background task and corrected by the tablet in run 205).
+- **A kept data volume needs a clock that moves: `epoch=` on the Alldocube U880 (2026-12-07, runs 214 to 220).** With the volume kept the boot was
+  a first boot's still -- 31 to 34 s of CPU in every 10 s, the most of it new: BackgroundShortcutRunner (WorkflowKit's XPC service for App
+  Shortcuts) at one and a half cores from the sixth look to the end, its store under mobile/Library/Shortcuts 1.2 MB to 31.4 MB in one boot.
+  The clock was the difference: "rtc: ... the calendar reads 1796234664" at every boot since 203 (the image's stamp, Wed 2 Dec 18:04:24) while
+  the PMIC's count grows in real time -- a kept volume came back from the future, and what expires by date or is keyed by the boot was made
+  again. The reference port's host scripts pass their time as `epoch=SECONDS`; given it (run 220): "wall clock set to 1796629301: ok", the
+  difference from the PMIC's count kept in `/private/var/db/rtc-offset` (in the volume: every boot after has the real time), and
+  BackgroundShortcutRunner in no look's five most; from the eighth look 20 to 21 s of CPU in 10 s (a first boot: 35 to 39 s), kernel_task's
+  5 s the most of it, the image's own oslog next. **Give a kept volume the time** (`--boot-arg epoch=$(date +%s)`: the chain scripts of
+  `devices/u880/drivers.md` do). What the frames wait on is not that: with the processors quiet a commit is still 50 to 60 ms to its
+  completion while the Wallet alert is over the home screen (the window server's submissions there: 17.5 ms of the GPU each, against 1.4 ms
+  for the lock screen's).
+- **`kern.hakios.ddr_vote`: the memory's bandwidth vote cast from a run's middle (2026-12-07, runs 217 to 219).** The feature `ddr-rpmh` is in
+  the U880's board.dts. `ddr=2`'s vote at the kernel's start stopped the kernel there (run 217: it never came back and said nothing; the
+  tablet by the loader's own timer), while the same write from a run's middle -- the sysctl, written by `sysset`
+  (`darwin/userland/sysset.c`: a 32-bit sysctl written; `later SECONDS /hakios/bin/sysset kern.hakios.ddr_vote 16383`) -- is done and
+  harmless ("ddr: vote 16383 cast by kern.hakios.ddr_vote on MC0 (0x50000) and SH0 (0x50004)"; "memory bandwidth vote 1024 for the loader:
+  done"). It gains a tenth: the GPU's copy 8.3 GB/s at best against 7.2 to 7.6 before, its fill 14.8 as before -- the memory's vote is not
+  what the frames wait on. `ddr=1` looks (the command database's bus clock managers, and the slot set's commands: read with the sequencer's
+  own layout), `ddr=3` only prepares the sysctl, `ddr=2` casts at the start as before.
+- **The var disk (/dev/md2): the data volume kept between runs on the Alldocube U880, carried by the host over USB (2026-12-07, runs 211 to 213).**
+  Nothing of iPadOS outlived a run there (`/private/var` a RAM filesystem made anew at every boot: every run a first boot, 45 per cent of the
+  eight cores in first-boot work for the whole of a 215 s session). The loader places a third RAM disk above the boot arguments
+  (`arch/arm64/boot/src/conventions.h`: `VAR_DISK_BYTES`, 768 MB; `run.c`: `top` moves above it; the device tree's "RAMDisk2"), takes
+  `oem var [OFFSET]` (the next download goes into it, zeroed first unless an upload of the session is in it already), `oem var crc` and
+  `oem var fetch OFFSET LENGTH` (staged for `get_staged`); the kernel makes `/dev/md2` of the property (`IOKitBSDInit.cpp`, its place told
+  to `board/ufs.c`) and asks the saver on the way out for a store that is the RAM disk too, then writes every line of the disk back to
+  memory (the stub turns the MMU off: dirty lines do not survive it); `init/var_store.c` takes its store's place from `var_store_dev=md2`
+  (`kern.hakios.var_disk_bytes` says the size: two slots of half), and says what its archive is made of. `devices/u880/tools/dsu-run.sh`
+  uploads (`VAR_PUT=FILE`, the loader's CRCs against the file's) and fetches (`VAR_KEEP=1`: `var-check.py` reads the header, proves the
+  archive's CRC, keeps `logs/var/latest.bin`). The host puts an archive back at its slot's offset
+  (`oem var OFFSET`, from `logs/var/latest.at`: run 216 put slot 1's archive at the disk's start, where its header names no slot that is,
+  and the load found no store). Runs 211 to 213: the save whole ("slot 0: generation 1, 27793 entries, 265997800 bytes"),
+  written back in 20 to 33 ms, fetched and proved on the host. An image for fastboot boot takes the loader made with
+  `PAYLOAD_BASE=0xBFA00000 docker/build.sh loader` (runs 209 and 210: the default looks at 0xEE000000 and finds no payload).
+- **The loader keeps the payload's first page** (`payload.c`): put back if the header is found damaged at "oem run", with what was there said.
+- **Who sends a SIGTERM is said** (`bsd/kern/kern_sig.c`, psignal_internal: the first sixty of a run, with the sender's name and the kernel address
+  the signal came through; the SIGKILL line as before). The window server of the Alldocube U880 ended by one six seconds after an application asked
+  bluetoothd for a scan, twice (runs 206 and 207), and not once without Settings or taps on the screen (run 208).
+- **The Bluetooth bridge counts what goes each way, by kind, every ten seconds** (`board/bt_host.c`: the controller's events by code, advertising reports
+  apart; the commands by opcode, the scan's apart), and a scan opens its own window of the trace: the 160 packets around bluetoothd's 0xfe37/0xfe29,
+  advertising reports among them. Run 208: the scan reaches the controller (LE Set Extended Scan Parameters/Enable, status 0) and the controller
+  sends LE Extended Advertising Reports; bluetoothd does not give them to the application.
+- **`darwin/userland/wifi_scan.m`** (`ios27/obj-u880-tools/build-wifi-scan.sh`, `wifi_scan.entitlements`): asks wifid for a scan as a client does
+  (CoreWiFi's `CWFInterface` by dlopen; wifid's check asks the entitlement `com.apple.wifi.manager-access`) and prints what it heard; `wait SECONDS` first;
+  it says what CoreWiFi's classes answer when the interface cannot be made the iOS 13-16 way (run 208: no `initWithInterfaceName:` on 27.2).
+- **`darwin/userland/later.c`** (`ios27/obj-u880-tools/build-later.sh`): `later SECONDS PROGRAM [ARG...]`, a program without a wait of its own run at its time.
+- **`darwin/userland/openurl.m`** (`ios27/obj-u880-tools/build-openurl.sh`): a URL opened through `LSApplicationWorkspace` from a job of
+  `etc/rc.jobs` (`openurl wait SECONDS URL...`); the answer may never come (run 203), so the process ends itself eight seconds in.
+- **`darwin/userland/blue_test.m`: `wait SECONDS` first, and the entitlements bluetoothd of 27.2 asks of a client**
+  (`blue_test.entitlements`: `com.apple.bluetooth.system` and `com.apple.bluetooth.internal`; without one of them
+  `-[CBDaemonXPCConnection _entitledAndReturnError:]` says "### CoreBluetooth denied" and the client's manager never reports its state).
+- **`board/net.c`: each ioctl number asked of a radio's interface is said once, by who asks it first**, through the loader's log.
+  **`board/apple80211.c`:** COUNTRY_BAND_SUPPORT (423) answered with 0 (the radio has 2.4 and 5 GHz); the types 255, 256, 470 and 575 named
+  as 27.2 names them (BTCOEX_PROFILE, BTCOEX_PROFILE_ACTIVE, DHCP_RENEWAL_DATA, OS_ELIGIBILITY: read out of IO80211's table of names).
+- **TrustZone's gate waits a second at most** (`board/board.c`): a call that must not wait forever -- on the way back to the loader, or after
+  a thread that held it died -- goes on without it.
+- **locationd's bundle check (2026-12-07, run 197 and every run before; `components/location/inject_locationd.c`).** locationd died at its first client's
+  registration in every run -- `strlen(NULL)` on the bundle path of a nil NSBundle (libsystem_platform's `__platform_strlen`, the "far 0" of every crash line) --
+  because the client's path named a directory that is no bundle and nothing in the registration checks for nil. The silo library the image injects now puts the
+  two words there that the reference port's `inject_locationd_gnss.c` has ("bundlecheck": no C string is "no"), each compared before it is changed, and says
+  once which path named no bundle. Run 201: one launch, no crash (it was 6 to 12 a run).
+
+- **The loader tells the firmware's stage that it is alive (Alldocube U880, Mu-Silicium's firmware).** The "alive" protocol was
+  installed with `EFI_ABSTRACT_PROTOCOL` where the specification's DxeCore takes `EFI_NATIVE_INTERFACE` only, and the status was not
+  looked at: the stage's watchdog stayed armed through every run. It is a UEFI timer: it did not cut a kernel that ran past 240 s
+  from the firmware's start, it reset the tablet the first moment the firmware's code ran again -- the kernel's return to the
+  loader (run 145: the image written in 188 s, then the kernel's 150 s; the log was in `logdump`, nothing was had over USB). The
+  loader passes the right type now and says the status on its first lines. Sessions of 300 s run (runs 157 to 159). The loader of a
+  board whose payload is not at the default place is built with `PAYLOAD_BASE=...` (`docker/build.sh loader` takes it from the
+  environment): without it the same sources give a loader 33 bytes wrong.
+- **`dsu-run.sh` (a device package's tool, `devices/<device>/tools/`): a check that could not be made is no longer taken for a difference.** The read-back's CRC check answers
+  0 (the image's), 3 (another image: nothing is run, the sha256 is dropped, the tablet is rebooted) or anything else (the check
+  itself failed -- run 147's was `/tmp` without room for its one line: the image's sha256 is kept). And a session that wrote the
+  image and cannot have the kernel back in time reboots the tablet and makes the run in a new one.
+- **The iPad's own system volume on a tablet that is an iPad** (iPad16,1's IPSW of 27.2, built as the reference's iPhone volume is;
+  `devices/u880/README.md`, "The iPad's own system volume"): FIPS in two boots, the five SpringBoard addresses of the iPad's dyld
+  cache found by the libraries' own check (`found ... expected ...; left alone`) and built into `libhakios-sb.dylib`, the lock screen,
+  and the home screen by a swipe replayed from `etc/rc.jobs` -- the unlock SpringBoard is asked for ten seconds after it began is
+  refused on the iPhone too.
+- **The GPU of the U880 (an Adreno 732 behind a GMU), step by step** (`drivers/board/adreno7.c`, `sgpu=N` with `sgpu_write=1
+  sgpu_rails=1`; `devices/u880/drivers.md`, "The GPU"): through run 154 the GMU's firmware runs and answers five messages, the 3D
+  core has power and answers, its memory is the SMMU's, TrustZone has started the zap shader, the core's command processor
+  takes commands, and it leaves secure mode and writes our memory on command (run 162). Every step was one run that came back
+  to Android by itself. The first drawing (run 163) hung the thread on an unwatched register read of the core: the ring is
+  now waited for in the page of ours, and the core's registers are read under the bus-hang watch only. The 2D engine's
+  writes are in its colour cache first (freedreno's `fd6_resolve_tile`: "CP_BLIT writes to the CCU"), so a row looked at
+  after a wait alone was 0 (runs 164 and 166); let out with `CCU_FLUSH_COLOR` and a cache clean, the three bands of colour
+  are in memory and given to the panel (run 167), and the triangle by the 3D pipeline, with a vertex and a fragment
+  shader of ours, is drawn with its colours blended (run 171): **the ladder's 23 steps are all seen on the U880.** Step
+  23 has what turnip sends around a command buffer and around a pass drawn straight into memory, which the reference's
+  board driver did not: the thread control, the caches cleaned before they are invalidated, the draw states disabled.
+  With `gpu=1 sgpu_write=1 sgpu_rails=1` the GPU stays on for the system and the service HakiosGPU is published (run 175);
+  `gpu=1` alone stops at step 3 there, the boot loader leaving the clock controller's register clock off. The Metal plug-in
+  built for Darwin 27 loads in iPadOS 27.2 on the tablet and its class is taken for a device's (run 176), and refuses this
+  chip by its table ("the tables of this driver are the Adreno's of chip ID 0x6030500 (a6xx.hpp)"): hakios-metal's
+  commands are the a6xx family's. For an a7xx the road is Metal over Turnip: Mesa's Vulkan driver, built for Darwin with
+  the reference port's patches and its `hakios-drm` over `HakiosGPU`, drives the Adreno 732 on the tablet (run 177: Vulkan
+  1.4.305, a 4 MB fill by the GPU checked word by word, 100 fills at 10.4 ms each), and Metal over it -- UniXNU's AdrenoMetal
+  frontend and `metal2vulkan`, built as the reference builds them -- is a Metal device on the tablet (run 178: a blit, a
+  render pass and IOSurfaces right, a full-screen clear in 1.2 to 1.8 ms), and **the window server composites the home screen
+  on it (run 180: wallpaper, icons, the dock's glass, the status bar).**
+- **`drivers/board/adreno7.c`: the submission ring is Linux's `a7xx_submit`.** It named both of the command processor's threads
+  before every buffer; Mesa's command buffers name the thread themselves in a Vulkan command buffer's first buffer (`CP_THREAD_CONTROL`,
+  BR with concurrent binning off) and expect it to stay named for the later ones, as it does under Linux, which puts nothing between
+  them. With both named again, the BV thread ran every later buffer as well, and the window server's 13th submission never came back
+  (run 179: BV stopped in a blit, BR waiting at the next buffer's first command). The end of a submission is Linux's too: a number of
+  BV's own, and BR waiting for it before the submission's.
+- **The cores' frequency on the Alldocube U880 (`cpufreq-epss`)**: `board.dts` lists the feature now, and `cpufreq=1` asks the
+  three EPSS groups for their top rows (1900, 2611 and 2803 MHz: the boot loader had left the four A720 and the X4 there
+  already, and the three A520 four rows lower) and then leaves them to their load.
+- **The identity carries `/product/audio` (blob version 2).** iPadOS's virtual audio device names the folder of its tunings
+  "AID" + MobileGestalt's `AcousticID` -- the device tree's `/product/audio` `acoustic-id` (the iPad mini's: 2019) -- and
+  with no answer looks in "AID0", whose configurations are nowhere, and is not initialized: nothing has a route. The loader
+  writes the node from the identity now (built in or from the payload), and a blob of version 1 is not read.
+- **The loader writes `/product/haptics` only where the device tree has one.** It wrote a placeholder for every identity,
+  and with it the iPad's virtual audio device (`audiomxd`) takes the iPad for one with an actuator, asks for the actuator's
+  settings of its product, and is thrown "Invalid Product Type": its initialization never completes, nothing has a route, and
+  the iPad is silent. An iPad has no such node; without it the iPad plays (the Alldocube U880, run 173: "where the session's
+  sound goes: Speaker", "555008 frames came, 555008 went to the DSP").
+- **The audio HAL plug-in presents an iPad no actuator** (`components/audio/audio_plugin.c`; an iPad has none). Which devices
+  are presented can be said by a file, `/private/var/tmp/hakios-audio-devices`; `darwin/userland/audio_probe.c` plays
+  `sound_test` and tries sets of devices in one run; `oslog @FILE` takes a predicate from a file (the iPad's virtual audio
+  device was found by reading `audiomxd`'s log with one).
+- **`wifi_self_peer=1`: a look at whether the Wi-Fi firmware of the U880 misses the self peer the stock driver makes for every
+  vdev.** It does not take the one it is sent (the peer never appears to the host), and asserts where it did: at the deletion of a
+  vdev that has just scanned (`wal_monitor.c`), or in its receive path when a frame is heard (`whal_recv.c:whalRxMpduPop:6920`).
+- **Linux started by the loader, `oem linux`.** A phone's mainline Linux kernel (with its EFI stub), its device tree, a
+  ram disk and its command line travel as one bundle, placed and read as the Darwin system image is (`oem dsu load`).
+  `oem linux` says what the loader makes of it, with the firmware's memory map; `oem linux go [SECS]` starts it as the
+  firmware starts any application: the device tree as a configuration table, the ram disk behind a LoadFile2 protocol on
+  the device path the stub asks for, the command line as the image's load options (`hakios_secs=SECS` at its end). The
+  kernel is started only with the hypervisor's watchdog armed, and with it set to its longest time first: the stub's
+  `ExitBootServices()` is the first this loader has asked a firmware for, and the watchdog is what a hang there gets;
+  the kernel is expected to have a driver that feeds it. ([the loader's README](arch/arm64/boot/README.md),
+  `workbench/loader_linux_test.c`.)
+- **The way back from a hang, tried on its own: `oem wdtest`.** The hypervisor's watchdog, which the loader arms for itself
+  and every run's way back rests on, set to MS milliseconds, fed once and then by nobody until it bites -- or, if it does
+  not, for 2.2 times that and then again: the tablet gone from USB and back in Android is the bite; a line in the log and
+  the tablet still on USB is its absence, and neither can leave it waiting for the power key (2026-12-05, an Alldocube
+  U880: 15 s set, the tablet gone 21 s after the last feeding, Android up 36 s after it).
+- **A DSU image replaced no longer leaves the loader refusing the place.** The metadata that says where the image lies is a
+  file on the tablet's `/metadata`, and a file written over stays on the partition until f2fs uses its blocks again: of two
+  copies of different content the loader chose nothing ("two different copies of the metadata"). The packer's `lpmeta.py`
+  now writes a generation in the padding of the geometry's block, one that grows from a placing to the next, and the loader
+  (`oem dsu`) keeps, of copies that differ, the one of the highest -- a copy without a number is the oldest there is; two of
+  the highest generation that differ are still none. "dsu: the copy kept: ..." is said of the one gone by.
+- **A touch screen driver for the Novatek controllers of the NT36xxx family on I2C (`touch-nvt`).** The bus is driven by
+  hand on two of the SoC's pins (`touch-i2c { }`), from Novatek's own Linux driver for the family: the controller's reset
+  state, its firmware's information, its reports. Nothing is written into the chip but the page it is read through and,
+  if need be, its reset command; `nvt_fw` asks what its flash holds only when `firmware` is named.
+  ([drivers.md](Documentation/drivers.md))
+- **A line of the hand-driven I2C is released before its value is written (`board/i2c_gpio.h`).** `i2c_gpio_line()` wrote
+  the pin's output value first and its direction after. On pins that the firmware before the kernel left as outputs
+  driving high -- the Alldocube U880's chain leaves the touch controller's two so -- the value 0 reached a pad that still
+  drove, and every transaction began with the line low for the width of one write: a start and a stop a microsecond
+  before the start that was meant. The controller there, a Novatek NT36523N, holds to the bus's free time and answered
+  nothing, at either of its addresses, in every run of three days; the other controllers behind the same header did not
+  mind it. The line is released first now, and its value written after, while nothing is driven. The header's model of
+  the pins has a scenario for it (`driving_high` of workbench/i2c_gpio_test.c): with the writes the other way round it
+  counts two starts and two stops in one transaction. A driver whose chip holds the clock longer than the header's 100
+  half bits can say so (`i2c_gpio_stretch_most`; the touch driver's `nvt_stretch=N`), and the longest hold is kept in
+  `i2c_gpio_stretched`.
+- **The Alldocube U880's touch screen comes up (`touch-nvt`).** With the line fixed, the standard bring-up goes through
+  with no experiment switch: the chip answers at 0x01 one millisecond after its reset, its reset state is read, its
+  firmware's information is read, and it reports -- "touch screen ready, 1599 x 2559, 10 fingers", 6219 reports in 6219
+  looks in a 75-second run (2026-12-05, runs 37 to 40; with the interrupt's line pulled up at the reset, and pulled down
+  with `nvt_int=0` alike). What was put right on the way, each seen on the tablet: the baseline is waited for after the
+  reset (the reset state 0xA1 is still making it: a report read then is 0xFF's; 0xA2 on is ready); the chip's page is put
+  back to the event buffer's when its firmware's information is not found on the pages the driver tries (it was left on
+  the last one tried, and a second of 0xFF and a needless reset followed); the NT36523N's event buffer's page is 0x2FD00,
+  the first tried now (0x2FE00 is the NT36523's, without the N, whose map was taken for the N's); the firmware's
+  information is decoded from its first byte, with no index before the version (it was one off, on every page), as the
+  mainline port's driver reads it and as the stock module does, whose buffer keeps the index in its first byte -- on this
+  chip version 248, 32 by 50, 1600 x 2560, 10 touch points, no buttons --, and its two sizes are the panel's, the largest
+  coordinate one less (1599 x 2559: the mainline driver's `width - 1`, the stock module's input device's, the board
+  file's); the board's address is not asked for a register where it is the family's hardware address (0x62, the reset
+  command's, read back as 0xAA: the host test's model has a chip coming up between the two probes of a look, twice in
+  thirty runs, and the driver took its answer there for the chip's).
+- **The touch reports are read as the mainline port's driver reads them (`touch-nvt`), and a finger on the glass is
+  seen.** With nobody touching, every run read a report at every look; the first with a finger on the glass (2026-12-05,
+  run 59) read nothing but 0xff's from the first touch on, and reset the chip for it three times. This driver had been
+  written from Novatek's generic one: a byte of handshake at index 0x00, the fingers' records from 0x01 on, thirteen bytes
+  read at a time, a finger lifted after a quarter of a second without a report, and the chip reset after a while without
+  one. The mainline port's driver, whose touch works on the tablet, reads six-byte records from 0x00 on -- the first the
+  chip's own, its number 0 --, the frame of 65 bytes whole at every interrupt, with its checksum, tells only of the slots a
+  frame tells of, and never resets the chip while it runs. So does this one now (run 60: the frame's first byte with a
+  finger down is `0a`, number 1, moving -- lost as "handshake" before --; two taps near the corners read at 123, 86 and
+  1434, 108; 360 frames with a finger in them, every one with its checksum whole; and between them, with the chip in its
+  normal run and its line low, all ones: nothing pending, which had been taken for trouble). The reads are gated on the
+  chip's line as there, with a look on a timer as well; what is left of this driver's own rules is for a chip that stops
+  answering on the bus. (`workbench/touch_nvt_test.c`: `report_frame`, `report_decode`, `nothing_is_due`.)
+- **The Wi-Fi DSP of an Alldocube U880 starts, and stops in order (`wifi-wcn6750`).** Nothing in the driver is the first
+  phone's but its constants, and on this tablet every one of them is right: image 6 at TrustZone, IPCC client 24 with
+  signal 2 for SMP2P and 0 for GLINK, processor 13, the crash reason's item 626, and the SMP2P pair -- ours 616, the DSP's
+  617, as the binding says ("Two identifiers of the inbound and outbound smem items used for this edge": the DSP's first;
+  the tablet's tree has `<0x269 0x268>`). Seen on the tablet (2026-12-05): the image written and read back; "THE WI-FI DSP
+  SAYS IT IS UP" 26 ms after TrustZone starts it, its item with four entries ("smp2p", "slave-kernel" 0x6, "wlan",
+  "wlan_soc_wake"); "THE DSP ACKNOWLEDGES THE STOP" 2.6 ms after it is asked, and TrustZone shuts it down, 0 (runs 54 and
+  55); GLINK's channel "IPCRTR" open both ways in 76 ms, QRTR's hello from node 13, and the firmware's service 0x45 at
+  node 13 port 8 (run 55). The pair was taken once for the other way round, from a remembered binding, and the board
+  file was given the numbers: the DSP then wrote its own item's header over "ours" and said nothing more, and the
+  shutting-down of a DSP so started reset the tablet (runs 50 and 51: a reset by itself to Android, not a hang; run 52,
+  the DSP left running, showed the item). The numbers are the constants again, with the binding's words beside them.
+- **The DSP's two rails are asked for while it boots (`board/wifi.c`), as the audio DSP's and the modem's are.** Linux's
+  `qcom_pas_start()` begins with the proxy request: `cliffs_wpss_resource` has `proxy_regulator_level =
+  RPMH_REGULATOR_LEVEL_TURBO`, 384, of the node's `cx-supply` and `mx-supply`, given back at the handover and at the stop.
+  `board/adsp.c` and `board/mpss.c` have it, each with a copy of the request of its own; `board/wifi.c` did not, and does
+  now through `board/rpmh.h`, in the layout of the sequencer's own version (the Alldocube U880's says 3), each rail by the
+  position of that level in the command database's list. On that tablet "RPMh says done" for both, and again for the
+  giving back (runs 52 to 54); whether its start stands or falls by them is not told apart, a run without them and one
+  with them having ended alike. (`rails_of_the_dsp` of workbench/wifi_driver_test.c.)
+- **The header of a firmware split into files is the first segment's file, the hashes included (`board/mdt.h`).**
+  `mdt_header_whole()` took a header only if the hash segment's offset was the table's end: the first phone's layout, the
+  hashes in the mdt alone. Mainline's `qcom_mdt_read_metadata()` hands TrustZone the first segment's file size and the
+  hash segment's from the start of the file ("the hash is found directly following the ELF header, rather than at
+  p_offset described by the second program header"). So it is now: one segment of hashes; the first segment the header's
+  own, not one that is loaded; the file ending with the hashes; the offset not looked at. The Alldocube U880's `wpss.mdt`
+  is its `wpss.b00` and `wpss.b12` end to end, 4844 bytes, and TrustZone takes it from this kernel (run 46).
+  (`workbench/mdt_test.c`, and `firmware_in_files` of workbench/wifi_driver_test.c.)
+- **The radio's interrupt doorbell and its first SPI are the board's (`wifi { msi-register; first-spi; }`).** With
+  `wifi_irq=1` the radio raises an interrupt by writing the number of its SPI to the GIC distributor's SETSPI_NSR, through its
+  SMMU context -- as mainline's `ath11k_ahb_setup_msi_resources()` has a "hybrid bus" device do it. The address stood in
+  `board/wifi.c` as the first phone's, 0x17a10040. The Alldocube U880's is 0x17110040 (its tree's `qcom,pcie0_msi@0x17110040`:
+  the distributor at 0x17100000 and 0x40), its SPIs the same 768 to 799; with the first phone's address there the tablet was reset
+  at the radio's first interrupt (2026-12-05, run 62: a reset by itself to Android, no log), and with its own the driver runs
+  with the radio's interrupts (run 63).
+- **The serial engine's FIFO depths are read with the fields of its version (`bt-uart`).** Linux's `geni-se.h`: "For QUP HW
+  Version >= 3.10 Tx fifo depth support is increased to 256 bytes and corresponding bits are 16 to 23" -- eight bits from 3.10
+  and on a 4.x, six before. The driver read six on every engine; the Alldocube U880's engine says 3.13, and its `SE_HW_PARAM_0`
+  is 0x208029e4: a hundred and twenty-eight words in eight bits, none in six, so "unsupported TX FIFO geometry" ended the
+  Bluetooth there (2026-12-04). The mask is the engine's now (`engine_313` of workbench/bt_uart_test.c): seen on the tablet
+  (2026-12-06, runs 66 to 68: "UART 115200 8N1, CTS/RTS, sampling 16 divider 4, RX started").
+- **The serial engine's RCG word, read aright (`bt-uart`).** The word written for the engine's source is the divider in its low
+  eight bits, the source in bits 10 to 8 and the mode in bits 12 to 13: `1 | (6 << 8) | (2 << 12)` is a divider of 1 and
+  GPLL0_OUT_EVEN, whose number 6 is the same in the parent maps of the SM7325, the SM8750 and the SM7675 (`gcc_parent_map_0` of
+  gcc-cliffs.c) -- the driver's own word was right for the Alldocube U880. For six runs (68 to 73 of 2026-12-06) a
+  "clock-parent" of the board's was written into the divider's field instead, it having been taken for the source's: a
+  half-integer divider of 3.5, and the engine spoke 32,900 for 115,200 -- measured in run 73, the TX pad read every few
+  microseconds while the first reset went (low in 371 of 521 looks, the last low 1221 us after the first, done at 1312 us; four
+  bytes take 347 us at 115200 baud). So runs 66 and 67 had the rate and not the packing, runs 68 to 73 the packing and not the
+  rate. The key `bluetooth { clock-parent; }` is gone, with the entry that told of it.
+- **The UART's bytes are packed as mainline packs them, an ELF patch is sent as mainline sends it, and the configuration is made
+  to say what this driver speaks (`bt-uart`).** Each read from Linux's text and from the reference port's overlay, where it was
+  found on its phone:
+  - *The packing.* `geni_se_config_packing(8, 4, false, true, true)` (qcom-geni-se.c) writes 0x0004380e and 0x000c3e0e: the first
+    bit sent of each byte at 0, 8, 16 and 24. The driver wrote 0x0007b8ee and 0x000fbeee -- each byte's last bit for its
+    first --, and its own loopback, which unpacks as it packs, passed with them; on the reference port's phone the controller was
+    sent what it could not read, and answered nothing (2026-11-24).
+  - *An ELF patch.* Linux's `qca_tlv_check_data()` sets `QCA_SKIP_EVT_VSE_CC` for `ELF_TYPE_PATCH`: neither a vendor event nor a
+    Command Complete for a segment, the last excepted. The driver had every segment answered, and would have waited two seconds
+    at the first of the Alldocube U880's 464 (`msbtfw12.mbn`).
+  - *The configuration.* Linux's `qca_tlv_check_data()` turns the in-band sleep and the deep sleep on and writes its own baud
+    rate into the NVM's tags 17 and 27; this driver, at 115200 without the sleep protocol, wants the opposite of the three
+    (`bt_qca_nvm_steady`). The Alldocube U880's msnv12.bin asks for 3.2 Mbaud and deep sleep as it is.
+  - *The unasked answers.* A chip may answer the segments its download mode leaves unanswered (the reference port's phone does,
+    the last included): they are taken and dropped, said a few times, and a look has an end (`take_the_unasked`,
+    `bt_qca_quiet_answer`); a transmit has a patience in time where a count of tries stood.
+  - *The read.* `uart_stop_rx()` waits for the cancel and aborts when it is not acknowledged, as `qcom_geni_serial_stop_rx_fifo()`
+    and `qcom_geni_serial_abort_rx()` do; a read that does not start cleanly is said to; and the driver starts before any other
+    driver's thread (bsd/dev/board/drivers.c), so its flag is up first.
+  On the tablet (2026-12-06, run 69, at the wrong rate of the entry before): "after setup: ... lines CTS 0 RFR 0 TX 1 RX 1",
+  "loopback: 5 of 5 bytes back, the same", and no answer to HCI_Reset in each of the four ways.
+- **With nothing at all to HCI_Reset, the vendor's version command is asked in the same configuration (`bt-uart`)**, as Linux's
+  `hci_qca` asks a WCN6750's ROM first; an answer that is not the reset's is a fault, as ever (`rom_no_reset` of
+  workbench/bt_uart_test.c). The driver says sw-ctrl's level before the controller's reset ends and the enable pad's after
+  (`sleep_clock_pin`). On the tablet (2026-12-06, run 70, at the wrong rate): "sw-ctrl 0 with BT_EN low", "BT_EN high (the pad
+  reads high)", "sw-ctrl high after wait" -- and "getver response timed out" after "reset response timed out" in each of the
+  four ways. The
+  Alldocube U880's board file brings its rails up io first, as the stock's own power driver and Linux's `hci_qca` do.
+- **The chip's 32 kHz sleep clock, from PMK8550 GPIO3 (`bt_sleepclk=1`).** The Alldocube U880's stock device tree binds the pin
+  by a hog (`alt_sleep_clk_default`, under `pinctrl@b800` of `qcom,pmk8550@0`: function 1, an output, the input off, no pull,
+  VIN0), which the Android kernel applies when it probes that controller; the reference port's OnePlus 13 has the same hog on
+  the same pin, and under this kernel the pin was found an input with a pull-down there (2026-11-25). With the boot-arg the
+  driver makes the pin that output before any supply is voted, saying the pin's registers as found first (the reference port's
+  values, in Linux `pinctrl-spmi-gpio.c`'s order). Run 71 of 2026-12-06 had the argument and not the writes: the lookup sat in
+  the PMIC GPIO's way of enabling the controller, and the Alldocube U880's is a pin of the SoC -- it is at the inspection now,
+  for both ways (`sleep_clock`, `sleep_clock_absent`, `sleep_clock_pin` of workbench/bt_uart_test.c). Run 72 looked for GPIO0's
+  number (0x0b8): each GPIO of a PMIC is a peripheral of its own, and GPIO3's is 0x0ba -- said then with the PMIC's channels
+  around it and whose they are. On the tablet (2026-12-06, run 73): "the sleep clock's pin as found: MODE_CTL 0, VIN 0, PULL 0x4,
+  IN 0, OUT_SRC 0, 0x1, EN 0x80" -- an input with a pull-down there too --, made an output (MODE_CTL 0x1 read back); the
+  controller silent all the same, at the wrong rate.
+- **The Alldocube U880's Bluetooth controller answers, takes its firmware, and is Darwin's (`bt_ask=version`).** Seen on the
+  tablet, 2026-12-06:
+  - *Run 74, with the rate right at last:* "the TX pad while the reset went: low in 108 of 150 looks, the first low at 12 us, the
+    last at 359 us, done at 375 us (four bytes: 347 at 115200 baud)", the sleep clock's pin made an output -- and nothing to
+    HCI_Reset, nor to the version command asked half a second after it.
+  - *Run 75, in board/bt_wcn6750.c's order* (the kernel's own WCN6750 driver, which ran on a phone; Linux's `hci_qca`'s): the
+    supplies with BT_EN low, the engine set up and tried on its loopback under the controller's reset, BT_EN low then high 50 ms
+    each, the read restarted, EDL_PATCH_GETVER the first it hears -- "H4 event +0: 04 0e 12 01 00 fc 00 19 0c 15 00 00 00 39 56 02",
+    "product id 0x150c19, patch version 0, ROM version 0x5639, SoC id 0x1200102"; `msbtfw12.mbn` (an ELF patch, 463 segments,
+    the last answered) and `msnv12.bin` (26 segments, its two tags made over) taken -- and where HCI_Reset's Command Complete
+    was looked for, "unexpected H4 packet type 0x2".
+  - *Run 76, with Linux's order about the firmware* (`qca_uart_setup()` of btqca.c): "the patch's configuration: taken (cresp 0,
+    rtype 0x28)", the patch and the configuration taken, "an H4 packet of type 0x2, 336 bytes in it ...: passed over (the
+    controller's own log)", "the controller's logging off", "sending HCI_Reset after the firmware" answered -- "identification
+    complete; the firmware taken", "the Qualcomm controller on the UART is Darwin's: service "bluetooth", /dev/btwake, the
+    Skywalk pipe and com.apple.uart.sk.bluetooth made", and bluetoothd's "Got local-mac-address: <the tablet's>", "Server
+    attached, going into msg loop."
+  What kept it silent for ten runs, each found by the one before it: the packing (runs 66, 67), the RCG's word (68 to 73), the
+  order (75: the ROM answers no HCI_Reset, and its engine is to be set up before its reset ends), and its log (76: ACL packets
+  on handle 0x2edc, passed over whole by their header, and turned off by Linux's `qca_disable_soc_logging()`). The board says
+  the last two now (`bluetooth { ask = "version"; sleep-clock = <0x0ba>; }`); the boot-args `bt_ask=version` and `bt_sleepclk=1`
+  say the same for any board.
+- **The audio DSP is brought up from this kernel on a SoC of the newer audio, and the battery is read from it (the
+  Alldocube U880, 2026-12-06, runs 77 to 83).** The DSP of the SM7675 -- `remoteproc-adsp@03000000`, `qcom,cliffs-adsp-pas` --
+  is loaded as Android loads it, with a device tree of its own first (`adsp2_dtb.mdt`, TrustZone's image 36) and then its image
+  (`adsp2.mdt`, image 1), through `adsp { } dtb-memory, dtb-memory-size, dtb-pas, file, dtb-file`, and spoken to as its audio
+  services want (`audio = "apm"`: AudioReach's, over GPR on `adsp_apps`). One run one step further, each with the way back the one
+  before had proven:
+  - *Run 77 (`adsp_step=2`, reads only):* the partition we and the DSP share is there with GLINK's descriptor and our queue and
+    nothing of the DSP's; both images whole in the small image -- `adsp2_dtb` one segment of 104012 bytes, `adsp2` 52 of
+    18,368,847, exactly the 0x3200000 at 0x9d400000.
+  - *Run 78 (steps 3 to 7):* the mailbox to the always-on processor, TrustZone's two signatures and two places, 52 segments
+    written and read back equal, our SMP2P entry made, `lcx.lvl` and `lmx.lvl` at level 384 in 156 us, "THE AUDIO DSP SAYS IT IS
+    UP: "slave-kernel" says 0x2, 203.788 ms after TrustZone started it", our vote given back when it asks for its own; then,
+    the steps over, asked to stop and shut down in order.
+  - *Run 79 (8 to 11):* GLINK taken up; `IPCRTR`, `adsp_apps`, `fastrpcglink-apps-dsp` and `PMIC_RTR_ADSP_APPS` opened;
+    "HELLO BOTH WAYS; the DSP is node 5 and has told of 13 services"; "THE AUDIO SERVICES ARE UP after 613 ms".
+  - *Run 80 (`adsp=1 battmgr=2`):* up and linked at 18.5 s and left on the whole session; every property of the battery manager
+    read once; "it stopped when asked, and TrustZone has shut it down" in the loader's return path.
+  - *Run 81:* "THE AUDIO DSP DID NOT COME UP: step 7 failed", nothing said of why -- the steps' lines go to the kernel's own
+    log, which the loader's has from a minute in; the tablet came back as every run does. Runs 82 and 83 came up.
+- **With `adsp=1` the steps' own words are kept (`board/adsp.c`).** The last eighty lines said quietly are kept and told when
+  the bring-up fails, and the failure says how long after the kernel began on it: run 81's one line said which step, not which of
+  its ways.
+- **The battery is the audio DSP's battery manager's (`adsp { } battery-temp, -charge, -cycles, -design, -full`).** The charger
+  and the gauge are behind the PMIC glink the DSP carries; the firmware's own charger protocols give nothing on this tablet (the
+  loader's "hakios: battery: SOC=-1% battery=-1 charger=-1 charging=-1" in every run), and the manager answers: read with
+  `battmgr=2` against Android at the same moment (run 80), this firmware's numbers are Linux's own -- the temperature 12 (3200
+  where Android's `temp` says 320), the charge counter 14 (7608432 uAh where its `charge_counter` says 7640000; no divisor), the
+  cycles 15, the designed charge 16, the learnt full charge 17 -- where the driver's defaults are the SM7325's (13 and 15 to 18).
+  "battery: the audio DSP's battery manager's readings are passed on from here: 100%, 4297 mV, -611 mA, 30 C, ..." (a line of
+  `battery.c`'s own now: the power source's word is an IOLog's, which the loader's log has not), the status bar's battery at the
+  DSP's figure, and IOPMPowerSource's "notify clients" before every later round (runs 82 and 83). The manager's learnt values
+  are not ready the moment it comes up (7613000 and 0 read at once in 82 and 83, 7640000 and 1 after the forty-four questions of
+  run 80): they are read every round while they settle, and an optional property is asked again when not answered.
+- **The sound on a DSP that speaks AudioReach, as a phone whose sound's interface is the audio island's own has it (the
+  Alldocube U880, 2026-12-06, runs 84 to 87).** The reference port's AudioReach way of `board/sound.c` is in this tree, and what is
+  the phone's is the board's (`speaker { }`): `sound-pins-lpi` with `sound-functions-lpi` (the pins are the LPASS pin controller's,
+  each with its function -- the Alldocube U880's primary MI2S of the VA block on gpio6 to 9 --, and the SoC file's `lpass { } lpi`);
+  `graph = "mainline"` (the stream without the logger modules, the volume control mainline's 0x0700101b); `bit-width`, `lpaif` (the
+  LPAIF block and the interface), `data-line`, `island-clock` (the PRM's number of a clock of the island's, asked at mainline's
+  19.2 MHz), `i2s-clock` (the interface's bit clock's number; 0: not asked of the PRM); `sound-window = "kernel"`.  Before the pins,
+  the island's two cores and its clock are asked of the PRM (`PARAM_ID_RSC_HW_CORE`, `PARAM_ID_RSC_AUDIO_HW_CLK`, as mainline's
+  `q6prm.c` sends them); at the sound's end all that was asked is given back, the pins back first.  Seen on the tablet, one run one
+  step:
+  - *Run 84 (`sound=1`, the island and the pins):* the LPASS pins read 0x401 on each of the four and written as the MI2S; the PRM's
+    own answer to a core is eight bytes, the parameter's id then the status (the request was taken, and read refused).
+  - *Run 85 (`sound=2 sound_step=3`):* the SMMU's context 5 for the audio streams with our page tables; the manager takes the map of
+    the kernel's memory behind 0x10000000; the sink's subgraph and its interface (LPAIF VA's primary, data line SD1, sixteen bits)
+    taken; the stream's subgraph refused with every link at port 1 at both ends (mainline's are from port 1 into port 2).
+  - *Run 86 (`sound=3`):* **"THE AUDIOREACH PLAYBACK RUNS: the sink and the stream are open and fed"** -- the whole graph up and fed.
+    The amplifier's chip ID and fuses over I2C; after its soft reset every read all ones.
+  - *Run 87:* the I2C line's rise under a microsecond with the pin's pull and with none; the chip back at twelve milliseconds; 0x03 to
+    0x0f as written, 0x10 not read back as written (0xffff, then 0x6bff).
+  The PRM takes the two cores and refuses every clock with "failed" (sixteen bytes: the parameter's id, the status, the clock's
+  number twice); mainline's card asks the island's clock at the same rate and would not probe without it -- asked otherwise from
+  here on, and at the sound's end.
+- **The amplifiers' bus: a read the chip takes for a write (`board/speaker.c`).** On the Alldocube U880 (2026-12-06, runs 86 to 91)
+  the amplifiers' registers read wrong in bursts -- all ones, and then the read address with all ones after it (0x6bff, 0x69ff) --,
+  and the register held that from then on: a repeated start that comes at once after the chip's acknowledge is to the chip no start;
+  the read address is a byte of data to it, the master's read clocks the next, and it writes the two where the index said.  The ID
+  register read right six hundred times while the others read so a quarter of the time (run 91, after run 89's preamble), and the
+  reads with a pause after the acknowledge read right 720 times in each of three ways.  Every transaction with them now holds the
+  clock low 200 us after each acknowledge and leaves the bus free 200 us after; a read that comes back all ones has the bus set right
+  (a stop, nine clocks with the data line let go, a stop) and is read again, twice at most; a status that reads all ones is not a
+  locked PLL.  `speaker_probe=3`, `4` and `5` look at the bus as these did.
+- **The Wi-Fi radio of the Alldocube U880 hears the room (2026-12-06, run 103).** The firmware's assert of runs 61 to 66 was its
+  idle power save: with `wifi_no_imps=1` (ath11k's `idle_ps` off: not Linux's way, kept until the sleep path is understood) the
+  driver gets through the vdev create and its scans and access points are heard on channels 1 and 2; a second assert, in the
+  receive path (`whal_recv.c:whalRxMpduPop:6920`), is what is left.  `wifi_xo=1` holds the DSP's oscillator as mainline's remoteproc
+  does (`xo.lvl = 3`): kept, though it did not stop the first assert.  (Anything under `kernel/lx/` is built by
+  `kernel/lx/build.sh` into `out/ath11k.o`, which the kernel build only links: run 102 was made with the old object.)
+- **The touch screen of the Alldocube U880 lifts a finger when its owner does (2026-12-06, run 100).** Four things, each of them
+  mainline's and each needed: the bus at 400 kHz by the hand's fast way (mainline's card: "the 100 kHz default could not keep up
+  with ~350 IRQs/s x 60 bytes"); a report without a finger lifts it (INPUT_MT_DROP_UNUSED); the chip's frame of no finger -- sixty
+  bytes of 0xff and the checksum of them -- is a report (this driver's own rule since c4405f27 threw it away); and the line's
+  rising edges latched by the pin's interrupt detector.  Eight gestures in the run, eight lifted by that frame, none by a fallback.
+  The speakers heard too (run 98): the test tone 2 dB under Android's level.
+- **The speakers of the Alldocube U880 play (2026-12-06, run 95).** With the resource manager's clocks asked by its own numbers, the
+  LPASS pins muxed by the numbers mainline's driver writes, and the bus to the amplifiers as below: both AW88261s locked to the
+  interface's bit clock at the first try, the test tone played for three seconds, 158 periods written and given back with no error
+  ("the DSP took 48024 frames a second"), everything stopped and given back in order.  What `sound=3` does; `sound=4` is Darwin's.
+- **The interface's bit clock is not asked of the resource manager (2026-12-06, run 96).** `i2s-clock = <0>`, as mainline's card
+  for the Alldocube U880 asks none: the DSP starts the clock with the stream, the amplifiers lock at the first try and the tone
+  plays as with the clock asked (runs 94 and 95).  The board's way from here.
+- **The resource manager's clocks are asked by its own numbers (`prm_clocks[]` of `board/sound.c`).** On the Alldocube U880 (2026-12-06,
+  runs 85 to 92) the resource manager took the two cores and answered every clock with "failed", in sixteen bytes that gave the clock's
+  number back: the number sent was mainline's binding's (the device trees' `LPASS_CLK_ID_*`: 56 for the VA core's MCLK), and what goes
+  to the DSP is the resource manager's own (mainline's `q6prm.h`: 56 is 0x307, 1 is 0x100, 71 is 0x500; the stock's `audio_prm.h`
+  has the same).  The driver keeps mainline's table and asks by the resource manager's number; the board file's numbers stay the
+  binding's; a number mainline's q6prm has no clock for is not asked, and said; `tools/boards.py check` wants those numbers.  Taken at
+  the first ask since (run 93).
+- **Darwin's own sound plays through the speakers of the Alldocube U880 (2026-12-06, run 117).** `sound=4`: what the HAL plug-in
+  writes (`/dev/hakios-audio`) goes to the audio DSP and the amplifiers start when it is not silence: "from Darwin 456704 frames
+  came, 456704 went to the DSP, 0 were dropped", "the amplifiers were started 1 times, Darwin set the volume 1 times", and the
+  plug-in's own count "9.51 s written at 47726 frames a second, 0.89 s of it sound".  With the lock screen up and nobody at the
+  tablet: the sound is Darwin's own at its start.  (`sound=3` is the kernel's test tone, as before.)
+- **The touch screen as its owner feels it (2026-12-06, runs 97 to 100, 112, 113).** The bus at 400 kHz by hand (`nvt_i2c_khz`), the
+  interrupt's line latched by the SoC's own edge detector so that a touch shorter than a look is not missed (`nvt_latch`), a report
+  without its finger taken as the finger lifted (`INPUT_MT_DROP_UNUSED`), the all-0xff frame taken as a report: run 112 had 1997
+  reports and 24 gestures, every one lifted, with Settings opened as far as its ring tones and no crash of backboardd; run 113
+  2196 reports and 34.  The defaults since: `nvt_i2c_khz=400 nvt_latch=1`.
+- **The Settings crash of the Alldocube U880: a lock waited on with a dead owner (`5673117d`).** backboardd died where the kernel's
+  `__ulock_wait()` answered 105, `EOWNERDEAD`, of a lock whose owner word was not a thread: the wait is made without promotion now,
+  and what it was is said with it (`hakios_task_threads_by_id()`, `arch/arm64/kernel/loader_return.c`).  Not seen again in runs 106
+  to 113.
+- **The Wi-Fi firmware of the Alldocube U880 asserts at its sleep, and what its rings say then (2026-12-06, runs 104 to 124).**
+  The firmware hears the room and 0.4 s after its first frames stops in its receive path's leak detection -- three places of one
+  machinery (`whalRxMpduPop:6920`, `whalRecvDmaLeakRecovery:1747`, `whalRecvDmaLeakDetect:1483`), the last the step of the sequence
+  by which it puts the WLAN block to sleep (its own strings: `whal_power_config_seq.c:DmaLeakDetect`, the "ring empty" ones of
+  `whal_recv_recovery.c`).  Not the host's parameters: polling 1 ms or 100 ms, the memory cached or not, the DSP's memory shown
+  or not, the radio's addresses at 0xa0000000, 0xfd000000 or 0x1000; and not the kernel's memory over the DSPs' -- a reading of
+  nine-hex-digit addresses as eight, corrected the same day (`0528c963`; `wifi_dsp_fence=1` stays as a guard that takes nothing
+  here).  What was added to see it: `wifi_dbg_dp=1` (`b1b612ba`: ath11k's own data-path debugging, which says nothing on a frame's
+  way in); `wifi_dbglog=1` (`753c6907`: the firmware's own log asked of it, every module, and its WMI "diag" events printed word by
+  word as their buffers are given back; 134 records in run 121, each `[0x07000000][time][id][args]` with the id carrying the
+  number of args -- the numbers of the texts are not the strings' order in the image, so they are kept, not read);
+  `wifi_pulse=MS` (`3c446bbb`, `fbe264a1`: a line whenever a ring's pointer moves, what each of the driver's ring handlers did, and
+  with `wifi_irq=1` the hardware's own ring registers); and at the firmware's death the rings as they stand (`rings_say()`: the
+  driver's own dump and each ring's pointers).  What they say: the firmware takes 1055 of the host's 4095 receive buffers when it
+  starts and never another; the monitor status ring never flows (its tail 0 from the start to the death, where in Linux it moves
+  with every PPDU); no frame ever comes down the data path -- those the host hears are WMI management events --; the copy engines'
+  interrupts arrive with `wifi_irq=1` (run 124), the data path's never.  The next look is the hardware's own registers while the
+  firmware lives.  (`ath11k_dp_process_rxdma_err()` answers 1 for nothing: `quota--` before it looks.  A curiosity, noted.)
+- **A GPU driver begun for the Alldocube U880's Adreno 732 (`drivers/board/adreno7.c`), and its ladder's first six steps seen
+  (2026-12-06, runs 114 to 123).** The reference port's 23-step bring-up of an a7xx with this GPU's values, each read in mainline
+  and quoted beside its define (`adb21874`); nothing runs without `sgpu=N`, and the first run is read-only by construction.  One
+  run a step, every run back in Android by itself: GCC's GPU clocks and the command database (step 1); the GPU clock controller's
+  28 registers (3, `sgpu_write=1` for the one bit that lets it answer); CX on (4); GPLL0 voted, PLL 1 configured, calibrated,
+  locked at 440 MHz, the GMU's 220 MHz and the hub's 200 MHz on (5 -- after `fc2c1974` took out the two clocks no node asks for,
+  which had stopped run 119: the "memnoc" of the GMU's, the GPU's and the SMMU's nodes is GCC's); and the first words from the GPU
+  block itself (6): **the GMU's always-on counter counts at 19,199,092 Hz, the crystal.**  Run 114's data abort was the port's
+  own (`a6978389`).  `sgpu_rails=1` (`d80ced55`) has step 5 hold the rails as Linux's GPUCC probe holds them.  The facts:
+  [drivers.md](../devices/u880/drivers.md).
+- **The "iPad16,1" identity is Apple's own; what the iPad interface lacks is the iPad's system volume (2026-12-06).** The identity
+  the loader builds without one is the iPad mini (A17 Pro)'s tree of 27.2, made from the IPSW's `DeviceTree.j410ap.im4p` as
+  `identity-iphone121.bin` is the iPhone 11's.  But the system volume the tablet is given is still the reference port's iPhone 11
+  one, and on it the iPad identity finds none of the iPad's files: PosterBoard aborts at `Collections.plist`'s `order` (the iPhone
+  volume has `Collections~iphone.plist`, the iPad one `Collections~ipad.plist`: a black wallpaper), there is no logo at boot, and
+  Darwin sends its audio plug-in nothing (run 113), where with the iPhone 11 identity all three are right (run 117).  Until the
+  iPad system volume is built from the iPad IPSW, runs that are looked at use the iPhone 11 identity.  (bluetoothd's "No
+  bluetooth on this device" is on both identities: its first launch, before the kernel has published the service; the relaunch
+  ten seconds later is the one that stays.)
+- **The amplifiers configured on the tablet (2026-12-06, run 92).** With the bus as above, all 57 registers of the Music profile were
+  written and read back as written on both AW88261s, the fuses read twice alike: "BOTH AMPLIFIERS ARE CONFIGURED".  The bit clock was
+  still not there for them to lock to (sixty tries, status 0x0020).
+- **The LPASS pins' function numbers, as mainline's `lpi_gpio_set_mux()` writes them (`speaker { } sound-functions-lpi`).** On the
+  Alldocube U880 (2026-12-06, runs 84 to 94) the four pins had 11, 13 and 12: the `pinctrl-lpass-lpi` driver's indexes of i2s1_clk,
+  i2s1_ws and i2s1_data in its table of functions.  What it writes is the function's place in the pin's own list -- 2 for each of them
+  on gpio6 to gpio9.  The pins were on other functions for eleven runs, and no bit clock reached the pads while the resource manager's
+  clocks were taken and the DSP drove the interface.  The template, `tools/boards.py` and `board.h` say which number it is.
+- **The interface's clock at the pins with the graph fed (`interface_clock_looked_for()`, boot-arg `sound_clocks=N`).** Said once,
+  read only; where it does not change and N says so, the TX and RX cores' clocks are asked besides (as mainline's macro drivers hold
+  them), the VA QAIF's bit clock with N of 2, the pins looked at between.  Run 94 took the interface's bit clock as the stock asks it
+  (`i2s-clock = <12>`, the resource manager's 0x10b), and the cores' clocks; the pins showed nothing until they were muxed right.
+- **The periods where the shared memory's second megabyte is not free (`speaker { } sound-window = "kernel"`).** The reference port's
+  phone has the AudioReach periods there; the Alldocube U880's table of partitions fills it (0x81d01000 to 0x81eff000, and 0x81e00000
+  is in the apps-modem partition), and the way begins by making the window silence.  Where the board says so the periods are memory
+  of the kernel's own, behind the DSP's addresses from 0x10000000 through a context of ours -- as the APR's way has them and as
+  mainline's dma-buf is mapped (`qcom,iommu-dma-addr-pool` of `qcom,msm-audio-ion`); the manager took the map (run 85).
+- **The amplifiers as mainline's driver has them on a tablet whose bit clock comes late (`board/speaker.c`).** Before the soft reset
+  each chip's registers are read against the file and said; after it the chip is asked its ID, 0x01, 0x04 and 0x10 until they read
+  (it comes back register by register); a register that does not read back as written is looked at again and again, written a second
+  time, and the next one after it; boot-arg `speaker_blind=1` goes on from it, as the stock's driver and mainline's write the profile
+  without reading it back.  A start whose PLL does not lock is tried again, powered down between the tries, sixty times fifty
+  milliseconds: mainline's driver for the tablet starts it in `mute_stream` that way, the DSP starting the bit clock half a second
+  to a second after the graph (the mainline port's patch 0014).  The LPASS pin controller's register is read and changed as
+  mainline's driver does, every bit but the ten of the sound kept.
+- **A panel switched off and on and initialised from the kernel, with the boot loader's own sequence
+  (`nvt_scan=28`, an experiment switch; off by default).** On the Alldocube U880 the picture is whole afterwards (seen
+  on the tablet, 2026-12-05). The sequence is the boot loader's file for the panel, which is the stock device tree's and
+  the mainline port's byte for byte; what was sent before, and garbled the picture, was another panel's node's. The
+  command engine's packet buffer is taken in the loader's low DMA memory (below 4 GB: the kernel is above it), each packet
+  is sent on link 0 then link 1, and a soft reset of the DSI controllers is not made (it leaves the lanes in stop for good
+  on the boot loader's live PHY). ([drivers.md](Documentation/drivers.md))
+- **The display's clock controller is the SoC file's to say (`clocks { dispcc; dispcc-mdss-gdscr; dispcc-mdss-ahb-cbcr }`
+  of `soc.dtsi`)**, as the other blocks are; the touch driver had the Alldocube U880's written in it, which the
+  repository's own check forbids.
+- **The Bluetooth controller's enable can be a pin of the SoC (`enable-pin`) as well as a PMIC GPIO's (`enable-ppid`),
+  and a controller whose radio's clock is its own names none (`bluetooth { }` of `bluetooth-wcn-uart`).**
+  ([features.md](Documentation/features.md))
+- **The loader asks for the display's rails again, as XBL's own display driver did (`arch/arm64/boot/src/pmic.c`).**
+  Through the firmware's NPA protocol, a client of "/pmic/client/disp_prim" asked for state 2 before the kernel starts:
+  in a firmware started after XBL, as Mu-Silicium is by `fastboot boot`, that client is not there any more.
+  `pmic_client=NAME` asks for another resource, `pmic_client=0` for nothing, `pmic_state=N` for another state; the
+  rails' enables are read where the loader starts and said.
+- **The kernel feeds the hypervisor's watchdog (`hv_wdt_pet=1`).** The loader arms it for itself; with the argument the
+  kernel feeds it every 10 s from a timer, so that a healthy kernel runs as long as it likes and a hung one is reset all
+  the same.
+- **A pin's control word keeps what the drivers here do not set (`board/tlmm.h`).** On cliffs a pad's word has an
+  eGPIO's two bits, 11 and 12; a word written whole cleared 12 on those pads, and the panel's reset (gpio177) and the
+  Bluetooth controller's enable (gpio156) were no longer driven from the moment each was first "driven" (an Alldocube
+  U880, 2026-12-04). `gpio_cfg()` keeps `[15:10]` of what it finds and sets 12 where 11 is.
+- **The light of an LCD panel whose brightness is a PWM of a PMIC (Qualcomm's LPG), the `lpg` backend of
+  `board/backlight.c`.** `backlight { type = "lpg"; lpg = ...; lpg-slave = ...; lpg-gpio = ...; max = ...; }`: the LPG's
+  registers through the PMIC arbiter, as Android's `pwm-qti-lpg` driver leaves them (the words are read from the PMIC in
+  Android: [backlight.md](Documentation/backlight.md)), and the PMIC's own GPIO the PWM goes out on made the PWM's
+  (its output's source the LPG). As the boot loader leaves that GPIO its output is a constant high, so such a panel's
+  light was full on and could not be switched off -- the side button turned the picture black with the light still on.
+  Now the slider, the display off and the run's end reach the light (seen on an Alldocube U880, 2026-12-03: 480 units at
+  full, `PWM_TYPE_CONFIG` `0x20` and `ENABLE_CONTROL` `0x80` only while on; the GPIO's `DIG_OUT_SOURCE_CTL` `0x02` for
+  the PWM, `0x80` as found). `tools/boards.py new --dts` reads the section from the panel's `pwms` and the PMIC's
+  "pwm" pinctrl group; the test board `phone-lpg` and three scenarios in `workbench/backlight_driver_test.c`.
+  (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
+  group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
+
+- The kernel's address space on a phone whose system image lies in its static region (`0004-mach.patch`,
+  `ZONE_MAP_VA_SIZE`): the zone maps took 24 GB of it before anything else, the compressor 7 GB, and the rest was cut
+  into the pointer, the private data and the shared data ranges -- with a 4 GB image in the region, 223 MB each. The
+  shared range keeps the files' pages of the memory filesystem and the data of Mach messages; on eight cores (an
+  Alldocube U880, 2026-12-03) it was full a minute into the boot: the reads of the system image failed and daemons
+  died of SIGBUS on its pages, `nearbyd`'s code signature could not be loaded and launchd panicked the kernel; the
+  files' writes failed after it (`ramfs: the kernel's shared data range refuses a slab`). The zone maps take 12 GB
+  now: the zones never hold more pages than `ZONE_MAP_MAX`, 8 GB, and each range has 4.2 GB. `kmem:` lines in the log
+  say what the map holds, by tag, for the first two minutes of a run.
+  It also wrote every piece without its first four bytes: the payload's header, at the start of the area a piece is
+  received in, was zeroed to say that no payload is there any more before the piece was written to the storage
+  (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
+  the header is zeroed after the piece is written.
