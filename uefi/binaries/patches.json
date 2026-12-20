@@ -1,0 +1,125 @@
+[
+ {
+  "driver": "UFSDxe",
+  "stock": "UFSDxe.efi",
+  "stock_sha256": "d90b6e04be9976867990ba85d90bb284caa206931e072247f756fabfabccfe88",
+  "size": 143360,
+  "patches": [
+   {
+    "offset": 41792,
+    "was": "4505009480fdff35",
+    "is": "210080d28f050094"
+   }
+  ],
+  "dir": "UFSDxe"
+ },
+ {
+  "driver": "ButtonsDxe",
+  "stock": "ButtonsDxe.efi",
+  "stock_sha256": "70def91a343d35509f6e02950a065b8f865f95d1e2a085a1172c92c84927c56b",
+  "size": 40960,
+  "patches": [
+   {
+    "offset": 15128,
+    "was": "48208052d6",
+    "is": "a8018052ed"
+   }
+  ],
+  "dir": "ButtonsDxe"
+ },
+ {
+  "driver": "ClockDxe",
+  "stock": "ClockDxe.efi",
+  "stock_sha256": "66b3c7ba5af2e5fc59451704607669eca28f2076c0c86aa252dfd200723fd64a",
+  "size": 217088,
+  "patches": [
+   {
+    "offset": 42400,
+    "was": "fd7bbda9f65701a9",
+    "is": "000080d2c0035fd6"
+   }
+  ],
+  "dir": "ClockDxe"
+ },
+ {
+  "driver": "SPMIDxe",
+  "stock": "SPMI.efi",
+  "stock_sha256": "3aadda5c8f81c945256a7e18b6bc478227d209ec468b84ca14759f4c154eb8d0",
+  "size": 40960,
+  "patches": [
+   {
+    "offset": 5452,
+    "was": "400500b4fd7bbaa9",
+    "is": "00008052c0035fd6"
+   },
+   {
+    "offset": 11624,
+    "was": "fd7bbda9f65701a9",
+    "is": "00008052c0035fd6"
+   }
+  ],
+  "dir": "SPMIDxe"
+ },
+ {
+  "driver": "UsbConfigDxe",
+  "stock": "UsbConfigDxe.efi",
+  "stock_sha256": "fb5248c5c7d51ec3929121b2fb12e6ac7aeb32ea8a5c845eddbdf8381e78df2a",
+  "size": 90112,
+  "patches": [
+   {
+    "offset": 6316,
+    "was": "fd7bbfa9",
+    "is": "c0035fd6"
+   },
+   {
+    "offset": 22108,
+    "was": "a8010034",
+    "is": "0d000014"
+   }
+  ],
+  "dir": "UsbConfigDxe"
+ },
+ {
+  "driver": "UsbMsdDxe",
+  "stock": "UsbMsdDxe.efi",
+  "stock_sha256": "0675b59ba127be403a0a78220bba872e5767e623d4b7b5d799acb88d82c56b98",
+  "size": 61440,
+  "patches": [
+   {
+    "offset": 16369,
+    "was": "10",
+    "is": "00"
+   }
+  ],
+  "dir": "UsbMsdDxe"
+ },
+ {
+  "driver": "PmicDxeLa",
+  "stock": "PmicDxe.efi",
+  "stock_sha256": "34a48429f9eadabf09bd676bebcb0e9e1be3e67780cf21922d78ae874de4ff4d",
+  "size": 233472,
+  "patches": [
+   {
+    "offset": 14612,
+    "was": "0a3b0094",
+    "is": "1f2003d5"
+   },
+   {
+    "offset": 14620,
+    "was": "6f350094",
+    "is": "1f2003d5"
+   },
+   {
+    "offset": 70444,
+    "was": "ffc302d1fd7b05a9",
+    "is": "40008052c0035fd6"
+   },
+   {
+    "offset": 74092,
+    "was": "fd7bbea9f30b00f9",
+    "is": "00008052c0035fd6"
+   }
+  ],
+  "dir": "PmicDxe"
+ }
+]

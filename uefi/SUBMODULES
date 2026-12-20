@@ -1,0 +1,6 @@
+# the submodules of Mu-Silicium at BASE, as the port has them (gitlink commits); not Binaries: the tablet's DXE drivers are this
+# repository's own (uefi/binaries)
+160000 commit b85fb3793c7a7b1991ceff8257912825025866a9	Common/Mu
+160000 commit 8de23f4ae04866a0f4aa8d009f90d232c9bf42b6	Common/Mu_OEM_Sample
+160000 commit c96049e1353260dadb7477a5ab70dec868db6c65	Mu_Basecore
+160000 commit 30c0bb1cc98b183ac69a1dd75d22a45375337d9e	Silicium-ACPI

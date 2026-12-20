@@ -1,0 +1,87 @@
+0001-u880.patch: the Alldocube U880 (SM7675) on Mu-Silicium
+
+What this is: what the tablet's port had to change in Mu-Silicium's own files for the stock firmware to come up on it -- the boot
+manager's library takes the stage that starts a payload in RAM (Silicon/Silicium/SiliciumPkg: three files, thirty-four lines), and
+the status table says the tablet.  Everything else of the tablet's is the port's own: uefi/overlay/, laid over the tree by uefi/apply.sh
+(the platform package Platforms/Alldocube/u880Pkg -- the memory map, the configuration, the drivers it links --, its configuration
+u880.toml and its device tree u880.dtb), the DXE drivers taken from the tablet's own firmware (uefi/binaries/, Binaries/u880/ of the
+tree) and its DSDT (uefi/acpi/, Silicium-ACPI/u880/ of the tree).
+
+Made of the port's commit d0923771 on Mu-Silicium 8c9db110 (uefi/BASE).  Applying: uefi/apply.sh, after the overlay.
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+index 077ebd928680dc08395578b7ef01aeb4f49c6d73..88c59c42ac1ccf5ac5e78eb09d53b96a9c9453ab 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+@@ -220,8 +220,8 @@ PlatformBootManagerUnableToBoot ()
+   // Wait 10s
+   gBS->Stall (10000000);
+ 
+-  // Shutdown
+-  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  // Shutdown, or the reset where the platform says so
++  gRT->ResetSystem (PcdGetBool (PcdNoOsReset) ? EfiResetCold : EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+ 
+   // Do Cpu Dead Loop
+   CpuDeadLoop ();
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+index 69d5da2aca28ede4c3c870d53d7310667a30d24a..113ee5a5f2f6ef5a3232e73cba725b59ec3fa516 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+@@ -40,6 +40,7 @@
+ 
+ [Pcd]
+   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
++  gSiliciumPkgTokenSpaceGuid.PcdNoOsReset
+ 
+ [Guids]
+   gEfiEndOfDxeEventGroupGuid
+diff --git a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
+index 465be4c1dd6246cf688db4c3d60bbfe9c0fe3c95..7863dfae9a6de763acd45cd1641f8596bd8ee199 100644
+--- a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
++++ b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
+@@ -70,3 +70,6 @@
+   gSiliciumPkgTokenSpaceGuid.PcdNoBootOSFile|      { 0xBE, 0xFB, 0x54, 0x15, 0xE6, 0xA3, 0x40, 0x7C, 0x97, 0xB3, 0x9D, 0xAF, 0x60, 0x3A, 0x02, 0x50 }|VOID*|0x0000A500
+   gSiliciumPkgTokenSpaceGuid.PcdMassStorageBmpFile|{ 0x64, 0xF9, 0x01, 0x12, 0xD0, 0xE3, 0x40, 0xC8, 0xAE, 0xD1, 0xC4, 0x6C, 0x33, 0x91, 0xDC, 0x43 }|VOID*|0x0000A501
+   gSiliciumPkgTokenSpaceGuid.PcdSiPolicyFile|      { 0x3E, 0x10, 0x7F, 0xD2, 0x39, 0xE9, 0x4A, 0xEB, 0x80, 0x60, 0x87, 0x12, 0x09, 0xFF, 0x77, 0x07 }|VOID*|0x0000A502
++  ## What the boot manager does when no boot option is left: FALSE the shutdown (as it always did), TRUE the reset
++  ##  (a phone is then back in its own system by itself)
++  gSiliciumPkgTokenSpaceGuid.PcdNoOsReset|FALSE|BOOLEAN|0x0000A503
+diff --git a/Status.md b/Status.md
+index 3bebad2d4c741400ad5f09864dd2d3ce4c5cb321..1f93de82634a0693f56b6147378c1f737346f8e8 100644
+--- a/Status.md
++++ b/Status.md
+@@ -1818,6 +1818,34 @@
+ 
+ </details>
+ 
++
++<details>
++<summary><b><strong>Alldocube Devices</strong></b></summary>
++
++## Alldocube U880
++
++**State:** Active <br>
++**Codename:** u880
++
++**Contributors:** [wuxianlin](https://github.com/wuxianlin/)
++
++### UEFI Status
++
++| Feature            | Description | State |
++|:-------------------|:------------|:-----:|
++| Display            |             |   ✅   |
++| Internal Storage   |             |   ❔   |
++| Side Buttons       |             |   ❔   |
++| USB Host Mode      |             |   ❔   |
++| USB Device Mode    |             |   ❔   |
++| USB Power Delivery |             |   ❔   |
++| Mass Storage       |             |   ❔   |
++| SD Card            |             |   ❔   |
++| Windows Boot       |             |   ❌   |
++| Linux Boot         |             |   ❔   |
++
++</details>
++
+ <details>
+ <summary><b><strong>ZTE Devices</strong></b></summary>
+ 
