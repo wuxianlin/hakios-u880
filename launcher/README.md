@@ -1,0 +1,73 @@
+# The launcher
+
+HakiOS on the Alldocube U880 from Linux or Windows with one command, and nothing flashed: `run.sh` or `run.bat` puts the system
+image's place on the tablet's own storage once and boots the system, and the tablet is in Android again by itself when the run is
+over.  The tablet in Android, USB debugging on, with root for `adb shell su` (the tablet's is APatch) and at 25 % of battery or
+more; on the computer python3 (3.10 or newer, nothing else) and `platform-tools` -- adb and fastboot,
+[developer.android.com/studio/releases/platform-tools](https://developer.android.com/studio/releases/platform-tools) -- in PATH
+or in a `platform-tools/` folder beside these files.
+
+| File | What it is |
+| --- | --- |
+| `hackios.py` | The launcher, with the commands below: Python's standard library alone. |
+| `run.sh`, `run.bat` | The one command: `check`, then `put --if-needed`, then `boot` -- `run.sh [SECONDS]` |
+
+A release directory is these three files with beside them `boot.img` and `u880.payload` (made by
+[tools/boot-image.py](../tools/boot-image.py)), `system.apfs`, `hakios-pin` and `lpmeta.py`
+([tools/hakios-pin](../tools/hakios-pin), [tools/lpmeta.py](../tools/lpmeta.py)).  Run from a checkout of the repository, the
+launcher finds the last two under `tools/`.
+
+## The commands
+
+    python3 hackios.py check                 what is needed is there: adb and fastboot, the tablet, Android as a whole, root, the
+                                             battery, the files, the image's place on the tablet
+    python3 hackios.py put [SYSTEM.APFS]     the system image's place on the tablet's storage, once an image:
+                                             [--var-bytes BYTES] the data volume's file (16 GiB and 4 KiB unless given, or as the
+                                             tablet has it); [--if-needed] only when the place is not made for this image
+    python3 hackios.py boot [SECS]           one run, ending in Android by itself: the kernel runs SECS (the image's own length
+                                             when none is given); [--verify] the image on the tablet read back and proved first;
+                                             [--resident] it read into memory and mounted from there
+    python3 hackios.py reboot                back to Android from wherever the tablet is
+    python3 hackios.py log                   the loader's log over USB (logs/last-run.log): while the loader is there
+    python3 hackios.py screenshot [FILE]     what the tablet shows, as a PNG, while the loader is there
+    python3 hackios.py state                 where the tablet is: android, fastboot, loader or absent
+
+The first boot of an image writes it (164 to 172 s over USB in the port's records: 4.4 GB in pieces of 32 MB), reads it back
+and proves it, and as that session has no time left for the kernel, reboots the tablet and makes the run in a new one: the
+first `run.sh` is the long one.  An image proved is trusted until it changes -- the kernel reads it from the storage as a page
+of it is wanted --, and a boot is some twenty seconds from Android to the kernel's start, SECS of the system, and about a
+minute back to Android.
+
+## What it does on the tablet
+
+Nothing is flashed: `fastboot boot boot.img` starts the firmware and HakiOS's loader from RAM, and the loader stays on USB.
+The launcher's fastboot is `boot`, `stage`, `get_staged`, `getvar`, `reboot` and five `oem` commands, and nothing else goes
+through it; no partition is written but by the loader, into the image's own blocks (`oem dsu patch`).
+
+With root, and nothing outside these places:
+
+| Where on the tablet | What | When |
+| --- | --- | --- |
+| `/data/hakios/system` | A pinned file of the image's size: its blocks are the image's, written by the loader in plaintext where Android never reads | `put`, once an image (kept while it is of this size, pinned and whole) |
+| `/data/hakios/var` | A pinned file for the data volume: two slots of var_store and a block with the marker `HAKIVAR1` in its last, read and written by the kernel itself | `put`; the marker again at each `boot` |
+| `/metadata/hakios/lp_metadata` | liblp metadata naming both files' extents, as Android's Dynamic System Updates name theirs -- what the loader's `oem dsu` and the kernel look for | `put`, and at a `boot` when a file's map is not what it was (a pin is not a guarantee) |
+| `/data/local/tmp` | hakios-pin and the scripts of a moment; removed as soon as each step is over | every `put` and `boot` |
+
+Beside the launcher, `state/` keeps what was made (the two maps, the metadata's generation, the image proved: by its SHA-256)
+and `logs/` what came back (the loader's logs, the run's log as `last-run.log`, the picture at the end of the run, a line a run
+in `runs.log`).  Neither is any use to another tablet or another computer: both are made again by `put`.
+
+## The rules of a run
+
+As the port's own scripts keep them ([docs/DESIGN.md](../docs/DESIGN.md)):
+
+- **Nothing is flashed.**  The tablet's partitions are Android's; a reboot is Android's.
+- **Nothing needs hands at the tablet.**  A run is started from Android, and it ends in Android: the kernel hands control back
+  when its time is up (`loader_return_after`, SECS); a hang is the hypervisor watchdog's; a host that goes away leaves a loader
+  that resets by itself 180 s after its last word; and the launcher's last command is always `fastboot reboot`.
+- **Under 25 % of battery nothing is run, and nothing before Android is up as a whole.**
+- **What is run is seen home.**  The payload must keep the loader on USB (its `usb` entry) and must say how long the kernel runs
+  (`loader_return_after`); a payload without either is refused.  What the loader found on the storage is compared with the map
+  before anything is written or run; an image the tablet was not proved to hold is read back and proved (a CRC-32 of every
+  256 MB) before a kernel is started from it; a run that comes back at once is told apart from one that never left, with its
+  log's first words.
