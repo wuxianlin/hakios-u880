@@ -27,3 +27,9 @@ BuildManifest.plist
 !uefi/binaries/**
 !uefi/overlay/**
 !uefi/acpi/**
+
+# what the builds make: the images, the package, the launcher's program and what it keeps of a tablet
+/build/
+/dist/
+/tools/hakios-pin/hakios-pin
+__pycache__/

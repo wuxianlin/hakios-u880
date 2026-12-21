@@ -6,12 +6,16 @@
 #                                the kernel comes out at build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
 #   docker/build.sh loader      the loader: arch/arm64/boot/build.sh, with the board's table (the U880 among them)
 #   docker/build.sh check       make check: the tree's own checks and host tests
+#   docker/build.sh image [STEP...]
+#                                the images of a boot (tools/ios26-build.sh, in the container): unpack loader libraries small
+#                                system camera small boot, or the steps named
 #   docker/build.sh run CMD...  anything else, at /repo with the environment set
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 NAME="${HAKIOS_CTR:-hakios-u880-build}"
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || "$REPO/docker/run.sh"
-inside() { docker exec -u "$(id -u):$(id -g)" "$NAME" bash -c "source /repo/docker/env.sh; $*"; }
+# (the environment of docker/env.sh is sourced inside; IPSW, SECS, BOOT_ARGS and SHARE are passed on from the host's when set)
+inside() { docker exec -u "$(id -u):$(id -g)" -e IPSW -e IOS -e SECS -e BOOT_ARGS -e SHARE "$NAME" bash -c "source /repo/docker/env.sh; $*"; }
 case "${1:-kernel}" in
 kernel)
 	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh'
@@ -28,9 +32,13 @@ loader)
 check)
 	inside 'cd build/hakios-xnu-kernel && make check'
 	;;
+image)
+	shift
+	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh; tools/ios26-build.sh "$@"' "$@"
+	;;
 run)
 	shift
 	inside "$*"
 	;;
-*) echo "build.sh: no such command: $1 (kernel|loader|check|run CMD)" >&2; exit 2 ;;
+*) echo "build.sh: no such command: $1 (kernel|loader|check|image|run CMD)" >&2; exit 2 ;;
 esac

@@ -1,0 +1,17 @@
+# What /hakios/sbin/init runs on the Alldocube U880 after its first two lines (darwin/userland/root26-darwin.sh: the data
+# volume's watch, the package manager's prefix): RC_JOBS=tools/rc.jobs when the small image is made (tools/ios26-build.sh).
+# A line is words and an optional final "&": the job runner is not a shell (init/init.c: run_command).
+
+# The iPad's lock screen: the unlock that SpringBoard's library asks for ten seconds after SpringBoard began was refused
+# ("answer 0"), so it is asked again when the lock screen has had a minute, and if it is still there, swiped up as a finger
+# does (the same swipe as darwin/userland/rc.jobs.unlock)
+/hakios/bin/rwtouch clock
+
+# iOS 26/27: towards SpringBoard
+/bin/ps -A
+# (with wifi=1: en0 configured by configd's own Wi-Fi service, or else DHCP asked for it; without, nothing)
+/hakios/bin/net_test wifi
+/hakios/bin/net_test waitaddr en0 60
+/bin/ps -A
+/hakios/bin/net_test waitaddr en0 60
+/bin/ps -A

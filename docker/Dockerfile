@@ -22,7 +22,7 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends \
         build-essential git curl xz-utils make flex bison m4 perl bc \
         python3 python3-pip python3-venv autoconf automake libtool pkg-config \
         clang lld llvm nasm zip unzip uuid-dev libncurses-dev ninja-build meson gawk \
-        ca-certificates gnupg libssl-dev zlib1g-dev \
+        ca-certificates gnupg libssl-dev zlib1g-dev liblz4-dev \
         device-tree-compiler qemu-system-arm qemu-system-x86 qemu-utils ovmf \
         gcc-aarch64-linux-gnu qemu-user \
     && rm -rf /var/lib/apt/lists/* \
@@ -34,8 +34,10 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip install --break-system-packages lzfse \
     && curl -fsSL https://github.com/ip7z/7zip/releases/download/26.05/7z2605-linux-x64.tar.xz \
-        | tar -xJ -C /usr/local/bin --strip-components=1 7zz \
-    && ln -sf /usr/local/bin/7zz /usr/local/bin/7z
+        | tar -xJ -C /usr/local/bin 7zz \
+    && ln -sf /usr/local/bin/7zz /usr/local/bin/7z \
+    && curl -fsSL https://github.com/blacktop/ipsw/releases/download/v3.1.751/ipsw_3.1.751_linux_x86_64.tar.gz \
+        | tar -xz -C /usr/local/bin ipsw
 
 # the builder: the same uid as the host's user, so what the container writes is ours
 RUN (userdel -f ubuntu 2>/dev/null || true) \
