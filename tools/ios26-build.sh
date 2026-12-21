@@ -17,7 +17,8 @@
 #                  runnable on cores without pointer authentication) and fips26.py (corecrypto's self-test value)
 #   loader         the loader, with the identity of that device tree (arch/arm64/boot/build.sh)
 #   libraries      darwin/userland/inj26.sh: the libraries the kernel inserts into processes; darwin/userland/vt26.sh: the
-#                  VideoToolbox plug-in of the Iris decoder, AV1 by dav1d
+#                  VideoToolbox plug-in of the Iris decoder, AV1 by dav1d; then the programs of a job list under
+#                  build/ios26/obj/jobs: the tree's later (a job's way of running a program at its time) and killall (tools/jobs)
 #   gpu            tools/gpu/build.sh: the user space of the GPU -- Mesa's Turnip for the Adreno 732 and the Metal plug-in
 #                  over Metal on Vulkan -- into build/ios26/obj, for the default's gpu=1 metal=1 metal_m2v=1 (build/gpu: its work)
 #   small          the tablet's firmware as /fw, and darwin/userland/root26-darwin.sh: build/ios26/root26-darwin.apfs (/hakios),
@@ -80,6 +81,10 @@ PY
 	libraries)
 		echo "== libraries"
 		(cd "$TREE" && IOS="$IOS" IRIS_ENCODER=1 bash darwin/userland/inj26.sh && bash darwin/userland/vt26.sh)
+		# the programs of a job list (tools/rc.jobs), built as the tree builds its own (darwin/userland/root26-darwin.sh: $DYN, the
+		# cross compiler and ld64): the small image takes them by EXTRA_BIN
+		(cd "$TREE" && source darwin/userland/env.sh && mkdir -p "$IOS/obj/jobs" \
+			&& for p in darwin/userland/later.c "$REPO/tools/jobs/killall.c"; do $DYN -o "$IOS/obj/jobs/$(basename "$p" .c)" "$p"; done)
 		;;
 	gpu)
 		echo "== the GPU's user space"
@@ -103,7 +108,8 @@ PY
 			echo "   no registry of a tablet's sensors under build/firmware-tablet (firmware/pull.sh --write reads it off the tablet): in this image the sensors' hub will not know its sensors"
 		fi
 		echo "   firmware of $BOARD: $(find "$fw" -type f | wc -l) files"
-		(cd "$TREE" && IOS="$IOS" STAGE0DSU=1 RC_JOBS="$REPO/tools/rc.jobs" INJECT_MORE="$INJECT" EXTRA="$EXTRA" bash darwin/userland/root26-darwin.sh)
+		(cd "$TREE" && IOS="$IOS" STAGE0DSU=1 RC_JOBS="$REPO/tools/rc.jobs" INJECT_MORE="$INJECT" EXTRA="$EXTRA" \
+			EXTRA_BIN="$IOS/obj/jobs/later $IOS/obj/jobs/killall" bash darwin/userland/root26-darwin.sh)
 		;;
 	system)
 		echo "== the system image ($(date '+%T'))"

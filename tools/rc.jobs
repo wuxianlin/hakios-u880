@@ -7,6 +7,13 @@
 # does (the same swipe as darwin/userland/rc.jobs.unlock)
 /hakios/bin/rwtouch clock
 
+# The home screen's icons: SpringBoard begun by the boot asks for them while the system is still at its start's work (lsd
+# making its database again on a first boot, the icon service cold) and keeps a placeholder for every one it is not given in
+# time: the whole session on a first boot, and nine icons of eighteen on the boots after it (2026-12-21, runs 837 to 842).
+# Begun again on a system at rest it is given every one (run 843: eighteen icons and the widgets).  So it is begun again
+# once, 150 s on: the screen goes dark for a moment and the home screen comes back whole
+/hakios/bin/later 150 /hakios/bin/killall SpringBoard &
+
 # iOS 26/27: towards SpringBoard
 /bin/ps -A
 # (with wifi=1: en0 configured by configd's own Wi-Fi service, or else DHCP asked for it; without, nothing)

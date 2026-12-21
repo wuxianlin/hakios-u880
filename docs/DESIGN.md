@@ -118,6 +118,13 @@ its publisher signs one, by its hash; what is the port's own in it is a patch be
 port's own (`drivers/board/adreno7.c`).  The device is hidden from iconservicesagent (`metal_hide=`): with it, in the port's
 runs, every icon of the home screen stayed a placeholder; on the processor it composes them.
 
+**The home screen's icons** are a defect with a way around, not a cure.  SpringBoard begun by the boot asks for them while the
+system is still at its start's work and keeps a placeholder for every one it is not given in time: all of them on a first
+boot, nine of eighteen on the boots after it -- and the icons are there (iconservicesagent composes them in two seconds; a
+SpringBoard begun again on a system at rest is given every one).  So the small image's job list begins it again once, 150 s
+in (`tools/rc.jobs`): the screen goes dark for a moment and the home screen comes back whole.  What would be the cure:
+SpringBoard at the boot given its icons.
+
 For iPadOS 27:
 
 - the base is the common repository's own Darwin 27 support (`build.config.darwin27`, `Documentation/darwin26-boot.md`),
