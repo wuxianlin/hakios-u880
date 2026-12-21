@@ -110,9 +110,13 @@ sensors hub wrote it), and without it the hub does not know its sensors.  `firmw
 root it needs anyway, and it travels in the payload, the kernel's file service of the hub looking there for what the image has
 not.
 
-**The GPU's libraries** of the m2v road (Mesa's Turnip and the Metal plug-in over it) are not built by this repository yet: its
-image draws with the OpenGL ES road (`metal=0`) or in software (`gpu=0`).  The kernel driver is the port's own
-(`drivers/board/adreno7.c`).
+**The GPU's user space** is built of this repository (`tools/gpu/build.sh`): Mesa's Turnip at 26.3.2 with the port's six
+Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU service); AdrenoMetal's frontend and
+steelbrain's metal2vulkan runtime, each at a commit with the port's patches (the crates as the lockfile names them); and the
+tree's Metal plug-in with those linked in, in arm64.  What is taken from elsewhere is at a version the script names and, where
+its publisher signs one, by its hash; what is the port's own in it is a patch beside the script.  The kernel driver is the
+port's own (`drivers/board/adreno7.c`).  The device is hidden from iconservicesagent (`metal_hide=`): with it, in the port's
+runs, every icon of the home screen stayed a placeholder; on the processor it composes them.
 
 For iPadOS 27:
 

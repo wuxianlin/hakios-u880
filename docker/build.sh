@@ -7,8 +7,9 @@
 #   docker/build.sh loader      the loader: arch/arm64/boot/build.sh, with the board's table (the U880 among them)
 #   docker/build.sh check       make check: the tree's own checks and host tests
 #   docker/build.sh image [STEP...]
-#                                the images of a boot (tools/ios26-build.sh, in the container): unpack loader libraries small
-#                                system camera small boot, or the steps named
+#                                the images of a boot (tools/ios26-build.sh, in the container): unpack loader libraries gpu
+#                                small system camera small boot, or the steps named
+#   docker/build.sh gpu [STEP...] the user space of the GPU (tools/gpu/build.sh, in the container): compiler turnip m2v metal
 #   docker/build.sh run CMD...  anything else, at /repo with the environment set
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -36,9 +37,13 @@ image)
 	shift
 	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh; tools/ios26-build.sh "$@"' "$@"
 	;;
+gpu)
+	shift
+	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh; tools/gpu/build.sh "$@"' "$@"
+	;;
 run)
 	shift
 	inside "$*"
 	;;
-*) echo "build.sh: no such command: $1 (kernel|loader|check|image|run CMD)" >&2; exit 2 ;;
+*) echo "build.sh: no such command: $1 (kernel|loader|check|image|gpu|run CMD)" >&2; exit 2 ;;
 esac

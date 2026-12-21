@@ -18,6 +18,8 @@
 #   loader         the loader, with the identity of that device tree (arch/arm64/boot/build.sh)
 #   libraries      darwin/userland/inj26.sh: the libraries the kernel inserts into processes; darwin/userland/vt26.sh: the
 #                  VideoToolbox plug-in of the Iris decoder, AV1 by dav1d
+#   gpu            tools/gpu/build.sh: the user space of the GPU -- Mesa's Turnip for the Adreno 732 and the Metal plug-in
+#                  over Metal on Vulkan -- into build/ios26/obj, for the default's gpu=1 metal=1 metal_m2v=1 (build/gpu: its work)
 #   small          the tablet's firmware as /fw, and darwin/userland/root26-darwin.sh: build/ios26/root26-darwin.apfs (/hakios),
 #                  with jobs26 and stage0 for the system image; once more where build/ios26/extra has the camera resources
 #   system         darwin/tools/mkimage26.py --prune: build/ios26/system.apfs, the system volume with the jobs of jobs26
@@ -25,7 +27,7 @@
 #                  build/ios26/extra/cmcapture for the small image (then `small' once more)
 #   boot           tools/boot-image.py: build/image/boot.img and build/image/u880.payload (SECS, BOOT_ARGS)
 #
-#   tools/ios26-build.sh                 every step: unpack loader libraries small system camera small boot
+#   tools/ios26-build.sh                 every step: unpack loader libraries gpu small system camera small boot
 set -eo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BOARD=u880
@@ -43,7 +45,7 @@ INJECT="/hakios/lib/libhakios-vt.dylib videocodecd mediaplaybackd mediaserverd
 EXTRA=
 IPSW=${IPSW:-$(ls "$REPO"/build/ipsw/*.ipsw 2>/dev/null | head -1 || true)}
 [ -z "${IPSW:-}" ] || case $IPSW in /*) ;; *) IPSW=$REPO/$IPSW ;; esac      # (of this repository: unpack.sh runs in the tree)
-for step in ${*:-unpack loader libraries small system camera small boot}; do
+for step in ${*:-unpack loader libraries gpu small system camera small boot}; do
 	case $step in
 	unpack)
 		[ -f "${IPSW:-}" ] || { echo "ios26-build.sh: no IPSW (IPSW=FILE, or one under build/ipsw/)" >&2; exit 1; }
@@ -78,6 +80,10 @@ PY
 	libraries)
 		echo "== libraries"
 		(cd "$TREE" && IOS="$IOS" IRIS_ENCODER=1 bash darwin/userland/inj26.sh && bash darwin/userland/vt26.sh)
+		;;
+	gpu)
+		echo "== the GPU's user space"
+		bash "$REPO/tools/gpu/build.sh"
 		;;
 	small)
 		echo "== the small image"
@@ -117,6 +123,6 @@ PY
 		python3 "$REPO/tools/boot-image.py" --root "$IOS/root26-darwin.apfs" --uefi "$REPO/build/uefi" \
 			--defconfig phone_u880 --secs "${SECS:-900}" ${BOOT_ARGS:-}
 		;;
-	*) echo "ios26-build.sh: no such step: $step (unpack | loader | libraries | small | system | camera | boot)" >&2; exit 2 ;;
+	*) echo "ios26-build.sh: no such step: $step (unpack | loader | libraries | gpu | small | system | camera | boot)" >&2; exit 2 ;;
 	esac
 done

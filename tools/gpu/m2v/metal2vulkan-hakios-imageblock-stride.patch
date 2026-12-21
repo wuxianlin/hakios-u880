@@ -1,0 +1,64 @@
+--- a/crates/metal2vulkan/src/memory/plan.rs
++++ b/crates/metal2vulkan/src/memory/plan.rs
+@@ -54,8 +54,9 @@
+ };
+ use super::window;
+ use crate::air::abi::{AbiInt, Access, ImageblockKind, ParamRole};
++use crate::air::intrinsics::{AirIntrinsic, TexOp};
+ use crate::air::ir::{
+-    AddrSpace, Const, ConstId, GlobalId, InstId, InstKind, Type, TypeId, TypeLayouts, Value,
++    AddrSpace, Callee, Const, ConstId, GlobalId, InstId, InstKind, Type, TypeId, TypeLayouts, Value,
+     ValueId, ValueIndex,
+ };
+ use crate::air::Entry;
+@@ -1671,7 +1672,9 @@
+                 };
+                 Some(ImageblockRegion {
+                     param: b.param,
+-                    cell_bytes: size.checked_next_multiple_of(align)?,
++                    cell_bytes: size
++                        .checked_next_multiple_of(align)?
++                        .max(self.widest_slice_element().unwrap_or(0)),
+                 })
+             }
+             (None, Some((b, arg))) => {
+@@ -1690,6 +1693,39 @@
+         }
+     }
+ 
++    /// hakios, an experiment (the Alldocube U880's photograph, 2026-12-15): the widest element, in bytes, that a slice
++    /// write of the entry copies out of a cell of its explicit imageblock; 0 when it has none. Metal's answer for a cell
++    /// narrower than the element sliced from its start was not measured here (no Apple device): Apple's own kernel LTM
++    /// declares `ImageBlockY { half v; }` (2 bytes a cell), stores a `half2` at each thread's cell and slices `half2` of
++    /// half the extent in both axes, which is race-free only if a cell keeps the whole element -- so the cell is made as
++    /// wide as the widest element sliced, and the photograph judges it.
++    fn widest_slice_element(&self) -> Option<u32> {
++        let body = self
++            .e
++            .module
++            .func(self.e.func)
++            .and_then(|f| f.body.as_ref())?;
++        let mut widest = 0u32;
++        for (_, inst) in body.insts.iter() {
++            let InstKind::Call(c) = &inst.kind else {
++                continue;
++            };
++            let Callee::Air {
++                op: AirIntrinsic::Texture(t),
++                ..
++            } = &c.callee
++            else {
++                continue;
++            };
++            if t.op != TexOp::WriteImageblockSlice {
++                continue;
++            }
++            let ty = t.texel?.ty;
++            widest = widest.max(ty.elem.bits() / 8 * ty.lanes.max(1));
++        }
++        Some(widest)
++    }
++
+     /// Whether `v` is an implicit imageblock parameter.
+     fn implicit_imageblock_param(&self, v: Value) -> bool {
+         let Value::Arg(a) = v else { return false };

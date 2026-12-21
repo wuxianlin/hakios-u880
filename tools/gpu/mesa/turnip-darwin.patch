@@ -1,0 +1,519 @@
+Turnip's Darwin parts on Mesa 26.3.2: its msm backend over hakios-drm (the stand-in for libdrm that calls the kernel's
+HakiosGPU user client), the memory of IOSurfaces and of the process's own pages as buffers (VK_EXT_external_memory_host,
+NV_linear_color_attachment), the driver as its own loader (vkGetInstanceProcAddr), and no DRM nodes to list. Carried from
+the patch of 25.0.7 (m2v/tools/turnip-darwin.patch) on 2026-12-17; what the carrying changed:
+
+  * tu_knl.cc: tu_get_l1_dcache_size() is gone (Mesa has util_cache_granularity() now), and with it the patch's Darwin
+    way of the cache line. That is in src/util/cache_ops_aarch64.c instead: XNU leaves SCTLR_EL1.UCT clear, so CTR_EL0
+    traps at EL0 -- get_ctr_el0() builds the register's line-size fields from sysctl hw.cachelinesize (as the reference
+    port has it on 26.2.5).
+  * tu_knl_drm.cc: the munmap the patch replaced moved twice -- into tu_knl.cc's tu_bo_unmap() (where the patch
+    already had its lines) and into msm_bo_finish() of tu_knl_drm_msm.cc, where the patch has it again (a buffer
+    destroyed while mapped: the mapping is the kernel's driver's, and is given back as it was made); nothing is left
+    to change in tu_knl_drm.cc itself.
+  * tu_knl_drm_msm.cc, tu_device.cc: Mesa's own changes on the same lines are kept (the TU_BO_ALLOC_DMABUF flag,
+    static_cast, device->info->props.has_tex_filter_cubic) around the patch's branches.
+  * src/util/libdrm.h: Mesa gave the header an include guard; the condition that lets a Darwin target with the stand-in
+    on its include path include <xf86drm.h> is as the patch had it.
+  * src/util/meson.build (new): u_sync_provider.c, new in Mesa, is built for Turnip alone on Darwin, as the reference port
+    has it on 26.2.5 -- the common runtime's vk_drm_syncobj_get_type() (26.3.2) makes its sync objects through that provider,
+    over the drmSyncobj* of hakios-drm, and takes the answer of a build without it for a provider and calls into it
+    (run 734: a trap at the function's first instruction, in vk_test and in backboardd). HAVE_LIBDRM is not defined: the
+    stand-in is not libdrm (wsi_common.c would ask for the DRM window system), so u_sync_provider.h declares the provider
+    where a Darwin target has the stand-in on its include path, as util/libdrm.h does.
+  * tu_wsi.cc: Mesa dropped a second include of drm_fourcc.h; the patch's #ifndef __APPLE__ around wsi_common_drm.h
+    stays.
+
+Not carried (measuring flags, none of them on unless TU_DEBUG asks): turnip-z-counts.patch. Not needed any more:
+ir3-shift-split.patch -- Mesa has no create_shift() in ir3_nir_lower_io_offsets.c, the folding it mended is gone.
+
+diff --git a/meson.build b/meson.build
+index d687b8c8..44989ace 100644
+--- a/meson.build
++++ b/meson.build
+@@ -816,7 +816,7 @@ else
+   # dependencies (such as vk-runtime) linking to it
+   dep_libdrm = null_dep
+ endif
+-if host_machine.system() == 'darwin' and with_gallium_freedreno
++if host_machine.system() == 'darwin' and (with_gallium_freedreno or with_freedreno_vk)
+   # No DRM on this system: freedreno's requests go to the kernel's driver through a stand-in
+   # for libdrm (src/hakios-drm, put there by Darwin on redwood's tools/mk-mesa.sh; its one
+   # source file is built with freedreno's drm layer, src/freedreno/drm).
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+index b0197103..d26ec8c8 100644
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -136,6 +136,10 @@ if freedreno_kmds.contains('msm')
+   tu_flags += '-DTU_HAS_MSM'
+   libtu_files += files('tu_knl_drm_msm.cc', 'tu_knl_drm.cc')
+   tu_deps += dep_libdrm
++  if host_machine.system() == 'darwin'
++    # the stand-in for libdrm (src/hakios-drm): msm's requests as calls of the kernel's IOKit user client
++    libtu_files += files('../../hakios-drm/hakios.drm.c')
++  endif
+ endif
+ 
+ if freedreno_kmds.contains('virtio')
+@@ -226,7 +230,10 @@ libvulkan_freedreno = shared_library(
+   c_args : [no_override_init_args, tu_flags, soong_compat_c_args],
+   cpp_args : [tu_cpp_args, tu_flags, soong_compat_cpp_args],
+   gnu_symbol_visibility : 'hidden',
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
++  # (Darwin: the entrypoint tables' weak references to what Turnip leaves to the common runtime are allowed
++  # undefined, as ELF lets them be, and come out NULL; UniXNU's Turnip does the same)
++  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id,
++               host_machine.system() == 'darwin' ? ['-Wl,-undefined,dynamic_lookup'] : []],
+   link_depends : vulkan_icd_link_depends,
+   install : true,
+ )
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b90e4e69..ba24bca0 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10385,6 +10385,8 @@ tu_barrier(struct tu_cmd_buffer *cmd,
+        */
+       if ((srcStage & ~framebuffer_space_stages) ||
+           (dstStage & ~framebuffer_space_stages)) {
++         perf_debug(cmd->device, "Disabling gmem due to a barrier in the render pass: stages %#llx -> %#llx",
++                    (unsigned long long) srcStage, (unsigned long long) dstStage);
+          cmd->state.rp.disable_gmem = true;
+          cmd->state.rp.force_render_mode_reason = "Non-framebuffer-space barrier";
+          by_region = false;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index de5f3966..61810897 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -8,6 +8,10 @@
+  */
+ 
+ #include "tu_device.h"
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++#include <xf86drm.h>   /* hakios_drm_host_surface_at (src/hakios-drm) */
++extern thread_local const void *tu_darwin_host_pointer;
++#endif
+ 
+ #ifdef MAJOR_IN_MKDEV
+ #include <sys/mkdev.h>
+@@ -349,6 +353,12 @@ get_device_extensions(const struct tu_physical_device *device,
+       .EXT_extended_dynamic_state2 = true,
+       .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_dma_buf = true,
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++      /* the memory of IOSurfaces, by their address (src/hakios-drm: hakios_drm_host_surface) */
++      .EXT_external_memory_host = true,
++      /* linear images rendered in place, as the hardware does (metal2vulkan renders an IOSurface so, not through a copy) */
++      .NV_linear_color_attachment = true,
++#endif
+       .EXT_filter_cubic = device->info->props.has_tex_filter_cubic,
+       .EXT_fragment_density_map = true,
+       .EXT_fragment_density_map_offset = true,
+@@ -863,6 +873,9 @@ tu_get_features(struct tu_physical_device *pdevice,
+ 
+    /* VK_EXT_rasterization_order_attachment_access */
+    features->rasterizationOrderColorAttachmentAccess = true;
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++   features->linearColorAttachment = true;
++#endif
+    features->rasterizationOrderDepthAttachmentAccess = true;
+    features->rasterizationOrderStencilAttachmentAccess = true;
+ 
+@@ -1413,6 +1426,9 @@ tu_get_properties(struct tu_physical_device *pdevice,
+ 
+    /* VK_EXT_custom_border_color */
+    props->maxCustomBorderColorSamplers = TU_BORDER_COLOR_COUNT;
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++   props->minImportedHostPointerAlignment = 16384;     /* a page of Darwin's */
++#endif
+ 
+    /* VK_KHR_performance_query */
+    props->allowCommandBufferQueryCopies = false;
+@@ -3243,6 +3259,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                  "pthread condattr init");
+       goto fail_timeline_cond;
+    }
++#ifndef __APPLE__   /* (Darwin's condition variables have no clock to choose: timed waits go by the realtime one) */
+    if (pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) != 0) {
+       pthread_condattr_destroy(&condattr);
+       result = vk_startup_errorf(physical_device->instance,
+@@ -3250,6 +3267,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                  "pthread condattr clock setup");
+       goto fail_timeline_cond;
+    }
++#endif
+    if (pthread_cond_init(&device->timeline_cond, &condattr) != 0) {
+       pthread_condattr_destroy(&condattr);
+       result = vk_startup_errorf(physical_device->instance,
+@@ -3567,6 +3585,16 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+    return tu_GetInstanceProcAddr(instance, pName);
+ }
+ 
++#ifdef __APPLE__
++/* No Vulkan loader on Darwin: the driver is the loader too, for what opens it by the loader's entry point
++ * (metal2vulkan, through ash::Entry::load_from). */
++extern "C" PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetInstanceProcAddr(VkInstance instance, const char *pName)
++{
++   return tu_GetInstanceProcAddr(instance, pName);
++}
++#endif
++
+ static VkResult
+ tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
+ {
+@@ -3791,6 +3819,18 @@ tu_AllocateMemory(VkDevice _device,
+          /* take ownership and close the fd */
+          close(fd_info->fd);
+       }
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++   } else if (const VkImportMemoryHostPointerInfoEXT *host_info =
++                 vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT)) {
++      /* an IOSurface's memory: the kernel makes a buffer of the surface (as of a dma-buf, whose fd is its ID here) */
++      /* any other pages: the kernel wires them (its userptr; "fd" -1 with the pointer beside it) */
++      uint32_t surface = hakios_drm_host_surface_at(host_info->pHostPointer, pAllocateInfo->allocationSize);
++      if (surface == 0)
++         tu_darwin_host_pointer = host_info->pHostPointer;
++      result = tu_bo_init_dmabuf(device, &mem->bo, pAllocateInfo->allocationSize, 0, TU_BO_ALLOC_NO_FLAGS,
++                                 surface != 0 ? (int) surface : -1);
++      tu_darwin_host_pointer = NULL;
++#endif
+    } else if (mem->vk.ahardware_buffer) {
+ #if DETECT_OS_ANDROID
+       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+@@ -4522,6 +4562,21 @@ tu_GetMemoryFdPropertiesKHR(VkDevice _device,
+    return VK_SUCCESS;
+ }
+ 
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_GetMemoryHostPointerPropertiesEXT(VkDevice _device,
++                                     VkExternalMemoryHandleTypeFlagBits handleType,
++                                     const void *pHostPointer,
++                                     VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
++{
++   VK_FROM_HANDLE(tu_device, device, _device);
++   /* an IOSurface's memory, or pages of this process's own (whole ones): any type */
++   pMemoryHostPointerProperties->memoryTypeBits =
++      ((uintptr_t) pHostPointer & 16383) == 0 ? (1 << device->physical_device->memory.type_count) - 1 : 0;
++   return VK_SUCCESS;
++}
++#endif
++
+ VKAPI_ATTR void VKAPI_CALL
+ tu_GetPhysicalDeviceMultisamplePropertiesEXT(
+    VkPhysicalDevice                            physicalDevice,
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index d750f107..51b93562 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -333,6 +333,10 @@ tu_physical_device_get_format_properties(
+     * DEPTH_STENCIL_ATTACHMENT_BIT for the optimal features.
+     */
+    linear = optimal;
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++   if (linear & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)
++      linear |= VK_FORMAT_FEATURE_2_LINEAR_COLOR_ATTACHMENT_BIT_NV;
++#endif
+    if (tu6_pipe2depth(vk_format) != DEPTH6_NONE)
+       optimal |= VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
+ 
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+index 37a9dbeb..db9e4b05 100644
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -95,7 +95,13 @@ tu_bo_init_dmabuf(struct tu_device *dev,
+                   int fd)
+ {
+    assert(!(flags & ~TU_BO_ALLOC_REPLAYABLE));
++#if !defined(__APPLE__) || !defined(TU_HAS_MSM)
+    size = align64(size, os_page_size);
++#else
++   /* hakios (Darwin): what is imported is an IOSurface or pages of this process, not a dma-buf of whole pages,
++    * and the size asked for is the one the kernel's answer is held against: as it is, not to a page rounded up
++    * (Mesa does that for the dma-bufs of Linux, which are whole pages by construction). */
++#endif
+    VkResult result = dev->instance->knl->bo_init_dmabuf(dev, bo, size, align, flags, fd);
+    if (result != VK_SUCCESS)
+       return result;
+@@ -160,7 +166,11 @@ tu_bo_unmap(struct tu_device *dev, struct tu_bo *bo, bool reserve)
+          return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
+                           "Failed to replace mapping with reserved memory");
+    } else {
++#if defined(__APPLE__) && defined(TU_HAS_MSM)
++      hakios_drm_unmap(dev->fd, bo->gem_handle, bo->map);
++#else
+       munmap(bo->map, bo->size);
++#endif
+    }
+ 
+    bo->map = NULL;
+@@ -364,6 +374,41 @@ tu_enumerate_devices(struct vk_instance *vk_instance)
+       mesa_logi("Found compatible device '%s'.", path);
+ 
+    return result;
++#elif defined(__APPLE__) && defined(TU_HAS_MSM)
++   /* Darwin: no DRM nodes to list. The one GPU is the kernel's service HakiosGPU, which speaks msm's requests through
++    * the stand-in for libdrm (src/hakios-drm); its file descriptor means nothing but "the connection". */
++   struct tu_instance *instance =
++      container_of(vk_instance, struct tu_instance, vk);
++   struct tu_physical_device *device = NULL;
++   int fd = drmOpenWithType("msm", NULL, DRM_NODE_RENDER);
++   if (fd < 0)
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   drmVersionPtr version = drmGetVersion(fd);
++   if (!version) {
++      close(fd);
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   }
++   VkResult result = tu_knl_drm_msm_load(instance, fd, version, &device);
++   drmFreeVersion(version);
++   if (result != VK_SUCCESS) {
++      close(fd);
++      return result;
++   }
++   device->master_fd = -1;
++   device->kgsl_dma_fd = -1;
++   snprintf(device->fd_path, ARRAY_SIZE(device->fd_path), "%s", "HakiosGPU");
++   device->has_master = false;
++   device->has_local = false;
++   result = tu_physical_device_init(device, instance);
++   if (result != VK_SUCCESS) {
++      vk_free(&instance->vk.alloc, device);
++      close(fd);
++      return result;
++   }
++   list_addtail(&device->vk.link, &instance->vk.physical_devices.list);
++   if (TU_DEBUG(STARTUP))
++      mesa_logi("Found compatible device HakiosGPU (msm).");
++   return VK_SUCCESS;
+ #else
+    return VK_ERROR_INCOMPATIBLE_DRIVER;
+ #endif
+diff --git a/src/freedreno/vulkan/tu_knl_drm_msm.cc b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+index 7943da9d..17a6e1f7 100644
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -64,7 +64,12 @@ tu_drm_set_debuginfo(int fd)
+ static VkResult
+ msm_device_init(struct tu_device *dev)
+ {
++#ifdef __APPLE__
++   /* no device node: a descriptor of the one connection to HakiosGPU (src/hakios-drm) */
++   int fd = drmOpenWithType("msm", NULL, DRM_NODE_RENDER);
++#else
+    int fd = open(dev->physical_device->fd_path, O_RDWR | O_CLOEXEC);
++#endif
+    if (fd < 0) {
+       return vk_startup_errorf(
+             dev->physical_device->instance, VK_ERROR_INITIALIZATION_FAILED,
+@@ -735,6 +740,11 @@ msm_bo_init(struct tu_device *dev,
+    return result;
+ }
+ 
++#ifdef __APPLE__
++/* the host pointer an import of "fd" -1 is of (tu_AllocateMemory, VK_EXT_external_memory_host) */
++thread_local const void *tu_darwin_host_pointer;
++#endif
++
+ static VkResult
+ msm_bo_init_dmabuf(struct tu_device *dev,
+                    struct tu_bo **out_bo,
+@@ -745,9 +755,17 @@ msm_bo_init_dmabuf(struct tu_device *dev,
+ {
+    flags = static_cast<enum tu_bo_alloc_flags>(flags | TU_BO_ALLOC_DMABUF);
+ 
++#ifdef __APPLE__
++   /* the "fd" is an IOSurface's ID (src/hakios-drm): its size is the kernel's answer; -1, the pages at
++    * tu_darwin_host_pointer (VK_EXT_external_memory_host) */
++   struct hakios_drm_surface described = { .surface = (uint32_t) prime_fd };
++   off_t real_size = prime_fd < 0 ? (off_t) size
++                   : hakios_drm_surface(dev->fd, &described) == 0 ? (off_t) described.size : -1;
++#else
+    /* lseek() to get the real size */
+    off_t real_size = lseek(prime_fd, 0, SEEK_END);
+    lseek(prime_fd, 0, SEEK_SET);
++#endif
+    if (real_size < 0 || static_cast<uint64_t>(real_size) < size)
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+ 
+@@ -763,8 +781,20 @@ msm_bo_init_dmabuf(struct tu_device *dev,
+    u_rwlock_wrlock(&dev->dma_bo_lock);
+ 
+    uint32_t gem_handle;
++#ifdef __APPLE__
++   int ret = prime_fd < 0 ? hakios_drm_user_memory(dev->fd, tu_darwin_host_pointer, size, &gem_handle)
++                          : drmPrimeFDToHandle(dev->fd, prime_fd, &gem_handle);
++   if (ret) {
++      static int said;
++      if (said++ < 8)
++         mesa_loge("import of %s %p (%llu bytes) refused: %s", prime_fd < 0 ? "host pages" : "IOSurface",
++                   prime_fd < 0 ? tu_darwin_host_pointer : (const void *) (uintptr_t) prime_fd,
++                   (unsigned long long) size, strerror(errno));
++   }
++#else
+    int ret = drmPrimeFDToHandle(dev->fd, prime_fd,
+                                 &gem_handle);
++#endif
+    if (ret) {
+       u_rwlock_wrunlock(&dev->dma_bo_lock);
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+@@ -808,6 +838,12 @@ out_unlock:
+ static VkResult
+ msm_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+ {
++#ifdef __APPLE__
++   /* no mmap() on a device here: the kernel's driver maps the buffer (src/hakios-drm) */
++   if (placed_addr != NULL)
++      return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
++   void *map = hakios_drm_map(dev->fd, bo->gem_handle, bo->size);
++#else
+    uint64_t offset = tu_gem_info(dev, bo->gem_handle, MSM_INFO_GET_OFFSET);
+    if (!offset)
+       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+@@ -816,6 +852,7 @@ msm_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+    void *map = mmap(placed_addr, bo->size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | (placed_addr != NULL ? MAP_FIXED : 0),
+                     dev->fd, offset);
++#endif
+    if (map == MAP_FAILED)
+       return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
+ 
+@@ -883,7 +920,13 @@ msm_bo_finish(struct tu_device *dev, struct tu_bo *bo)
+ 
+    if (bo->map) {
+       TU_RMV(bo_unmap, dev, bo);
++#ifdef __APPLE__
++      /* (Darwin: the mapping is the kernel's driver's, made by hakios_drm_map: given back the same way --
++       * tu_drm_bo_finish of 25.0.7 had it here, where Mesa has moved the unmapping) */
++      hakios_drm_unmap(dev->fd, bo->gem_handle, bo->map);
++#else
+       munmap(bo->map, bo->size);
++#endif
+    }
+ 
+    TU_RMV(bo_destroy, dev, bo);
+diff --git a/src/freedreno/vulkan/tu_wsi.cc b/src/freedreno/vulkan/tu_wsi.cc
+index 4db6d5e1..8f522b81 100644
+--- a/src/freedreno/vulkan/tu_wsi.cc
++++ b/src/freedreno/vulkan/tu_wsi.cc
+@@ -11,7 +11,9 @@
+ #include "drm-uapi/drm_fourcc.h"
+ 
+ #include "vk_util.h"
++#ifndef __APPLE__   /* (no DRM devices on Darwin: src/hakios-drm) */
+ #include "wsi_common_drm.h"
++#endif
+ 
+ #include "tu_device.h"
+ 
+@@ -27,7 +29,13 @@ tu_wsi_can_present_on_device(VkPhysicalDevice physicalDevice, int fd)
+ {
+ #ifdef HAVE_LIBDRM
+    VK_FROM_HANDLE(tu_physical_device, pdevice, physicalDevice);
++#ifdef __APPLE__
++   (void)fd;
++   (void)pdevice;
++   return true;   /* one GPU */
++#else
+    return wsi_common_drm_devices_equal(fd, pdevice->local_fd);
++#endif
+ #else
+    return true;
+ #endif
+diff --git a/src/util/cache_ops_aarch64.c b/src/util/cache_ops_aarch64.c
+index d56ab8a9..64f324ac 100644
+--- a/src/util/cache_ops_aarch64.c
++++ b/src/util/cache_ops_aarch64.c
+@@ -26,6 +26,27 @@
+ #include "util/macros.h"
+ #include "util/u_atomic.h"
+ 
++#ifdef __APPLE__
++#include <sys/sysctl.h>
++
++/* XNU leaves SCTLR_EL1.UCT clear, so CTR_EL0 traps at EL0: build its line-size fields from
++ * hw.cachelinesize. */
++static uint32_t
++get_ctr_el0(void)
++{
++   static uint32_t ctr_el0;
++   if (!ctr_el0) {
++      uint64_t line = 0;
++      size_t length = sizeof(line);
++      if (sysctlbyname("hw.cachelinesize", &line, &length, NULL, 0) != 0 ||
++          line < 16 || (line & (line - 1)))
++         line = 64;
++      uint32_t words_log2 = __builtin_ctzll(line) - 2;
++      ctr_el0 = (words_log2 << 24) | (words_log2 << 16) | words_log2;
++   }
++   return ctr_el0;
++}
++#else
+ static uint32_t
+ get_ctr_el0(void)
+ {
+@@ -33,6 +54,7 @@ get_ctr_el0(void)
+    __asm("mrs\t%x0, ctr_el0" : "=r"(ctr_el0));
+    return ctr_el0;
+ }
++#endif
+ 
+ static uint32_t
+ get_ctr_cwg(void)
+diff --git a/src/util/libdrm.h b/src/util/libdrm.h
+index 8876ebef..86e04584 100644
+--- a/src/util/libdrm.h
++++ b/src/util/libdrm.h
+@@ -30,7 +30,8 @@
+ #ifndef LIBDRM_H
+ #define LIBDRM_H
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || (defined(__APPLE__) && __has_include(<xf86drm.h>))
++/* (Darwin: the stand-in for libdrm, src/hakios-drm, where a target has it on its include path) */
+ #include <xf86drm.h>
+ #else
+ 
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 72d86602..cf7a5004 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -316,7 +316,10 @@ deps_for_libmesa_util = [
+   idep_mesautilformat,
+ ]
+ 
+-if dep_libdrm.found()
++# Darwin on hakios: the stand-in for libdrm (src/hakios-drm) is not HAVE_LIBDRM; with Turnip it is on the include path, and
++# the common runtime's vk_drm_syncobj_get_type() makes its sync objects through the provider of u_sync_provider.c -- over the
++# drmSyncobj* of the stand-in -- so it is built for Turnip there too (u_sync_provider.h says when it is declared).
++if dep_libdrm.found() and (host_machine.system() != 'darwin' or (with_freedreno_vk and not with_gallium_freedreno))
+   files_mesa_util += files('u_sync_provider.c', 'u_sync_provider.h')
+   deps_for_libmesa_util += dep_libdrm
+ endif
+diff --git a/src/util/u_sync_provider.h b/src/util/u_sync_provider.h
+index 1b556be2..dc4e3985 100644
+--- a/src/util/u_sync_provider.h
++++ b/src/util/u_sync_provider.h
+@@ -37,7 +37,8 @@ struct util_sync_provider {
+    struct util_sync_provider * (*clone)(struct util_sync_provider *p);
+ };
+ 
+-#if HAVE_LIBDRM
++#if HAVE_LIBDRM || (defined(__APPLE__) && __has_include(<xf86drm.h>))
++/* (Darwin: the stand-in for libdrm, src/hakios-drm, where a target has it on its include path -- as util/libdrm.h) */
+ struct util_sync_provider * util_sync_provider_drm(int drm_fd);
+ #else
+ static inline struct util_sync_provider *
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index bc23ebe8..ac370a5c 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -5,7 +5,7 @@ files_vulkan_wsi = files('wsi_common.c')
+ links_vulkan_wsi = []
+ platform_deps = []
+ 
+-if dep_libdrm.found()
++if dep_libdrm.found() and host_machine.system() != 'darwin'
+   files_vulkan_wsi += files('wsi_common_drm.c')
+ endif
+ 

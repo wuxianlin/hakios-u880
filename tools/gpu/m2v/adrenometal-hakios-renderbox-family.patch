@@ -1,0 +1,18 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4629,8 +4629,14 @@
+ static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
+ static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
+ static BOOL (*gFamilyAnswer)(id,SEL,NSInteger);
++// NMB_RENDERBOX_FAMILY=1 (the plug-in's boot-arg m2v_rbfamily=1; 2026-12-14, the Alldocube U880): RenderBox is answered as every other
++// caller is. Without it Apple3 and up are refused to RenderBox alone, and RenderBox picks its shaders' variants by the families the
++// device claims (its table of system shaders: "supportsFamily(apple6)" and the like): seen with the refusal -- the widget renderer
++// made one pipeline in all (plane_color: runs 593 and 622), and SpringBoard, given the device, asked for a pipeline of two nil
++// functions and aborted (run 623). Read once, when the process starts.
++static bool renderBoxFamilyAsks(){static const bool on=getenv("NMB_RENDERBOX_FAMILY")!=nullptr;return on;}
+ static BOOL familyForCaller(id self,SEL _cmd,NSInteger family) {
+- if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
++ if(!renderBoxFamilyAsks() && family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+   Dl_info caller;
+   if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
+  }

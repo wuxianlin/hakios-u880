@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: error
 
   # The release: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
-  # launcher -- an hour and some, and 40 GB of disk at the most: on a tag (the tag becomes a GitHub Release), or by hand.
+  # launcher -- an hour and a half, and 50 GB of disk at the most: on a tag (the tag becomes a GitHub Release), or by hand.
   image:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -101,9 +101,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0            # the version of the package is the tag git describe finds
-      - name: free the runner's disk (the IPSW unpacked is 26 GB)
+      # The runner has about 45 GB free once these are gone; the build wants 40 at its fullest: the IPSW unpacked (27 GB), then
+      # the system image's tree and file (9 GB) beside it -- so what a step no longer needs is dropped before the next
+      - name: free the runner's disk
         run: |
-          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/boost 2>/dev/null || true
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/powershell \
+            /usr/local/share/boost /usr/share/az_* /usr/share/miniconda /opt/pipx /home/linuxbrew/.linuxbrew \
+            /usr/share/doc /usr/share/man 2>/dev/null || true
           sudo docker image prune -af 2>/dev/null || true
           df -h /
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
@@ -124,6 +129,7 @@ jobs:
           K=build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
           [ -s "$K" ] || { echo "--- no kernel"; exit 1; }
           strings -a "$K" | grep -q hakios-iris || { echo "--- the kernel has not the tablet's drivers"; exit 1; }
+          docker image rm -f rust:1.100.1 >/dev/null 2>&1 || true    # the stage the toolchain was copied from: 2.4 GB the image does not need
           df -h /
 
       # The UEFI: cached by what is kept of it (the clone with its submodules is the slow part), built anew when that changes
@@ -146,6 +152,8 @@ jobs:
         with:
           path: build/Mu-Silicium
           key: uefi-${{ hashFiles('uefi/**') }}
+      - name: the UEFI tree dropped (the firmware is made; the images want its 3 GB)
+        run: rm -rf build/Mu-Silicium
 
       - name: the IPSW (Apple's own CDN, by its hash)
         run: |
@@ -156,16 +164,18 @@ jobs:
       - name: the images
         run: |
           docker/build.sh image unpack
-          rm -f build/ipsw/*.ipsw            # unpacked, it is 32 GB here: the file itself is not needed any more
+          rm -f build/ipsw/*.ipsw            # unpacked, it is 27 GB here: the file itself is not needed any more
           df -h /repo 2>/dev/null || df -h /
-          docker/build.sh image loader libraries small system camera small boot
+          docker/build.sh image loader libraries gpu
+          rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under build/ios26/obj
+          docker/build.sh image small system camera small boot
           ls -la build/image/ build/ios26/system.apfs
 
       - name: what the images carry (an image a disk-full cut short would boot nowhere)
         run: |
           S=build/ios26/system.apfs; R=build/ios26/root26-darwin.apfs; P=build/image/u880.payload
           strings -a "$S" | grep -q launchd.darwin || { echo "--- system.apfs has no launchd.darwin: the system volume is incomplete"; exit 1; }
-          for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
+          for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib libvulkan_freedreno HakiosMetal adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
             strings -a "$R" | grep -q "$word" || { echo "--- the small image has not $word"; exit 1; }
           done
           strings -a "$P" | grep -q iPad16,1 || { echo "--- the payload's loader has not the identity (the loader step wants the IPSW's device tree)"; exit 1; }

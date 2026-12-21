@@ -1,0 +1,195 @@
+freedreno's Darwin parts on Mesa 26.3.2: the stand-in for libdrm (src/hakios-drm, the kernel's GPU user client) in
+Mesa's build, and three small things beside. Carried from the patch of 25.0.7 (m2v/tools/freedreno-darwin.patch) on
+2026-12-17; what the carrying changed:
+
+  * meson.build: Mesa moved its libdrm check from the end of the file to the middle; the Darwin branch follows it
+    there, and is otherwise as it was.
+  * src/freedreno/drm/msm/msm_priv.h -> msm_common.h: Mesa moved get_abs_timeout(); its Darwin clock
+    (CLOCK_MONOTONIC_RAW, the one the kernel's waits go by) moved with it.
+  * src/freedreno/ir3/ir3_disk_cache.c -> ir3_disk_cache.cpp: renamed by Mesa; the lines are the same.
+  * fd6_draw.cc: fd6_barrier_flush() now returns by itself when a batch has no barrier set, so the call is left
+    as Mesa has it, and the two lines that set the barrier for the first draw reading the framebuffer are before it.
+  * freedreno_screen.c, and the OSMesa frontends (osmesa.c, osmesa_target.c, targets/osmesa/meson.build): Mesa
+    dropped the sysinfo() call the patch replaced and the gallium OSMesa frontend the patch extended; nothing of
+    them is left to change, and the patch no longer touches them.
+
+The gallium parts are for a build with the gallium freedreno driver (the GL road); Turnip's build does not compile them.
+
+diff --git a/meson.build b/meson.build
+index f676f572..d687b8c8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -816,7 +816,15 @@ else
+   # dependencies (such as vk-runtime) linking to it
+   dep_libdrm = null_dep
+ endif
+-if dep_libdrm.found()
++if host_machine.system() == 'darwin' and with_gallium_freedreno
++  # No DRM on this system: freedreno's requests go to the kernel's driver through a stand-in
++  # for libdrm (src/hakios-drm, put there by Darwin on redwood's tools/mk-mesa.sh; its one
++  # source file is built with freedreno's drm layer, src/freedreno/drm).
++  dep_libdrm = declare_dependency(
++    include_directories : include_directories('src/hakios-drm'),
++    link_args : ['-framework', 'IOKit', '-framework', 'CoreFoundation'],
++  )
++elif dep_libdrm.found()
+   pre_args += '-DHAVE_LIBDRM'
+   if with_dri_platform == 'drm' and with_dri
+     with_gallium_drisw_kms = true
+diff --git a/src/freedreno/drm/freedreno_bo.c b/src/freedreno/drm/freedreno_bo.c
+index 6eda8101..7d94ae28 100644
+--- a/src/freedreno/drm/freedreno_bo.c
++++ b/src/freedreno/drm/freedreno_bo.c
+@@ -245,9 +245,15 @@ restart:
+    if (bo)
+       goto out_unlock;
+ 
++#ifdef __APPLE__
++   /* (what comes in here is an IOSurface, and the "file descriptor" its ID) */
++   struct hakios_drm_surface surface = { .surface = fd };
++   size = hakios_drm_surface(dev->fd, &surface) ? 0 : surface.size;
++#else
+    /* lseek() to get bo size */
+    size = lseek(fd, 0, SEEK_END);
+    lseek(fd, 0, SEEK_CUR);
++#endif
+ 
+    bo = import_bo_from_handle(dev, size, handle);
+ 
+@@ -474,7 +480,11 @@ fd_bo_fini_common(struct fd_bo *bo)
+    fd_bo_fini_fences(bo);
+ 
+    if (bo->map)
++#ifdef __APPLE__
++      hakios_drm_unmap(bo->dev->fd, bo->handle, bo->map);
++#else
+       os_munmap(bo->map, bo->size);
++#endif
+ 
+    if (handle) {
+       simple_mtx_lock(&table_lock);
+@@ -618,8 +628,13 @@ fd_bo_map_os_mmap(struct fd_bo *bo)
+    if (ret) {
+       return NULL;
+    }
++#ifdef __APPLE__
++   /* no mmap() on a device here: the kernel's driver maps the buffer (src/hakios-drm) */
++   return hakios_drm_map(bo->dev->fd, bo->handle, bo->size);
++#else
+    return os_mmap(0, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   bo->dev->fd, offset);
++#endif
+ }
+ 
+ /* For internal use only, does not check FD_BO_NOMAP: */
+diff --git a/src/freedreno/drm/meson.build b/src/freedreno/drm/meson.build
+index 944ce836..1f2b00b3 100644
+--- a/src/freedreno/drm/meson.build
++++ b/src/freedreno/drm/meson.build
+@@ -47,6 +47,9 @@ libfreedreno_drm_msm_files = files(
+   'msm/msm_common.h',
+ )
+ libfreedreno_drm_files += libfreedreno_drm_msm_files
++if host_machine.system() == 'darwin'
++  libfreedreno_drm_files += files('../../hakios-drm/hakios.drm.c')
++endif
+ 
+ libfreedreno_drm_virtio_files = files(
+   'virtio/virtio_bo.c',
+diff --git a/src/freedreno/drm/msm/msm_common.h b/src/freedreno/drm/msm/msm_common.h
+index cb3718f5..d2ce5c4b 100644
+--- a/src/freedreno/drm/msm/msm_common.h
++++ b/src/freedreno/drm/msm/msm_common.h
+@@ -235,7 +235,16 @@ get_abs_timeout(struct drm_msm_timespec *tv, uint64_t ns)
+    if (ns == OS_TIMEOUT_INFINITE)
+       ns = 3600ULL * NSEC_PER_SEC; /* 1 hour timeout is almost infinite */
+ 
++#ifdef __APPLE__
++   /* The kernel's driver goes by the clock that runs on while the machine sleeps,
++    * mach_continuous_time(), which is this one. CLOCK_MONOTONIC is another on Darwin: the
++    * date less the date the system says it was started at. Where the two are not the
++    * same, a time made of the one is long past by the other, and nothing is waited for.
++    */
++   clock_gettime(CLOCK_MONOTONIC_RAW, &t);
++#else
+    clock_gettime(CLOCK_MONOTONIC, &t);
++#endif
+    tv->tv_sec = t.tv_sec + ns / NSEC_PER_SEC;
+    tv->tv_nsec = t.tv_nsec + ns % NSEC_PER_SEC;
+    if (tv->tv_nsec >= NSEC_PER_SEC) { /* handle nsec overflow */
+diff --git a/src/freedreno/ir3/ir3_disk_cache.cpp b/src/freedreno/ir3/ir3_disk_cache.cpp
+index 4de5af5d..248b0af4 100644
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -34,6 +34,10 @@ ir3_disk_cache_init(struct ir3_compiler *compiler)
+    if (ir3_shader_debug & IR3_DBG_NOCACHE)
+       return;
+ 
++#ifdef __APPLE__
++   /* no build id in a Mach-O library to tell one build's shaders from another's: no cache */
++   return;
++#else
+    const char *renderer = fd_dev_name(compiler->dev_id);
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr((const void *)ir3_disk_cache_init);
+@@ -56,6 +60,7 @@ ir3_disk_cache_init(struct ir3_compiler *compiler)
+ 
+    uint64_t driver_flags = ir3_shader_debug_hash_key();
+    compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
++#endif
+ }
+ 
+ void
+diff --git a/src/freedreno/meson.build b/src/freedreno/meson.build
+index e8f01b88..a6c37f90 100644
+--- a/src/freedreno/meson.build
++++ b/src/freedreno/meson.build
+@@ -22,7 +22,7 @@ subdir('ir2')
+ subdir('ir3')
+ subdir('fdl')
+ 
+-if system_has_kms_drm
++if system_has_kms_drm or host_machine.system() == 'darwin'
+   subdir('drm')
+ endif
+ 
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
+index d9840c07..3fde9cb9 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
+@@ -488,6 +488,21 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
+        DRAW == DRAW_INDIRECT_OP_INDIRECT_COUNT)
+       ctx->batch->barrier |= FD6_WAIT_FOR_ME;
+ 
++   /* Darwin on hakios: a draw that reads the framebuffer reads it through
++    * UCHE.  Among primitives drawn with FLUSH_PER_OVERLAP the hardware sees
++    * to it that they read what the ones before them wrote, but it knows
++    * nothing of what was drawn before that mode was on: the first triangle
++    * to read the framebuffer after a draw that did not, read (with GMEM)
++    * pixels of another tile.  Seen on a642l with CoreAnimation, which draws
++    * a label's shadow that way over icons drawn the ordinary way: the first
++    * triangle of each such quad was wrong, the second right.  A CCU colour
++    * flush before the draw mends it, and so does a UCHE invalidate alone;
++    * the first such draw gets both, as a framebuffer barrier would give.
++    */
++   if (unlikely(emit.fs->fb_read) && !ctx->batch->prev_draw_read_fb)
++      ctx->batch->barrier |= FD6_FLUSH_CCU_COLOR | FD6_INVALIDATE_CACHE;
++   ctx->batch->prev_draw_read_fb = emit.fs->fb_read;
++
+    fd6_barrier_flush<CHIP>(cs, ctx->batch);
+ 
+    if (is_indirect(DRAW)) {
+diff --git a/src/gallium/drivers/freedreno/freedreno_batch.h b/src/gallium/drivers/freedreno/freedreno_batch.h
+index d2caec52..117c7a17 100644
+--- a/src/gallium/drivers/freedreno/freedreno_batch.h
++++ b/src/gallium/drivers/freedreno/freedreno_batch.h
+@@ -136,6 +136,9 @@ struct fd_batch {
+    /* Driver specific barrier/flush flags: */
+    unsigned barrier;
+ 
++   /* The last draw emitted read the framebuffer (see fd6_draw.cc): */
++   bool prev_draw_read_fb;
++
+    /* A calculated "draw cost" value for the batch, which tries to
+     * estimate the bandwidth-per-sample of all the draws according
+     * to:

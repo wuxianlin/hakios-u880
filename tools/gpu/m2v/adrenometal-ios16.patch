@@ -1,0 +1,241 @@
+diff --git a/NativeBridgeMetalFrontend.h b/NativeBridgeMetalFrontend.h
+index 25ed8e5..1f45ee7 100644
+--- a/NativeBridgeMetalFrontend.h
++++ b/NativeBridgeMetalFrontend.h
+@@ -32,5 +32,7 @@ bool native_bridge_metal_work_stats(uint64_t out[10]);
+ size_t native_bridge_metal_benchmark(id device, const char *metallib, unsigned pairs, char *out, size_t size);
+ // Lets go of every held IOSurface import whose surface only the import still retains (also done at each command buffer's completion).
+ void native_bridge_metal_trim_surface_imports(void);
++// (hakios) Core Animation's uber shader variants: set by the plug-in (see the frontend's variantFunction()).
++extern const void *(*native_bridge_metal_variant_hook)(const char *name, const char *label, const char *pipeline, int vertex, size_t *length);
+ }
+ #endif
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..770dd68 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -553,6 +553,11 @@ static void endRenderServerAfterGpuLoss() {
+ static uint32_t gFormats[8];static unsigned gFormatCount;static std::atomic<uint64_t> gTextureRefusals;
+ // Textures over IOSurfaces: made, refused, and how many of the requests named a planar surface.
+ static std::atomic<uint64_t> gSurfaceTextures,gSurfaceRefusals,gSurfacePlanar,gSurfaceB3a8;
++// (hakios on the Alldocube U880, 2026-12-12) the textures over surfaces given back (their dealloc); the handlers added to a command
++// buffer once its stage had passed, scheduled ones and completed ones; and the first scheduled one's function and where it was
++// added (QuartzCore, as offsets from its image header) -- for the status line (native_bridge_metal_formats_locked): whether the
++// window server ever lets a picture's texture go
++static std::atomic<uint64_t> gSurfaceTextureFrees{0},gLateScheduled{0},gLateCompleted{0},gLateInvoke{0},gLateWhere[3];
+ static std::atomic<uint64_t> gSurfaceRotations[5];
+ static uint64_t textureRotation(id descriptor) {
+  SEL sel=sel_registerName("rotation");
+@@ -907,8 +912,20 @@ static void waitForResource(id resource);
+ @property(nonatomic) BOOL counted;   // its surface counted in use (countUse)
+ - (void)countUse;
+ @end
+-// The render server counts the surfaces it textures in use while the textures live (countUse).
+-static const bool gCountsSurfaceUse=!strcmp(getprogname(),"backboardd");
++// (hakios on the Alldocube U880, 2026-12-12) The render server does NOT count the surfaces it textures in use (countUse), unless
++// boot-arg metal_countuse=1 says so. QuartzCore keeps one texture per IOSurface in its cache for as long as the surface lives (444:
++// the film's planar textures stopped at 32 once its pictures went back to the pool), so a use taken while the texture lives is a use
++// for good -- and the pool of the player, which gives a picture back only when nobody holds a use of it, had a new surface made for
++// every picture of a film: the film stood after 1.3 s (NOTES-364: 414 to 444). The K90 port's Metal counts none. The texture holds
++// the surface (CFRetain) while it lives, as Metal's does; the frame in flight is the command buffer's (its surfaces, flushed at its
++// finish).
++static bool countsSurfaceUse() {
++ static const bool on=strcmp(getprogname(),"backboardd")==0 && [] {
++  char args[1024] = ""; size_t size = sizeof(args) - 1;
++  return sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0 && strstr(args, "metal_countuse=1") != nullptr;
++ }();
++ return on;
++}
+ // A no-copy import keeps its pages until the runtime frees it, which can be after the buffer object goes (a command buffer still using
+ // it). The owner's release (Metal's deallocator, an IOSurface's mapping) waits for that, as Metal's does: run earlier, the owner could
+ // unmap or reuse pages the GPU still reads or writes.
+@@ -994,6 +1011,17 @@ static void holdImport(uint64_t identity,uint64_t address,uint64_t bytes,NBBuffe
+  pruneHeldImports(false,gone);
+  gHeldImports[{identity,address,bytes}]={buffer,buffer.importedSurface};
+ }
++// (hakios) Turnip there imports a host pointer only as an IOSurface's memory, which its kernel makes a buffer of by the surface's ID:
++// the surface mapped at base is told to it (tools/mesa/hakios-drm: hakios_drm_host_surface) before the runtime imports the pages.
++static void tellHostSurface(IOSurfaceRef surface,void *base,size_t bytes) {
++ static void (*tell)(const void *,uint64_t,uint32_t);
++ static std::once_flag once;
++ std::call_once(once,[]{
++  if(void *turnip=gLoaderPath.empty()?nullptr:dlopen(gLoaderPath.c_str(),RTLD_NOW|RTLD_NOLOAD))
++   tell=(void (*)(const void *,uint64_t,uint32_t))dlsym(turnip,"hakios_drm_host_surface");
++ });
++ if(tell)tell(base,bytes,IOSurfaceGetID(surface));
++}
+ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
+  struct Key {uint64_t identity,address,bytes;};
+  const Key value={IOSurfaceGetID(surface),(uintptr_t)base,bytes};
+@@ -1005,6 +1033,7 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
+  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
+  if(buffer){if(key)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+  // The surface keeps its CPU mapping (the imported pages) until the import is freed.
++ tellHostSurface(surface,base,bytes);
+  NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
+  if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
+  gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;
+@@ -1143,8 +1172,8 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
+  const uint64_t s=_descriptor.swizzle;
+  return MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(s&255),(MTLTextureSwizzle)((s>>8)&255),(MTLTextureSwizzle)((s>>16)&255),(MTLTextureSwizzle)((s>>24)&255));
+ }
+-- (void)dealloc {DetailSpan timing(5,(uintptr_t)_handle);nmb_texture_release(_handle);if(_surface){if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}}
+-- (void)countUse {if(_surface && !_counted && gCountsSurfaceUse){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
++- (void)dealloc {DetailSpan timing(5,(uintptr_t)_handle);nmb_texture_release(_handle);if(_surface){gSurfaceTextureFrees++;if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}}
++- (void)countUse {if(_surface && !_counted && countsSurfaceUse()){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
+ - (MTLTextureType)textureType {return (MTLTextureType)_descriptor.type;}
+ - (MTLPixelFormat)pixelFormat {return (MTLPixelFormat)(_pvrtc?_pvrtc:_descriptor.format);}
+ - (NSUInteger)width {return _descriptor.width;}
+@@ -1442,8 +1471,41 @@ static std::string quartzCoreCallers();
+ // no runtime handle: it is stitched from its bitcode (functionBitcode) and refused as a pipeline's own function.
+ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name);
+ static bool forEachLibraryEntry(NBLibrary *library,const std::function<bool(const std::string &,int)> &visit);
++// (hakios) The module of the variant of a Core Animation uber shader a pipeline is made of (its function's name, the function's
++// label, the pipeline's label, vertex or not), from the plug-in that knows QuartzCore's pipeline library; null: the function itself.
++extern "C" const void *(*native_bridge_metal_variant_hook)(const char *,const char *,const char *,int,size_t *);
++const void *(*native_bridge_metal_variant_hook)(const char *,const char *,const char *,int,size_t *);
++static id<MTLFunction> variantFunction(id<MTLFunction> f,NSString *pipeline,bool vertex) {
++ if(!f || ![f.name hasPrefix:@"fixed_"])return f;
++ size_t length=0;
++ NSString *label=[f respondsToSelector:@selector(label)]?[(id)f label]:nil;
++ const void *air=native_bridge_metal_variant_hook(f.name.UTF8String,label.UTF8String,pipeline.UTF8String,vertex,&length);
++ if(!air || !length)return f;
++ static NSMutableDictionary *libraries;static std::mutex lock;
++ id library;
++ {std::lock_guard<std::mutex> hold(lock);
++  if(!libraries)libraries=[NSMutableDictionary dictionary];
++  NSNumber *key=@((uintptr_t)air);
++  library=libraries[key];
++  if(!library){library=native_bridge_metal_library_with_air(air,length);if(library)libraries[key]=library;}}
++ if(!library)return f;
++ NSString *name=[[library functionNames] containsObject:f.name]?f.name:[[library functionNames] firstObject];
++ MTLFunctionConstantValues *values=[f isKindOfClass:[NBFunction class]]?((NBFunction *)f).constantValues:nil;
++ NSError *error=nil;
++ id<MTLFunction> chosen=values?[library newFunctionWithName:name constantValues:values error:&error]:[library newFunctionWithName:name];
++ if(!chosen && values)chosen=[library newFunctionWithName:name];
++ return chosen?:f;
++}
++
+ @implementation NBLibrary
+ - (void)dealloc {DetailSpan timing(9,(uintptr_t)_handle);nmb_library_release(_handle);}
++// (hakios) iOS 16's pipeline library builder (MTLPipelineLibrary over pipelines.desc) asks with Metal's function cache, which holds
++// nothing of this device's: the same as without it.
++- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values functionCache:(id)cache
++                                 error:(NSError **)error {
++ (void)cache;
++ return values?[self newFunctionWithName:name constantValues:values error:error]:[self newFunctionWithName:name];
++}
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
+  return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];
+ }
+@@ -1823,6 +1885,9 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+ @property(nonatomic,strong) dispatch_group_t handlers;
+ @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
+ @property(nonatomic) BOOL schedulingDelivered;
++// (hakios, 2026-12-12) -finish has taken the completed handlers: one added after that is run at once, as Metal runs a handler added
++// once its stage has passed
++@property(nonatomic) BOOL finished;
+ // NATIVE_METAL_DUMP_CB: the textures this command buffer wrote, met while it was encoded (dumpTargets), the render pass's attachments
+ // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
+ @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
+@@ -3052,8 +3117,55 @@ static char kUserDictionaryKey;
+  }
+  return made;
+ }
+-- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}
+-- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_completedHandlers addObject:[block copy]];}}
++// (hakios on the Alldocube U880, 2026-12-12) A handler added once its stage has passed is run at once, as Metal runs it. The window
++// server deletes an image of its Metal context by a scheduled handler (HakiosMetalCA.m's metal_handlers=1: MetalContext::delete_image's
++// is a scheduled one), and one added to a buffer that was scheduled already stayed in the array and was never run: so every picture of a
++// film the window server had shown stayed with it to the end of the run (NOTES-364: 414, 432 -- backboardd 16 of 16 taken, none let go,
++// and the player and the decoder's process, which wait for it, the same). The count of them, and where in QuartzCore the first was
++// added, are in the status line (native_bridge_metal_formats_locked).
++static void noteLateHandler(const char *kind, id handler) {
++ static std::atomic<unsigned> said{0};
++ (kind[0]=='s'?gLateScheduled:gLateCompleted).fetch_add(1);
++ if(kind[0]!='s' || said.fetch_add(1)!=0)return;
++ gLateInvoke.store(blockInvoke(handler)&0x7fffffffffffull);
++ void *frames[12];
++ const int n=backtrace(frames,12);
++ unsigned kept=0;
++ for(int i=1;i<n && kept<3;i++) {
++  Dl_info info={};
++  if(!dladdr(frames[i],&info) || !info.dli_fname || !strstr(info.dli_fname,"/QuartzCore"))continue;
++  gLateWhere[kept++].store(((uint64_t)(uintptr_t)frames[i]-(uint64_t)(uintptr_t)info.dli_fbase)&0xffffffffffffull);
++ }
++}
++// ... run at once, and asynchronously, as the K90 port's are (annibalemetal_completion.inc: "Handlers remain asynchronous"): the
++// caller may hold locks of its own, or be walking a list the handler changes. (433: run on the caller's thread, WebKit's GPU process
++// died at the film's first pictures -- QuartzCore's own code, on a dispatch queue, in malloc's trap.)
++- (void)deliverLate:(MTLCommandBufferHandler)block {
++ dispatch_queue_t queue=self->_queue.completionQueue;
++ dispatch_async(queue?queue:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{block((id<MTLCommandBuffer>)self);});
++}
++- (void)addScheduledHandler:(MTLCommandBufferHandler)block {
++ if(!block)return;
++ bool late=false;
++ @synchronized(self){
++  if(self->_schedulingDelivered)late=true;
++  else [self->_scheduledHandlers addObject:[block copy]];
++ }
++ if(!late)return;
++ noteLateHandler("scheduled",block);
++ [self deliverLate:block];
++}
++- (void)addCompletedHandler:(MTLCommandBufferHandler)block {
++ if(!block)return;
++ bool late=false;
++ @synchronized(self){
++  if(self->_finished)late=true;
++  else [self->_completedHandlers addObject:[block copy]];
++ }
++ if(!late)return;
++ noteLateHandler("completed",block);
++ [self deliverLate:block];
++}
+ // A drawable (RenderBox's CAMetalLayer path) is presented once the GPU has written it: this runtime's scheduling comes before completion.
+ - (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable present];}];}
+ - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:time];}];}
+@@ -3125,6 +3237,7 @@ static char kUserDictionaryKey;
+   // A frontend refusal or a failed submission never scheduled. Unblock its waiter without inventing a scheduled event.
+   if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];dispatch_group_leave(_schedulingHandlers);}
+   completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
++  self->_finished=YES;
+  }
+  if(!watched.empty()) {
+   // A command buffer refused before its commit never hashed its sources.
+@@ -4367,6 +4480,13 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
++ // (hakios) Core Animation's uber shaders: the variant of the pipeline (native_bridge_metal_variant_hook) in place of the function
++ if(native_bridge_metal_variant_hook && ([d.vertexFunction.name hasPrefix:@"fixed_"] || [d.fragmentFunction.name hasPrefix:@"fixed_"])) {
++  id<MTLFunction> vertex=variantFunction(d.vertexFunction,d.label,true),fragment=variantFunction(d.fragmentFunction,d.label,false);
++  if(vertex!=d.vertexFunction || fragment!=d.fragmentFunction) {
++   d=[d copy];d.vertexFunction=vertex;d.fragmentFunction=fragment;
++  }
++ }
+  auto *p=new NBRenderDescriptor();
+  if(!renderDescriptor(d,p,error)) {
+   static std::atomic<int> told{0};
+@@ -4550,7 +4670,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+ #if defined(__arm64e__)
+  if(!base){NBLOG(@"native-metal: no _MTLDevice");return nil;}
+ #else
+- if(!base || class_getInstanceSize(base)!=536){NBLOG(@"native-metal: unexpected _MTLDevice ABI");return nil;}
++ if(!base){NBLOG(@"native-metal: no _MTLDevice");return nil;}  // (hakios: iOS 16.5, whose _MTLDevice is of another size)
+ #endif
+ #endif
+  if(!base)base=[NSObject class];
+@@ -4597,6 +4717,11 @@ static size_t native_bridge_metal_formats_locked(char *out,size_t size) {
+  int n=snprintf(out,size,"tex x%llu s%llu/%llu p%llu b%llu f",(unsigned long long)gTextureRefusals.load(),(unsigned long long)gSurfaceTextures.load(),
+               (unsigned long long)gSurfaceRefusals.load(),(unsigned long long)gSurfacePlanar.load(),(unsigned long long)gSurfaceB3a8.load());
+  for(unsigned i=0;i<gFormatCount && n>0 && (size_t)n<size;i++)n+=snprintf(out+n,size-(size_t)n,"%u ",gFormats[i]);
++ // (hakios, 2026-12-12) sf: the textures over surfaces given back; late s/c: the handlers added once their stage had passed
++ // (run at once); qc: where in QuartzCore the first scheduled one was added, three return addresses from its image header
++ if(n>0 && (size_t)n<size)n+=snprintf(out+n,size-(size_t)n," sf%llu late%llu/%llu qc+%llx+%llx+%llx",(unsigned long long)gSurfaceTextureFrees.load(),
++              (unsigned long long)gLateScheduled.load(),(unsigned long long)gLateCompleted.load(),(unsigned long long)gLateWhere[0].load(),
++              (unsigned long long)gLateWhere[1].load(),(unsigned long long)gLateWhere[2].load());
+  return n>0?(size_t)n:0;
+ }
+ // The benchmark's rows (native_bridge_metal_benchmark), kept for the telemetry table.
