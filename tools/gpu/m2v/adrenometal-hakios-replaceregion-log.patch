@@ -1,0 +1,27 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1236,7 +1236,23 @@
+    _pvrtc==160 || _pvrtc==161 || _pvrtc==164 || _pvrtc==165)];
+   return;
+  }
+- if(!nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length))NBLOG(@"native-metal: replaceRegion refused: %@",lastError());
++ if(!nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length)){
++  /* hakios on the Alldocube U880 (2026-12-18): the refused call's own facts, six times a process at most, with the stack of its
++   * caller -- the still image's processor has one of these in every run, and the frame it delivers is one flat colour. */
++  static std::atomic<int> rrSaid{0};
++  if(rrSaid.fetch_add(1)<6){
++   NSArray *stack=[NSThread callStackSymbols];
++   NSString *rrFacts=[NSString stringWithFormat:@"native-metal: replaceRegion refused, the call: %@ | texture %llux%llux%llu fmt %llu options %llx usage %llu level %lu slice %lu over %s %llu at %lu, surface %u; region %lld,%lld,%lld %llux%llux%llu; rows %llu image %llu bytes %llu; the caller:\n%s",
++    lastError(),(unsigned long long)_descriptor.width,(unsigned long long)_descriptor.height,(unsigned long long)_descriptor.depth,
++    (unsigned long long)_descriptor.format,(unsigned long long)_descriptor.options,(unsigned long long)_descriptor.usage,(unsigned long)level,
++    (unsigned long)slice,_buffer?"a buffer":"no buffer",_buffer?(unsigned long long)nmb_buffer_length(_buffer.handle):0ull,(unsigned long)_offset,
++    _surface?IOSurfaceGetID(_surface):0u,(long long)r.origin.x,(long long)r.origin.y,(long long)r.origin.z,(unsigned long long)r.size.width,
++    (unsigned long long)r.size.height,(unsigned long long)r.size.depth,(unsigned long long)row,(unsigned long long)image,(unsigned long long)length,
++    [[stack subarrayWithRange:NSMakeRange(0,stack.count<8?stack.count:8)] componentsJoinedByString:@"\n"].UTF8String];
++   fprintf(stderr,"%s\n",rrFacts.UTF8String);fflush(stderr);   /* (stderr is the kernel's log here; NSLog is the render server's alone) */
++  }
++  NBLOG(@"native-metal: replaceRegion refused: %@",lastError());
++ }
+ }
+ - (void)replacePvrtcRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes length:(size_t)length {
+  const bool twoBit=_pvrtc==160 || _pvrtc==161 || _pvrtc==164 || _pvrtc==165,alpha=_pvrtc>=164;

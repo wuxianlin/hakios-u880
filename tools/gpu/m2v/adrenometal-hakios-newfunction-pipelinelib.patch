@@ -1,0 +1,27 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -851,6 +851,9 @@
+  {std::lock_guard<std::mutex> hold(lock);if(!seen.insert(key).second)return [NSMethodSignature signatureWithObjCTypes:"@@:"];}
+  if(gMissing)gMissing(class_getName(object_getClass(self)),sel_getName(selector));
+  noteProblem([NSString stringWithFormat:@"missing %s (answered nil)",key.c_str()]);
++ /* hakios (2026-12-18, the Alldocube U880): said on stderr too, once a process for each -- the status line keeps the last two
++	 * problems alone, and a selector the still image processor asks for was lost among them. */
++ fprintf(stderr,"native-metal: missing -[%s %s] (answered nil)\n",class_getName(object_getClass(self)),sel_getName(selector));fflush(stderr);
+  return [NSMethodSignature signatureWithObjCTypes:"@@:"];
+ }
+ // The objects declare their Metal protocols, so a selector they lack can come with the protocol's own signature: a void method takes
+@@ -1561,6 +1564,14 @@
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
+  return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];
+ }
++// (hakios 2026-12-18, the Alldocube U880) The same call with the pipeline library instead of the function cache (iOS 26's
++// CMImaging, the still image processor's kernels): asked in every run that took a photograph, and answered nil for not being
++// here. As without the library: a function with its constants.
++- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)library
++                                 error:(NSError **)error {
++ (void)library;
++ return [self newFunctionWithName:name constantValues:values error:error];
++}
+ // zeroRest: every constant the function declares that values leaves out is zero (nmb_function_new_specialized_zero_rest); only for the
+ // retry of a pipeline the runtime refused because such a constant had no value.
+ - (id<MTLFunction>)nb_newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values zeroRest:(BOOL)zeroRest

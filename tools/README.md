@@ -6,7 +6,8 @@ storage ([docs/DESIGN.md](../docs/DESIGN.md), "The place of the system image").
 
 | File | What it is |
 | --- | --- |
-| `ios26-build.sh` | The steps of the images, in the container (`docker/build.sh image [STEP...]`): the IPSW unpacked, the loader, the libraries, the small image, the system image, the camera resources, the boot image |
+| `ios26-build.sh` | The steps of the images, in the container (`docker/build.sh image [STEP...]`): the IPSW unpacked, the loader, the libraries, the GPU's user space, the small image, the system image, the camera resources, the boot image |
+| `gpu/build.sh` | The user space of the GPU: Mesa's Turnip for the Adreno 732, and the tree's Metal plug-in over Metal on Vulkan (AdrenoMetal, metal2vulkan), each source at a named version with the port's patches beside it (`docker/build.sh gpu [STEP...]`) |
 | `rc.jobs` | What `/hakios/sbin/init` runs on the tablet after the small image's first lines: the lock screen's unlock, and the tree's own list |
 | `camera-resources.py` | The identity's camera resources off the system image (CMCapture.framework/J410: what needs an iPhone's ISP turned off), staged for the small image's /cmcapture |
 | `boot-image.py` | `boot.img` and `u880.payload` from the kernel, the loader, the firmware's three files, the small image and the device package: what `fastboot boot` starts and what the launcher sends before `oem run` |t boot` starts, and what the launcher sends over USB before `oem run` |
@@ -16,9 +17,9 @@ storage ([docs/DESIGN.md](../docs/DESIGN.md), "The place of the system image").
 
 ## ios26-build.sh: the images
 
-    IPSW=FILE docker/build.sh image            # every step, in its order: unpack loader libraries small system camera small boot
+    IPSW=FILE docker/build.sh image            # every step, in its order: unpack loader libraries gpu small system camera small boot
     docker/build.sh image small boot           # the steps named, as often as wanted
-    SECS=900 BOOT_ARGS="--boot-arg metal=0" docker/build.sh image boot
+    SECS=900 BOOT_ARGS="--boot-arg gpu=0" docker/build.sh image boot   # the boot image alone, one argument replaced (here: all drawn in software)
 
 Run in the build container (docker/run.sh makes it), the kernel built (`docker/build.sh kernel`) and the firmware's three
 files there (`uefi/apply.sh`, `uefi/build.sh`), with the IPSW of iPad16,1, iPadOS 26.6.2 (23G90) under `build/ipsw/` or
@@ -38,6 +39,23 @@ image on `/hakios`.  The boot arguments are the board's and `phone_u880_defconfi
 `loader_return_after` from `SECS` (the launcher sets it anew for each run).  The sensors' registry of a tablet (its
 calibration: `firmware/pull.sh --write` reads it into `build/firmware-tablet/`) goes into the image's /fw/sensors when it is
 there; a CI's image has none, and the sensors' hub does not know its sensors without it.
+
+## gpu/build.sh: the user space of the GPU
+
+    docker/build.sh gpu                         # every step: compiler turnip m2v metal
+    docker/build.sh gpu metal                   # the plug-in linked anew (after an edit of components/metal, or of a patch)
+
+What a boot with `gpu=1 metal=1 metal_m2v=1` needs beside the kernel's driver, each source at the version the script names:
+
+| Step | Of what | What comes out |
+| --- | --- | --- |
+| `compiler` | Mesa 25.0.7, the tree's own `components/metal/plugin/tools/mk-mesa.sh` (its AIR front end and ir3) | the compiler for arm64 under `build/xnu-12377-hakios-deps/build/mesa/`, with the venv and the Vulkan headers the other steps take |
+| `turnip` | Mesa 26.3.2 (archive.mesa3d.org, by its hash) with `tools/gpu/mesa/`: six Darwin patches and `hakios-drm/`, libdrm's stand-in over the kernel's GPU service | `build/ios26/obj/libvulkan_freedreno.dylib` |
+| `m2v` | UniXNU/AdrenoMetal at `243d63c` with eight patches, steelbrain/metal2vulkan at `624bab3` with the bridge's patches and four of the port's (`tools/gpu/m2v/`; `ios16-compat.h`: what the 16.5 SDK lacks of 17's); Rust's stable with the target `aarch64-apple-ios` | `build/gpu/m2v/out/frontend.o` and `libadreno_metal_bridge.a` |
+| `metal` | the tree's plug-in, `components/metal/plugin`, in arm64 with those linked in (the five `native_bridge_metal_*` functions it imports weakly) | `build/ios26/obj/HakiosMetal` |
+
+The small image takes both from `build/ios26/obj/` (`root26-darwin.sh`: every library of it into `/hakios/lib`, `HakiosMetal` as
+`/hakios/lib/HakiosMetal.bundle`), and the system image links the bundle into `/System/Library/Extensions`, where Metal opens it.
 
 ## boot-image.py
 

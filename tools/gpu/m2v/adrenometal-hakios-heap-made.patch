@@ -1,0 +1,16 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4203,6 +4203,13 @@
+  if(!d)return nil;
+  NmbHeap *handle=nmb_heap_new(gDevice,d.type,d.size,(uint64_t)d.resourceOptions);
+  if(!handle){NBLOG(@"native-metal: heap refused: %@",lastError());return nil;}
++ // (hakios on the Alldocube U880, 2026-12-16) said for each heap made: its type, size and options, and how much the heaps of
++ // the process hold in all -- the camera's processors ask for heaps of their own, and the tablet's memory above the system's is
++ // some hundreds of megabytes
++ // heaps of their own, and the tablet's memory above the system's is some hundreds of megabytes
++ static std::atomic<unsigned long long> gHeapBytes{0};
++ NBLOG(@"native-metal: heap made: type %lu, %llu bytes, options %#lx; %llu bytes in heaps of this process now",(unsigned long)d.type,
++  (unsigned long long)d.size,(unsigned long)d.resourceOptions,gHeapBytes.fetch_add(d.size)+d.size);
+  NBHeap *heap=[NBHeap new];heap.handle=handle;heap.options=d.resourceOptions;heap.heapType=d.type;return (id<MTLHeap>)heap;
+ }
+ // A descriptor the runtime refuses answers {0, 0}, as Metal answers one it makes no texture of.

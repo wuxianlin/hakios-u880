@@ -1,0 +1,40 @@
+MESA_GPU_TRACEFILE names a file a process: "NAME.PID". On the Alldocube U880 every process with the device (the window
+server, SpringBoard, the widgets' renderers) opened the one file for writing and emptied it, and what was read of it was
+never the window server's frames (run 233).
+
+On Mesa 26.3.2 (2026-12-17): Mesa itself substitutes a process's id where the name has "%p" (MESA_GPU_TRACEFILE=name%p),
+and has compression and a template with "%i" for contexts; the patch adds to that, and takes nothing away: a name
+without "%p" gets ".%p" after it, so that a plain name is the file of one process, as the patch of 25.0.7 had it.
+
+diff --git a/src/util/perf/u_trace.c b/src/util/perf/u_trace.c
+index 2dbd0103..56a66336 100644
+--- a/src/util/perf/u_trace.c
++++ b/src/util/perf/u_trace.c
+@@ -44,6 +44,7 @@
+ 
+ #define __NEEDS_TRACE_PRIV
+ #include "u_trace_priv.h"
++#include <unistd.h>
+ 
+ #define TIMESTAMP_BUF_SIZE 0x1000
+ 
+@@ -476,6 +477,19 @@ u_trace_state_init_once(void)
+    const char *tracefile_name = debug_get_option("MESA_GPU_TRACEFILE", NULL);
+    char *expanded = NULL;
+    if (tracefile_name && __normal_user()) {
++      /*
++       * hakios (m2v/tools/turnip-utrace-file.patch): a file a process -- "NAME.PID": on the Alldocube U880 every
++       * process with the device (the window server, SpringBoard, the widgets' renderers) opened the one file
++       * for writing and emptied it, and what was read of it was never the window server's frames (run 233).
++       * Mesa since puts the process's id where a name has "%p"; a name that has none gets one after it.
++       */
++      char unique[1024];
++
++      if (!strstr(tracefile_name, "%p")) {
++         snprintf(unique, sizeof(unique), "%s.%%p", tracefile_name);
++         tracefile_name = unique;
++      }
++
+       /* "%p" is substituted here, before anything else looks at the name, so
+        * it applies in every mode. It separates processes, where "%i" separates
+        * contexts within one: a driver environment variable set for a whole

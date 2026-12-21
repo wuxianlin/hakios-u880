@@ -1,0 +1,52 @@
+TU_DEBUG=fbgmem: a pass whose pipeline samples its own attachment (VK_EXT_attachment_feedback_loop_layout) stays in
+GMEM instead of being sent to sysmem -- for measuring what the sysmem mode costs the window server's frames on the
+Alldocube U880. Off unless asked.
+
+On Mesa 26.3.2 (2026-12-17): the flag is BITFIELD64_BIT(48), where it was 1 << 30 on 25.0.7 -- Mesa's own flags are
+numbered with BITFIELD64_BIT() up to 38 now, and the hakios flags take from 48, above them, so that the two do not
+shift each other.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index ba24bca0..9df71f02 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5572,8 +5572,11 @@ tu_bind_fs(struct tu_cmd_buffer *cmd, struct tu_shader *fs)
+ static void
+ tu_pipeline_update_rp_state(struct tu_cmd_state *cmd_state)
+ {
++   /* hakios (m2v/tools/turnip-fbgmem.patch): TU_DEBUG=fbgmem keeps such a pass in GMEM, where a sampled
++    * attachment reads the memory as it was before the pass (the snapshot of it) -- for measuring what the
++    * sysmem mode costs the window server's frames on the Alldocube U880 */
+    if (cmd_state->pipeline_disable_gmem &&
+-       !cmd_state->rp.disable_gmem) {
++       !cmd_state->rp.disable_gmem && !TU_DEBUG(FBGMEM)) {
+       /* VK_EXT_attachment_feedback_loop_layout allows feedback loop to involve
+        * not only input attachments but also sampled images or image resources.
+        * But we cannot just patch gmem for image in the descriptors.
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 76e4f4af..0408025b 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "fbgmem", TU_DEBUG_FBGMEM },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index c212db40..0007d9e0 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,10 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   /* hakios (m2v/tools/turnip-fbgmem.patch): a pass whose pipeline samples its own attachment
++    * (VK_EXT_attachment_feedback_loop_layout) stays in GMEM instead of being sent to sysmem. The flags of the
++    * hakios patches are numbered from 48, above the ones Mesa has, so that the two do not shift each other. */
++   TU_DEBUG_FBGMEM                   = BITFIELD64_BIT(48),
+ };
+ 
+ struct tu_env {

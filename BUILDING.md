@@ -74,6 +74,7 @@ docker/build.sh image small boot   # or the steps named
 | `unpack` | `build/ios26/`: the IPSW (`IPSW=FILE`, or the one under `build/ipsw/`) unpacked by the tree's `darwin/tools/unpack.sh` -- 26 GB; the dyld shared cache through pacstrip |
 | `loader` | The loader with the identity of the IPSW's device tree (`arch/arm64/boot/loader.efi` of the tree) |
 | `libraries` | `build/ios26/obj/`: the libraries the kernel inserts into processes (`darwin/userland/inj26.sh`, at the addresses of the IPSW's own dyld cache), and the VideoToolbox plug-in of the Iris decoder, AV1 by dav1d (`vt26.sh`) |
+| `gpu` | `build/ios26/obj/`: the user space of the GPU (`tools/gpu/build.sh`) -- Mesa's Turnip (`libvulkan_freedreno.dylib`) and the Metal plug-in over Metal on Vulkan (`HakiosMetal`: the tree's `components/metal/plugin` with AdrenoMetal and metal2vulkan linked in); its work under `build/gpu/` |
 | `small` | `build/ios26/root26-darwin.apfs`: the small image (`/hakios`) -- our programs, the libraries, the tablet's firmware as `/fw` (`firmware/`, and the sensors' registry of a tablet under `build/firmware-tablet/` when `firmware/pull.sh --write` has read it), the jobs (`tools/rc.jobs`); the kernel's first root on this tablet, its `/sbin/launchd` stage0dsu |
 | `system` | `build/ios26/system.apfs`: the system volume of the IPSW, pruned, with our launchd jobs |
 | `camera`, `small` | The identity's camera resources off the system volume (`tools/camera-resources.py`), into the small image |

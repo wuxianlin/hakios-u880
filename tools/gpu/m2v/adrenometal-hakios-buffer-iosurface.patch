@@ -1,0 +1,24 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4253,6 +4258,21 @@
+  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
+  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;return (id<MTLBuffer>)buffer;
+ }
++// newBufferWithIOSurface: : the surface's memory as a buffer, the import a texture over the surface is given (so the two
++// share their pages). NRFV3's processor controller asks it for its gain map's output (hakios on the Alldocube U880, the
++// photograph of 2026-12-15: through CMImaging's CMMTLDevice proxy, which forwards to the device what the device responds to
++// and throws otherwise; cameracaptured died there twice).
++- (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface {
++ if(!surface)return nil;
++ void *base=IOSurfaceGetBaseAddress(surface);const size_t page=(size_t)getpagesize(),allocation=IOSurfaceGetAllocSize(surface);
++ if(!page || (page&(page-1)) || !base || ((uintptr_t)base&(page-1)) || !allocation || allocation>SIZE_MAX-(page-1)) {
++  NBLOG(@"native-metal: a buffer over IOSurface %u is refused: the surface has no memory to map",IOSurfaceGetID(surface));return nil;
++ }
++ const size_t bytes=(allocation+page-1)&~(page-1);
++ NBBuffer *buffer=surfaceBuffer(surface,base,bytes);
++ if(!buffer){NBLOG(@"native-metal: a buffer over IOSurface %u is refused: %@",IOSurfaceGetID(surface),lastError());return nil;}
++ return (id<MTLBuffer>)buffer;
++}
+ - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options {
+  if(!bytes)return nil;
+  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,bytes);

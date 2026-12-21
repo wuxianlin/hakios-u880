@@ -1,0 +1,20 @@
+--- a/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
+@@ -4833,6 +4833,9 @@
+ /// recording a lost device. `allocate_raw` fails only with a Vulkan result; any other error is
+ /// internal.
+ pub(super) fn recording_error(device: &Device, error: Error) -> CommandBufferError {
++    // hakios (2026-12-09): said for the log, which error failed the recording -- the command buffer's own error
++    // says Internal(VkResultCode(-13)) for every one of these (the Alldocube U880: 35 to 903 a run)
++    eprintln!("m2v: a command buffer's recording failed: {error}");
+     match error {
+         Error::DeviceLost => submission_error(device, vk::Result::ERROR_DEVICE_LOST),
+         Error::OutOfMemory(_) => CommandBufferError::OutOfMemory,
+@@ -4868,6 +4871,7 @@
+ 
+ /// The command-buffer error of a failed submission, recording a lost device.
+ fn submission_error(device: &Device, error: vk::Result) -> CommandBufferError {
++    eprintln!("m2v: a submission failed: {error:?}");
+     match device.failed(error) {
+         Error::DeviceLost => CommandBufferError::DeviceLost,
+         Error::OutOfMemory(_) => CommandBufferError::OutOfMemory,

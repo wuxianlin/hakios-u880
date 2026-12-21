@@ -1,0 +1,162 @@
+--- a/crates/metal2vulkan-runtime/src/values.rs
++++ b/crates/metal2vulkan-runtime/src/values.rs
+@@ -145,6 +145,18 @@
+     ///   (`Device::new_buffer_with_vk_buffer`).
+     pub const PRIVATE_BIT: u64 = 1 << 24;
+ 
++    /// Bits 10, 21 and 22 (0x400, 0x20_0000, 0x40_0000): private options that iPadOS 26.6.2's own
++    /// frameworks set. Met on a camera processor's heap (hakios on the Alldocube U880, 2026-12-15:
++    /// `newHeapWithDescriptor:` asked with 0x600400 for the photograph's noise reduction and fusion;
++    /// CMImaging's `-[FigMetalHeapAllocator setupWithDescriptor:]` sets 0x600000 on a heap whose
++    /// allocator descriptor says `wireMemory`). What Metal does with them is not measured here (no
++    /// device of that system was): the runtime takes them wherever it takes bit 24 where the
++    /// resource is of memory the runtime gives it, and announces
++    /// `metal2vulkan-degrade-private-resource-option`; a resource made of them reports its options
++    /// without them. Unlike bit 24 they are not refused of a texture descriptor or a buffer of a
++    /// length or of bytes: Metal's asserting there is measured of bit 24 alone.
++    pub const UNMEASURED_BITS: u64 = (1 << 10) | (1 << 21) | (1 << 22);
++
+     /// The options of these three modes.
+     pub fn new(
+         storage: StorageMode,
+@@ -173,10 +185,10 @@
+     }
+ 
+     /// The options of Metal's raw value `raw`: refused when it sets a bit outside the three
+-    /// fields and [`PRIVATE_BIT`](Self::PRIVATE_BIT), or a field to a value its type does not
+-    /// define.
++    /// fields, [`PRIVATE_BIT`](Self::PRIVATE_BIT) and [`UNMEASURED_BITS`](Self::UNMEASURED_BITS),
++    /// or a field to a value its type does not define.
+     pub fn from_raw(raw: u64) -> Result<ResourceOptions, Error> {
+-        if raw & !(Self::DEFINED | Self::PRIVATE_BIT) != 0 {
++        if raw & !(Self::DEFINED | Self::PRIVATE_BIT | Self::UNMEASURED_BITS) != 0 {
+             return Err(undefined("MTLResourceOptions", raw));
+         }
+         let options = ResourceOptions(raw);
+@@ -225,13 +237,23 @@
+         )
+     }
+ 
+-    /// The options without [`PRIVATE_BIT`](Self::PRIVATE_BIT), and whether they set it.
++    /// The options without [`PRIVATE_BIT`](Self::PRIVATE_BIT) and
++    /// [`UNMEASURED_BITS`](Self::UNMEASURED_BITS), and whether they set the former: the answer the
++    /// callers decide by is bit 24's alone.
+     pub(crate) fn without_private_bit(self) -> (ResourceOptions, bool) {
+         (
+-            ResourceOptions(self.0 & !Self::PRIVATE_BIT),
++            ResourceOptions(self.0 & !(Self::PRIVATE_BIT | Self::UNMEASURED_BITS)),
+             self.0 & Self::PRIVATE_BIT != 0,
+         )
+     }
++
++    /// The options without [`UNMEASURED_BITS`](Self::UNMEASURED_BITS), and those they set.
++    pub(crate) fn without_unmeasured_bits(self) -> (ResourceOptions, u64) {
++        (
++            ResourceOptions(self.0 & !Self::UNMEASURED_BITS),
++            self.0 & Self::UNMEASURED_BITS,
++        )
++    }
+ }
+ 
+ /// `MTLCommandBufferStatus`.
+--- a/crates/metal2vulkan-runtime/src/degradation.rs
++++ b/crates/metal2vulkan-runtime/src/degradation.rs
+@@ -3123,7 +3123,38 @@
+         if !crate::read_only_view::VIEWS_DROP_WRITES {
+             return (self.take_options(call, options), false);
+         }
+-        options.without_private_bit()
++        let (taken, private) = options.without_private_bit();
++        (self.take_unmeasured_bits(call, taken), private)
++    }
++
++    /// `options` announced once where they set [`ResourceOptions::UNMEASURED_BITS`]
++    /// ([`Degradation::PrivateResourceOption`]): the private bits iPadOS 26's own frameworks set,
++    /// which the resource is made as without.
++    fn announce_unmeasured_bits(&self, call: &'static str, options: ResourceOptions) {
++        let bits = options.raw() & ResourceOptions::UNMEASURED_BITS;
++        if bits == 0 {
++            return;
++        }
++        self.degrade(Degradation::PrivateResourceOption, || {
++            (
++                format!("`{call}` with resource options {:#x}", options.raw()),
++                format!(
++                    "the resource is made as without the private option bits {bits:#x}, which iPadOS \
++                     26's own frameworks set and Metal's meaning of which is not measured here, and \
++                     its options read without them"
++                ),
++            )
++        });
++    }
++
++    /// `options` without [`ResourceOptions::UNMEASURED_BITS`], announced where they were set.
++    pub(super) fn take_unmeasured_bits(
++        &self,
++        call: &'static str,
++        options: ResourceOptions,
++    ) -> ResourceOptions {
++        self.announce_unmeasured_bits(call, options);
++        options.without_unmeasured_bits().0
+     }
+ 
+     /// `options` as the runtime makes `call`'s resource of them where Metal makes it with
+@@ -3147,6 +3178,7 @@
+                 )
+             });
+         }
++        self.announce_unmeasured_bits(call, options);
+         taken
+     }
+ 
+@@ -3162,7 +3194,7 @@
+         options: ResourceOptions,
+     ) -> Result<ResourceOptions, Error> {
+         refuse_private_bit(call, options)?;
+-        Ok(options)
++        Ok(self.take_unmeasured_bits(call, options))
+     }
+ 
+     /// `descriptor`, refused where its options set [`ResourceOptions::PRIVATE_BIT`] (`Invalid`,
+@@ -3176,7 +3208,11 @@
+         descriptor: &TextureDescriptor,
+     ) -> Result<TextureDescriptor, Error> {
+         refuse_private_bit(call, descriptor.resource_options)?;
+-        Ok(*descriptor)
++        let resource_options = self.take_unmeasured_bits(call, descriptor.resource_options);
++        Ok(TextureDescriptor {
++            resource_options,
++            ..*descriptor
++        })
+     }
+ 
+     /// Announce what `stages` (a variant's) record, `at` its making or a bind
+--- a/crates/metal2vulkan-runtime/src/tests/values.rs
++++ b/crates/metal2vulkan-runtime/src/tests/values.rs
+@@ -85,6 +85,26 @@
+     assert!(ResourceOptions::from_raw(0x200_0000).is_err());
+ }
+ 
++/// The private bits iPadOS 26's own frameworks set (0x400, 0x20_0000 and 0x40_0000: a camera
++/// processor's heap asks with 0x600400) are taken as bit 24 is: not refused, dropped by
++/// `without_private_bit`, which answers for bit 24 alone; bit 11 stays undefined.
++#[test]
++fn the_unmeasured_private_bits_are_taken_apart() {
++    let raw = 0x60_0400 | 0x20;
++    let options = ResourceOptions::from_raw(raw).unwrap();
++    assert_eq!(options.raw(), raw);
++    assert_eq!(options.storage_mode(), Ok(StorageMode::Private));
++    assert_eq!(
++        options.without_private_bit(),
++        (ResourceOptions::private(), false)
++    );
++    assert_eq!(
++        options.without_unmeasured_bits(),
++        (ResourceOptions::private(), 0x60_0400)
++    );
++    assert!(ResourceOptions::from_raw(0x800).is_err());
++}
++
+ #[test]
+ fn undefined_raw_values_are_refused() {
+     let undefined = |ty, raw| {

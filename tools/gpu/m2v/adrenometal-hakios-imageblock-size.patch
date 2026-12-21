@@ -1,0 +1,43 @@
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -2643,6 +2643,16 @@
+     })
+ }
+ 
++/// `setImageblockWidth:height:`: the cells of each threadgroup's explicit imageblock, read by a kernel's
++/// `air.get_imageblock_{width,height}` and charged with the dispatch's threadgroup memory.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_compute_set_imageblock_size(encoder: *mut NmbEncoder, width: u32, height: u32) -> bool {
++    guard(false, || {
++        compute(encoder)?.set_imageblock_size(u64::from(width), u64::from(height)).map_err(e("imageblock size"))?;
++        Ok(true)
++    })
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "C" fn nmb_compute_dispatch(encoder: *mut NmbEncoder, size: *const u64, per_group: *const u64, threads: bool) -> bool {
+     guard(false, || {
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -309,6 +309,7 @@
+ 
+ bool nmb_compute_set_pipeline(NmbEncoder *, NmbComputePipeline *);
+ bool nmb_compute_set_threadgroup_memory(NmbEncoder *, uint32_t length, uint32_t index);
++bool nmb_compute_set_imageblock_size(NmbEncoder *, uint32_t width, uint32_t height);
+ bool nmb_compute_dispatch(NmbEncoder *, const uint64_t size[3], const uint64_t per_group[3], bool threads);
+ bool nmb_compute_dispatch_indirect(NmbEncoder *, NmbBuffer *, uint64_t offset, const uint64_t per_group[3]);
+ 
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2402,6 +2402,11 @@
+ - (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i {
+  ENCODE([self check:nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i) what:"setThreadgroupMemoryLength"]);
+ }
++// The cells of each threadgroup's explicit imageblock (iOS 17's setImageblockWidth:height:, which CMImaging sends before every
++// imageblock kernel of its toolbox): the runtime has them, the bridge had no way to say them, so a kernel read 1 by 1.
++- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h {
++ ENCODE([self check:nmb_compute_set_imageblock_size(self.handle,(uint32_t)w,(uint32_t)h) what:"setImageblockWidth:height:"]);
++}
+ - (void)dispatch:(MTLSize)size group:(MTLSize)group threads:(bool)threads {
+  gDispatches++;self.commandBuffer->encodedWork.dispatches++;
+  const std::array<uint64_t,3> s={size.width,size.height,size.depth},g={group.width,group.height,group.depth};
