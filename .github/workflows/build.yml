@@ -85,7 +85,9 @@ jobs:
             [ "$n" -gt 0 ] && printf '   %-11s in, %d times\n' "$word" "$n" || { echo "--- $word is NOT in the kernel"; exit 1; }
           done
           sha256sum "$K"
+      # (not fatal: the artifacts' storage is the account's, and the kernel is in the image job's ci-latest as kernel.bin too)
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: hakios-u880-kernel
           path: build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
