@@ -115,6 +115,11 @@ and keeps its files for the run (`board/tablet_fw.c`): asked for a file of `/fw`
 own first, then the small image's, then the root's, and the hub's file service (`board/fastrpc.c`) joins their names to its
 manifest.  A tablet with no file there is served the image's files alone, as every release was before.
 
+**The network to join** is its owner's, and travels the same way: the kernel's Wi-Fi driver (`board/wifi.c`) joins the network of
+the file `network` -- its name, its passphrase --, and asks the tablet's own files first; the launcher puts the user's there at
+`put`, from `wifi.txt` beside it (`launcher/README.md`, The network to join).  The system's own Wi-Fi settings do not join a
+network on this kernel yet: that is the way still to make, and it does not need a file.
+
 **The GPU's user space** is built of this repository (`tools/gpu/build.sh`): Mesa's Turnip at 26.3.2 with the port's six
 Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU service); AdrenoMetal's frontend and
 steelbrain's metal2vulkan runtime, each at a commit with the port's patches (the crates as the lockfile names them); and the
