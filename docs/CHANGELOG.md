@@ -3,6 +3,17 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **Camera ended on each launch on iPadOS 27.2 (2026-12-22, the Alldocube U880, run 864): fixed.**  The hook that says what
+  Camera asks its preview layer (`libhakios-camapp.dylib`, components/camera/src/inject_camera_app.c) printed, of a method
+  with fewer than four arguments, the words of the registers that were not given: the walk of the method's type encoding came
+  to its end with the count equal to the next place's, and took that place for an object -- `setSinkID:` said its argument
+  twice, and on the fifth call the leftover word was read as a class: signal 11 in `object_getClassName`, on every launch.
+  The same on 26.6.2, by luck not met (runs 544 and 545 were of it).  Two things are mended: the walk (`type_words.h`, with
+  `workbench/type_words_test.c`) gives a place an argument only where the types reach it, and reads quoted classes, protocols
+  and blocks as the runtime writes them; and `readable()` -- which asks the kernel whether a word can be an object's address
+  -- no longer takes XNU's answer for a word outside the task's range, where `vm_read_overwrite` succeeds with nothing
+  written (an empty copy: `vm_map_copyin_internal` makes a virtual copy of a range its map does not hold): the word is read
+  twice, into buffers filled differently.
 - **The tablet's own files for /fw (2026-12-22, the Alldocube U880's sensors).**  An image has what is every tablet's of a
   board; the registry of its sensors hub is each tablet's own (Android's hub wrote it of that tablet's chips and their
   calibration), and no release could carry it, so in a release the hub knew no sensor.  Now `board/tablet_fw.c` keeps such

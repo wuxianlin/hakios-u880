@@ -3,7 +3,7 @@
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
 change in the repository's own files: 87.  The feature's files that are the port's own -- its drivers among them -- are not
-in a patch: they are kernel/overlay/, laid over the tree as they are (28 of them here).
+in a patch: they are kernel/overlay/, laid over the tree as they are (30 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
@@ -3256,7 +3256,7 @@ index 526cc75d1ac1f526bcdaee493065e6bb8a6ab23f..a2babbf1696f79b71e429e5213d97485
  	return 2;
  }
 diff --git a/components/camera/src/inject_camera_app.c b/components/camera/src/inject_camera_app.c
-index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de42a0dcb1 100644
+index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..3eac5608435dc11528f14041b221b3f5930b55cb 100644
 --- a/components/camera/src/inject_camera_app.c
 +++ b/components/camera/src/inject_camera_app.c
 @@ -11,7 +11,9 @@
@@ -3269,7 +3269,16 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
  #include <math.h>
  #include <objc/message.h>
  #include <objc/runtime.h>
-@@ -104,6 +106,60 @@ set_frame(id self, SEL sel, rect r)
+@@ -22,6 +24,8 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
++#include "type_words.h"          /* argument_word: the words of the arguments of a call, by the method types */
++
+ typedef struct { double x, y, w, h; } rect;
+ 
+ static void
+@@ -104,6 +108,60 @@ set_frame(id self, SEL sel, rect r)
  	original_set_frame(self, sel, r);
  }
  
@@ -3330,7 +3339,7 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
  /*
   * And where AVFoundation gives the sublayer no size at all (it stays at its first, 0x0), at the preview layer's
   * layout: each sublayer without a usable size gets the preview layer's bounds, centred.
-@@ -123,6 +179,18 @@ fix_sublayers(id self)
+@@ -123,6 +181,18 @@ fix_sublayers(id self)
  	if (!usable(bounds)) {
  		return;
  	}
@@ -3349,7 +3358,7 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
  	for (long i = 0; i < count; i++) {
  		id sub = ((id (*)(id, SEL, long))objc_msgSend)(sublayers, sel_registerName("objectAtIndex:"), i);
  		rect b = ((rect (*)(id, SEL))objc_msgSend)(sub, sel_registerName("bounds"));
-@@ -216,6 +284,265 @@ hook_layout(void)
+@@ -216,6 +286,214 @@ hook_layout(void)
  	}
  }
  
@@ -3370,83 +3379,32 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
 +} plain_hooks[26];
 +static unsigned plain_hook_count;
 +
-+/* The word an argument holds, as words: an object's class, or the integer itself. */
-+
-+/* Whether a word can be an object's address: the kernel lets its first sixteen bytes be read */
++/*
++ * Whether a word can be an object's address: the kernel lets its first sixteen bytes be read -- and has read them.
++ * (2026-12-22, iPadOS 27.2, run 864) A word outside the task's range is answered otherwise: vm_read_overwrite says it
++ * succeeded, sixteen bytes, and nothing was written -- a copy with no entry in it, of a range its map does not hold (XNU's
++ * vm_map_copyin_internal makes a virtual copy there instead of copying through a kernel buffer) -- so the buffer holds what
++ * it held.  The word is read twice, into buffers filled differently, and is an object's address only when both read alike.
++ */
 +static bool
 +readable(const void *pointer)
 +{
-+	uint8_t buffer[16];
++	uint8_t first[16], again[16];
 +	vm_size_t read = 0;
 +
-+	return vm_read_overwrite(mach_task_self(), (vm_address_t)pointer, sizeof(buffer), (vm_address_t)buffer, &read) == KERN_SUCCESS &&
-+	    read == sizeof(buffer);
++	memset(first, 0, sizeof(first));
++	memset(again, 0xff, sizeof(again));
++	return vm_read_overwrite(mach_task_self(), (vm_address_t)pointer, sizeof(first), (vm_address_t)first, &read) == KERN_SUCCESS &&
++	    read == sizeof(first) &&
++	    vm_read_overwrite(mach_task_self(), (vm_address_t)pointer, sizeof(again), (vm_address_t)again, &read) == KERN_SUCCESS &&
++	    read == sizeof(again) && memcmp(first, again, sizeof(first)) == 0;
 +}
 +
++/* The class's name of what can be an object's address -- the kernel has read its first sixteen bytes --, or NULL */
 +static const char *
-+argument_word(const char *types, unsigned index, long value, char *out, size_t size)
++name_of(long value)
 +{
-+	const char *t = types;
-+	unsigned argument = 0;
-+	int is_object = 0, pointer = 0;
-+
-+	while (*t != '\0') {
-+		if (*t >= '0' && *t <= '9') {
-+			t++;
-+			continue;
-+		}
-+		if (*t == '"') {
-+			while (*t != '\0' && *t != '"') {
-+				t++;
-+			}
-+			t++;
-+			continue;
-+		}
-+		if (*t == '^') {                /* a pointer to one: its type follows, and a pointer it stays */
-+			pointer = 1;
-+			t++;
-+			continue;
-+		}
-+		is_object = *t == '@' && !pointer;
-+		if (*t == '{' || *t == '[' || *t == '(') {
-+			const char open = *t, close = open == '{' ? '}' : open == '[' ? ']' : ')';
-+			int depth = 0;
-+
-+			do {
-+				depth += *t == open ? 1 : *t == close ? -1 : 0;
-+				t++;
-+			} while (*t != '\0' && depth > 0);
-+		} else {
-+			if (*t == '@' && (t[1] == '"' || t[1] == '<')) {
-+				const char end = t[1] == '"' ? '"' : '>';
-+
-+				t++;
-+				while (*t != '\0' && *t != end) {
-+					t++;
-+				}
-+			}
-+			t++;
-+		}
-+		if (argument == index + 3) {            /* (what it returns, self and the selector come first) */
-+			break;
-+		}
-+		argument++;
-+	}
-+	if (argument != index + 3) {
-+		snprintf(out, size, "-");
-+	} else if (is_object) {
-+		/*
-+		 * (2026-12-13, the Alldocube U880) A class name is read only of what can be an object: a word whose first bytes the
-+		 * kernel lets be read. A pointer to an object ("^@") is a pointer, not one (addConnection:error:'s second word
-+		 * was taken for one: run 544), and a word above the 4 GB is not one for that alone (0xf00007ffffffff8: run 545): the
-+		 * application ended on each.
-+		 */
-+		snprintf(out, size, "%s", value == 0 ? "(null)" : (value & 1) == 1 ? "(a tagged word)" :
-+		    readable((const void *)value) ? object_getClassName((id)value) : "(a word)");
-+	} else {
-+		snprintf(out, size, "%ld", value);
-+	}
-+	return out;
++	return readable((const void *)value) ? object_getClassName((id)value) : NULL;
 +}
 +
 +static long
@@ -3471,7 +3429,7 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
 +		char words[4][72];
 +
 +		for (unsigned k = 0; k < 4; k++) {
-+			argument_word(types, k, (long)(k == 0 ? a : k == 1 ? b : k == 2 ? c : d), words[k], sizeof(words[k]));
++			argument_word(types, k, (long)(k == 0 ? a : k == 1 ? b : k == 2 ? c : d), words[k], sizeof(words[k]), name_of);
 +			if (strcmp(words[k], "-") == 0) {
 +				words[k][0] = 0;
 +			}
@@ -3615,7 +3573,7 @@ index bf5f9e6b54af98e6b3f796b951c29b1aafe8bc34..ed6ed35700c2c7c476f7ae89de8b13de
  __attribute__((constructor))
  static void
  camera_app_init(void)
-@@ -238,4 +565,18 @@ camera_app_init(void)
+@@ -238,4 +516,18 @@ camera_app_init(void)
  	original_set_frame = (void (*)(id, SEL, rect))method_setImplementation(frame, (IMP)set_frame);
  	hook_layout();
  	say("hakios: Camera: a sublayer of the preview layer without a size takes the preview's\n");
@@ -20748,7 +20706,7 @@ index a27bd1a09da2284c647f80cd1352090bb76e7585..01d24905bc2d535a7cd1556d3736af70
 +	return (ret);
 +}
 diff --git a/workbench/README.md b/workbench/README.md
-index ba4cf04f4e4be70a67b876a4c223a42613578f92..2388606a7895b35d753e374d78ea984a3e38130d 100644
+index ba4cf04f4e4be70a67b876a4c223a42613578f92..367d76244527ca419c6944ae06a0787b533032d6 100644
 --- a/workbench/README.md
 +++ b/workbench/README.md
 @@ -21,7 +21,8 @@ installed is left out, and said.
@@ -20778,7 +20736,7 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..2388606a7895b35d753e374d78ea984a
  | `sparse_driver_test.c` | The sparse image's driver (`board/sparse.c`), unchanged, against the RAM disk's memory with an image at its end; the fake kernel's block devices take its requests as a file system's | The blocks that are in the image are served at their own addresses, across block borders and up to the last sector; one that is not reads as zeros and is counted; nothing writes it; a table entry that points past the image's blocks reads as zeros and is reported, not as the memory after the disk; a header whose sizes do not fit the disk, or fit it only because a sum wraps, makes no disk; a disk that cannot be made after all (no character major left, its node's name taken) gives back the majors it took |
  | `minicrypto_test.c` | The kernel's stand-in for corecrypto (`crypto/mc_aes.c`, `mc_digests.c`), as the kernel has them, with the parts of XNU's own corecrypto they rest on, from the kernel tree `kernel/env.sh` names (left out without it); on the host and under `qemu-aarch64` | AES-128, -192 and -256 through the ECB, CBC and CTR descriptors the kernel calls give FIPS 197's and SP 800-38A's answers, CBC in place and CTR in uneven pieces; MD5, SHA-1, SHA-384, SHA-512 and their HMACs give RFC 1321's, FIPS 180's, RFC 2202's and RFC 4231's; the boot self-tests pass. A key of a length AES does not take fails and leaves the whole context zeroed, also the key before it, and every mode refuses a context with no key (after such a key, zeroed, or garbage): an error and zeros out, never the plaintext and never a read past the key. |
  | `backlight_test.c`, `thermal_test.c`, `orientation_test.c`, `sensor_axes_test.c`, `sensors_test.c`, `lsm6dso_test.c`, `bmi160_test.c` | The arithmetic of these drivers (`*_core.h`) | Curves, ranges and steps; the orientation detector's low-pass gravity and the dead zone on the diagonal that stops auto-rotate flapping; a sensor chip's mounting turned onto Darwin's axes and its counts scaled to Darwin's units, over every input. |
-+| `tablet_fw_test.c` | The tablet's own files for /fw read from their archive (`board/tablet_fw.c`): the archive as the launcher writes it (ustar, a name split at a slash, an empty file and a directory, files outside `sensors/`) | The files by their names and bytes, in order; names that climb out of /fw, a file longer than the archive and a second archive not taken |
++| `type_words_test.c` | The words a hook prints of the arguments of a call, each place by the method's type encoding (`components/camera/src/type_words.h`: the encoding is walked as the runtime writes it -- quoted classes, protocols, blocks, pointers, structs; a place past the method's arguments is no argument) | The four methods Camera's hook has met, each place; the rest of the encodings; nil, a tagged word, a word the kernel did not read |\n| `tablet_fw_test.c` | The tablet's own files for /fw read from their archive (`board/tablet_fw.c`): the archive as the launcher writes it (ustar, a name split at a slash, an empty file and a directory, files outside `sensors/`) | The files by their names and bytes, in order; names that climb out of /fw, a file longer than the archive and a second archive not taken |
  | `boards_test.py` | `tools/boards.py` and `tools/devicetree.py` | What a board file may say and what is refused, with the reason; what is read from a device tree; where packages are found; the tables written. |
  | `qupclocks_test.py` | `tools/qupclocks.py`, on clocks written the way Linux's `gcc-*.c` writes them | A serial engine's clocks for `touch { }` found by its name, the votes and their bits |
  | `device_test.py` | `tools/device.py`, in a repository of its own | A package is brought in from a branch or a directory, listed, exported and removed; work that is not the tool's is left alone. |
@@ -23353,7 +23311,7 @@ index a66cfa3a5f51bb9719608294e4ec73ccb6bab481..93b49b3b864758f831498c8813c757a1
  #define KERNEL 1
  #define HAKIOS_MMIO_TEST 1
 diff --git a/workbench/run.sh b/workbench/run.sh
-index dce45002d27198f1cb7497e7abbdb7c50cef488c..44ee12d2c306fb998c748404b613ce13c35c1751 100755
+index dce45002d27198f1cb7497e7abbdb7c50cef488c..5db2dfb0c1c987eba220992f241775aa9f5a99fd 100755
 --- a/workbench/run.sh
 +++ b/workbench/run.sh
 @@ -4,6 +4,9 @@
@@ -23371,7 +23329,7 @@ index dce45002d27198f1cb7497e7abbdb7c50cef488c..44ee12d2c306fb998c748404b613ce13
  	done
  }
 -for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test loader_test loader_window_test loader_download_test loader_dsu_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test example_led_test; do
-+for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test touch_nvt_test loader_test loader_window_test loader_download_test loader_dsu_test loader_linux_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test mic_reach_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test tablet_fw_test example_led_test; do
++for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test touch_nvt_test loader_test loader_window_test loader_download_test loader_dsu_test loader_linux_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test mic_reach_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test tablet_fw_test type_words_test example_led_test; do
  	source=$HERE/$test.c
  	[ -f "$source" ] || source=$EXAMPLES/$test.c
  	echo "== $test (host${SANITIZE[0]:+, sanitizers})"
