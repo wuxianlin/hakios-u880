@@ -19440,13 +19440,34 @@ index 5c429dc2636c4902f964e9338e2faf615535b09d..9d2e61701edb3bd7fe073814e41679a0
  	unlock();
  	return problem;
 diff --git a/drivers/board/wifi.c b/drivers/board/wifi.c
-index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e933e1fc237 100644
+index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..1c3fc302e8e2bf172111a6e8d9101a17173fc063 100644
 --- a/drivers/board/wifi.c
 +++ b/drivers/board/wifi.c
-@@ -130,6 +130,20 @@
+@@ -82,7 +82,9 @@
+  * wifi=1 is all of it for whoever uses the phone: the steps that are needed (not the ones that
+  * only look), ath11k as step 15 for real, its station given to the rest of the kernel to ask
+  * (sys/board/sta.h: Darwin's Wi-Fi side does, through bsd/dev/board/apple80211.c), the network
+- * of fw/network joined if the small image has that file, and everything left running while the
++ * of the file "network" joined if there is one -- the tablet's own (board/tablet_fw.c: what no
++ * image has of the tablet it runs on, put there by whoever brings it up) or fw/network of the
++ * small image --, and everything left running while the
+  * system does -- on a thread of its own, so that the system's start does not wait for it, and
+  * without a word in the log but the outcome (what the steps say is kept, and shown if the radio
+  * does not come up). Without the radio's firmware in the small image it says so in a line and
+@@ -123,13 +125,27 @@
+  *                      made and the radio scans, listening only; what it heard goes to the log
+  *                      (other people's networks by name and address: the log is not for
+  *                      passing on)
+- *   wifi_join=1        with wifi_lx=2: the station joins the network named in fw/network of
+- *                      the small image (hakios_wifi_network() below) and the driver stays
++ *   wifi_join=1        with wifi_lx=2: the station joins the network named in the file
++ *                      "network" (hakios_wifi_network() below) and the driver stays
+  *                      up as the link behind en0; with wifi_keep=1 while the system runs,
+  *                      else until the steps are over (wifi_hold=S: S seconds longer)
   *   wifi_station=1     with wifi_lx=2: the driver stays up and its station is the kernel's to
   *                      ask (sys/board/sta.h); nothing is joined by the driver itself
-  *   wifi_file=0        with wifi=1: the network of fw/network is not joined at the start
+- *   wifi_file=0        with wifi=1: the network of fw/network is not joined at the start
++ *   wifi_file=0        with wifi=1: the network of the file is not joined at the start
 + *   wifi_country=XX    the country the radio is to work in, told to the driver as Linux's regulatory core tells a user's
 + *                      hint (iw's "reg set XX"): ath11k sends it to the firmware and starts no 11d scan. The Alldocube
 + *                      U880's firmware starts in "US", 6 GHz allowed
@@ -19464,7 +19485,15 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
   *   wifi_irq=1         the radio's interrupts (MSI through its SMMU context to the GIC) instead
   *                      of looking at its rings every millisecond (lx_bus.c); wifi=1 stands for it
   *   wifi_ba=1          block ack: the access point's requests to send aggregates are answered
-@@ -180,6 +194,8 @@
+@@ -165,6 +181,7 @@
+ #include <vm/memory_types.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/errno.h>
++#include <sys/board/audio.h>      /* hakios_tablet_fw_file: the network to join among the tablet's own files for /fw */
+ #include <sys/board/input.h>
+ #include <sys/board/qrtr.h>
+ #include <sys/board/sta.h>
+@@ -180,6 +197,8 @@
  #include "board.h"
  #include "time.h"
  
@@ -19473,7 +19502,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  static LCK_GRP_DECLARE(wifi_lock_group, "hakios-wifi");
  
  /*
-@@ -443,7 +459,19 @@ put(struct block *b, const char *name, uint32_t offset, uint32_t value)
+@@ -443,7 +462,19 @@ put(struct block *b, const char *name, uint32_t offset, uint32_t value)
  
  #include "smem.h"                    /* the area's structures, its partitions and their items */
  
@@ -19494,7 +19523,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  #define ITEM_SMP2P_OURS         616             /* SMP2P from us to the DSP: ours to allocate, when there is something to say */
  #define ITEM_SMP2P_THEIRS       617             /* ... and from the DSP to us */
  #define ITEM_CRASH_REASON       626             /* a line of text the DSP leaves when it gives up */
-@@ -565,20 +593,42 @@ show_words(const char *prefix, const struct smp2p *words)
+@@ -565,20 +596,42 @@ show_words(const char *prefix, const struct smp2p *words)
  static void
  show_crash_reason(void)
  {
@@ -19544,7 +19573,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	}
  }
  
-@@ -701,6 +751,8 @@ step_mailbox(void)
+@@ -701,6 +754,8 @@ step_mailbox(void)
  	}
  
  	announce("read who has rung our doorbell (IPCC, 0x408000: the first access to that block)");
@@ -19553,7 +19582,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	get(&ipcc, "received", IPCC_RECEIVED);
  	return true;
  }
-@@ -712,6 +764,7 @@ step_mailbox(void)
+@@ -712,6 +767,7 @@ step_mailbox(void)
  #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
  
  #include "cmd_db.h"
@@ -19561,7 +19590,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  
  static const struct cmd_db_header *cmd_db;
  
-@@ -789,6 +842,156 @@ static struct block rsc = { "rsc", 0, 0x10000 };        /* where: the SoC file's
+@@ -789,6 +845,156 @@ static struct block rsc = { "rsc", 0, 0x10000 };        /* where: the SoC file's
  #define TCS_ENABLED             0x1c            /* a bit per command */
  #define TCS_COMMAND(c)          (0x30 + 20 * (c))               /* its flags; then its address, its value, its status */
  
@@ -19718,7 +19747,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  static bool
  step_rpmh(void)
  {
-@@ -886,7 +1089,7 @@ spmi_read(int channel, uint8_t reg, uint8_t *bytes, uint32_t count)
+@@ -886,7 +1092,7 @@ spmi_read(int channel, uint8_t reg, uint8_t *bytes, uint32_t count)
  {
  	const char *problem;
  
@@ -19727,7 +19756,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	problem = hakios_spmi_read(hakios_spmi_observer(&arb, (uint32_t)channel), reg, bytes, count);
  	hakios_spmi_unlock();
  	return problem;
-@@ -1182,6 +1385,7 @@ static struct {
+@@ -1182,6 +1388,7 @@ static struct {
  static void
  doorbells(void)
  {
@@ -19735,7 +19764,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	for (unsigned i = 0; i < 8; i++) {
  		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
  
-@@ -1282,6 +1486,10 @@ step_mailbox_open_locked(void)
+@@ -1282,6 +1489,10 @@ step_mailbox_open_locked(void)
  /* A message to the always-on processor (Linux's qmp_send()). */
  static bool mailbox_send_locked(const char *text);
  
@@ -19746,7 +19775,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  static bool
  mailbox_send(const char *text)
  {
-@@ -1319,8 +1527,16 @@ mailbox_send_locked(const char *text)
+@@ -1319,8 +1530,16 @@ mailbox_send_locked(const char *text)
  	wr(aoss.base + our_box, QMP_MESSAGE);
  	(void)rd(aoss.base + our_box);
  	wr(ipcc.base + IPCC_SEND, IPCC_AOP << 16 | 0);
@@ -19765,7 +19794,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  		wr(aoss.base + our_box, 0);
  		return false;
  	}
-@@ -1528,6 +1744,14 @@ dsp_shutdown(const char *why)
+@@ -1528,6 +1747,14 @@ dsp_shutdown(const char *why)
  	doorbells();
  	dsp_started = false;
  	mailbox_send("{class: image, res: load_state, name: wpss, val: off}");
@@ -19780,7 +19809,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	/*
  	 * Nobody is left to use the radio's stream. Only after a DSP of ours: with wifi=1 the radio
  	 * is shown its memory before the DSP is started, and the shutdown of an earlier kernel's
-@@ -1878,8 +2102,11 @@ step_start(void)
+@@ -1878,8 +2105,11 @@ step_start(void)
  		show_words("before the start, the DSP's item says (from its last run; believed again once it changes)", &last);
  	}
  	announce("tell the doorbells that the DSP's rings from before this kernel have been heard and that its SMP2P ring is "
@@ -19794,7 +19823,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	/* (nobody answered them, and a ring after the start is to be the DSP's; another processor's is its own driver's) */
  	for (unsigned i = 0; i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == IPCC_WPSS; i++) {
  		put(&ipcc, "heard", IPCC_CLEAR, rang);
-@@ -1888,10 +2115,27 @@ step_start(void)
+@@ -1888,10 +2118,27 @@ step_start(void)
  	put(&ipcc, "listened for", IPCC_ENABLE, IPCC_WPSS << 16 | IPCC_SMP2P);
  	bzero(&doorbell, sizeof(doorbell));
  	lck_mtx_lock(&dsp_lock);
@@ -19822,7 +19851,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	result = scm("to authenticate the Wi-Fi DSP's image and start it", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_WPSS, 0, 0,
  	    &answer);
  	doorbell.since = started = now_us();
-@@ -1899,6 +2143,12 @@ step_start(void)
+@@ -1899,6 +2146,12 @@ step_start(void)
  	if (result != 0 || answer != 0) {
  		printf("wifi: %u: TRUSTZONE DOES NOT START THE DSP: the call returns %d, its answer is %#llx\n", step, result, answer);
  		mailbox_send("{class: image, res: load_state, name: wpss, val: off}");
@@ -19835,7 +19864,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  		lck_mtx_unlock(&dsp_lock);
  		return false;
  	}
-@@ -1936,8 +2186,14 @@ step_start(void)
+@@ -1936,8 +2189,14 @@ step_start(void)
  			}
  			if ((state & DSP_HANDOVER) && !handed_over) {
  				handed_over = true;
@@ -19852,7 +19881,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  			}
  			if (state & DSP_FATAL) {
  				printf("wifi: %u: THE WI-FI DSP SAYS IT HAS GIVEN UP (bit 0 of \"slave-kernel\")\n", step);
-@@ -2777,6 +3033,7 @@ static const struct hakios_qrtr_ops qrtr_ops = { .open = qrtr_open, .send = qrtr
+@@ -2777,6 +3036,7 @@ static const struct hakios_qrtr_ops qrtr_ops = { .open = qrtr_open, .send = qrtr
  /* ---- the link's thread -------------------------------------------------------------------------------- */
  
  static volatile bool link_wanted, link_runs;
@@ -19860,7 +19889,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  /*
   * Until the DSP may have said something. Nothing tells us today, so: a millisecond. This is the
   * one function to change when the doorbells' interrupt can be taken (the end of this file): it
-@@ -2810,6 +3067,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -2810,6 +3070,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
  				glink.stopping = true;          /* (whoever waits for an intent of its would wait for nothing) */
  				lck_mtx_unlock(&glink_lock);
  				printf("wifi: link: THE WI-FI DSP SAYS IT HAS GIVEN UP (\"slave-kernel\" = %#x)\n", dsp_state(&words));
@@ -19868,7 +19897,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  				show_crash_reason();
  			}
  		}
-@@ -3370,22 +3628,43 @@ smmu_look(void)
+@@ -3370,22 +3631,43 @@ smmu_look(void)
   * everything read back as written (but two bits that the SMMU does not keep), and the radio
   * then read and wrote the memory it was shown without a fault.
   */
@@ -19917,7 +19946,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  #define PTE_ADDRESS             0x0000fffffffff000ull
  #define SMMU_SGFSYNR0           0x050
  /* on; faults recorded, no interrupt, and a fault does not hold up the requests after it */
-@@ -3401,7 +3680,15 @@ static struct {
+@@ -3401,7 +3683,15 @@ static struct {
  	vm_offset_t tables;             /* RADIO_TABLES of them, the root first */
  	uint32_t table_count;
  	uint64_t next;                  /* of the radio's addresses, the first not handed out (from RADIO_ADDRESSES) */
@@ -19933,7 +19962,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  static struct block apps_smmu_second = { "apps smmu", 0, 0x1000 };              /* the second page: a word per context */
  static struct block apps_smmu_context = { "apps smmu, the radio's context", 0, 0x1000 };
  
-@@ -3677,7 +3964,7 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
+@@ -3677,7 +3967,7 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
  	if (size > RADIO_ADDRESSES_SIZE - radio_space.next) {
  		return false;
  	}
@@ -19942,7 +19971,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	radio_space.next += size;
  	if (whole) {
  		radio_space.wanted = 2;
-@@ -3688,6 +3975,29 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
+@@ -3688,6 +3978,29 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
  		return true;
  	}
  	lck_mtx_lock(&hakios_smmu_lock);       /* (the sound may be looking for a free context at the same time) */
@@ -19972,7 +20001,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  	if ((!radio_space.found && !radio_space_find()) || !radio_enter(*address, physical, size, attributes)) {
  		lck_mtx_unlock(&hakios_smmu_lock);
  		if (radio_space.next == *address - RADIO_ADDRESSES + size) {
-@@ -3711,7 +4021,7 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
+@@ -3711,7 +4024,7 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
  bool
  hakios_wifi_radio_map(uint64_t physical, uint64_t size, unsigned long long *address)
  {
@@ -19981,7 +20010,7 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  }
  
  /*
-@@ -3769,6 +4079,12 @@ hakios_wifi_dsp_is_up(void)
+@@ -3769,6 +4082,12 @@ hakios_wifi_dsp_is_up(void)
  	return dsp_started && glink.open;
  }
  
@@ -19994,7 +20023,95 @@ index 2093b9eaaf8b9903a6b04cb4215e38ac98fcc1b1..d7a26de4fd260095a3f7c37b6b8d8e93
  /*
   * ath11k asks for files by the names Linux's firmware tree has ("ath11k/WCN6750/hw1.0/board.bin");
   * fw-wifi/ has what the phone's Android loads, under the names the board's wifi { } gives
-@@ -4091,6 +4407,19 @@ hakios_wifi_init(void)
+@@ -3838,21 +4157,46 @@ hakios_wifi_radio_address(uint8_t *address)
+ }
+ 
+ /*
+- * The network the radio is to join: the file "network" among the firmware in the small image,
+- * the name on its first line, the passphrase on its second (userland/build.sh takes it from
+- * fw-wifi/network, which is in no repository). Not a boot argument: those are echoed by the
+- * loader and printed with a panic. The log says how long the two are, and nothing else of them.
++ * The network the radio is to join: the file "network", the name on its first line, the passphrase on its second.  It is
++ * the tablet's own first -- board/tablet_fw.c: what no image has, read off the tablet by the launcher of the hakios-u880
++ * repository at `put', in /data/hakios/fw; a release carries no network --, and then fw/network of the small image
++ * (userland/build.sh takes it from fw-wifi/network, which is in no repository).  Not a boot argument: those are echoed by
++ * the loader and printed with a panic.  The log says how long the two are and of which file, and nothing else of them.
+  */
++static const uint8_t *
++network_file(uint64_t *size, bool *own)
++{
++	const uint8_t *file = hakios_tablet_fw_file("network", size);     /* a copy of ours: given back with hakios_adsp_fw_free() */
++
++	*own = file != NULL;
++	return file != NULL ? file : hakios_image_file("fw", "network", size, NULL);     /* (board/image.c) */
++}
++
++/* Whether a network is given at all */
++static bool
++network_there(void)
++{
++	uint64_t size = 0;
++	bool own;
++	const uint8_t *file = network_file(&size, &own);
++
++	if (own) {
++		hakios_adsp_fw_free(file, size);
++	}
++	return file != NULL;
++}
++
+ bool
+ hakios_wifi_network(uint8_t *name, unsigned *name_length, uint8_t *passphrase, unsigned *passphrase_length)
+ {
+ 	uint64_t size = 0;
+-	const uint8_t *file = image_file("network", &size), *end = file + size, *line = file;
++	bool own = false, given;
++	const uint8_t *file = network_file(&size, &own), *end = file + size, *line = file;
+ 	unsigned lengths[2] = { 0, 0 }, sizes[2] = { *name_length, *passphrase_length };
+ 	uint8_t *where[2] = { name, passphrase };
+ 
+ 	if (file == NULL) {
+-		printf("wifi: %u: which network to join: none was given (fw/network of the small image)\n", step);
++		printf("wifi: %u: which network to join: none was given (the tablet's own file, or fw/network of the small image)\n", step);
+ 		return false;
+ 	}
+ 	for (unsigned n = 0; n < 2 && line < end; n++) {
+@@ -3869,10 +4213,14 @@ hakios_wifi_network(uint8_t *name, unsigned *name_length, uint8_t *passphrase, u
+ 		}
+ 		line = stop + 1;
+ 	}
+-	printf("wifi: %u: which network to join: a name of %u bytes and a passphrase of %u bytes were given%s\n", step,
+-	    lengths[0], lengths[1], lengths[0] == 0 || lengths[1] < 8 || lengths[1] > 63 ? ": NOT A NAME OF 1 TO 32 BYTES AND A "
+-	    "PASSPHRASE OF 8 TO 63" : "");
+-	if (lengths[0] == 0 || lengths[1] < 8 || lengths[1] > 63) {
++	printf("wifi: %u: which network to join: a name of %u bytes and a passphrase of %u bytes were given (%s)%s\n", step,
++	    lengths[0], lengths[1], own ? "the tablet's own file" : "fw/network of the small image",
++	    lengths[0] == 0 || lengths[1] < 8 || lengths[1] > 63 ? ": NOT A NAME OF 1 TO 32 BYTES AND A PASSPHRASE OF 8 TO 63" : "");
++	given = lengths[0] != 0 && lengths[1] >= 8 && lengths[1] <= 63;
++	if (own) {
++		hakios_adsp_fw_free(file, size);         /* (the two are copied out above, or nothing is) */
++	}
++	if (!given) {
+ 		return false;
+ 	}
+ 	*name_length = lengths[0];
+@@ -3984,12 +4332,12 @@ join_given(uint64_t began)
+ 	static struct hakios_sta_join what;
+ 	struct hakios_sta_state *state;
+ 	unsigned name_length = sizeof(what.ssid), passphrase_length = sizeof(what.passphrase);
+-	uint64_t size = 0;
+ 	uint32_t given = 1;
+ 	int error;
+ 
+-	if (image_file("network", &size) == NULL) {
+-		tell("wifi: no network to join was given (fw-wifi/network, see the README): the radio waits to be asked\n");
++	if (!network_there()) {
++		tell("wifi: no network to join was given (the tablet's own file, which the launcher puts beside the image, or fw-wifi/network "
++		    "of the small image: see the README): the radio waits to be asked\n");
+ 		return;
+ 	}
+ 	if (PE_parse_boot_argn("wifi_file", &given, sizeof(given)) && given == 0) {
+@@ -4091,6 +4439,19 @@ hakios_wifi_init(void)
  	if (last_step == 0 && (!PE_parse_boot_argn("wifi", &on, sizeof(on)) || on == 0)) {
  		return;
  	}
@@ -20706,7 +20823,7 @@ index a27bd1a09da2284c647f80cd1352090bb76e7585..01d24905bc2d535a7cd1556d3736af70
 +	return (ret);
 +}
 diff --git a/workbench/README.md b/workbench/README.md
-index ba4cf04f4e4be70a67b876a4c223a42613578f92..367d76244527ca419c6944ae06a0787b533032d6 100644
+index ba4cf04f4e4be70a67b876a4c223a42613578f92..2e8311f8e3956c704f3bc568a9c91125e4873e0f 100644
 --- a/workbench/README.md
 +++ b/workbench/README.md
 @@ -21,7 +21,8 @@ installed is left out, and said.
@@ -20727,9 +20844,12 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..367d76244527ca419c6944ae06a0787b
  | `geni_spi_test.c` | SPI through a serial engine (`board/geni_spi.h`), which both touch drivers use, against a model of the engine in its FIFO mode | It is set up for SPI at a rate no higher than asked, with watermarks by its FIFO's depth; refused without SPI firmware or a FIFO; transfers of any length go out a word at a time, never more than the FIFO holds, and the device's bytes come in, a last part word too; an error fails a transfer, is said and the engine is cancelled; a busy engine is cancelled, and one that takes no cancel aborted. |
  | `backlight_driver_test.c` | The backlight driver, unchanged, against a model of a DSI controller and a panel | What is written to the registers and when: both panel modes, the read-only level, Auto-Brightness, a controller that does not answer. The model refuses a command sent in the middle of a frame, in low power mode, or into a FIFO not emptied after the one before. What the firmware left in the controller's setup is put back after each command; a controller before 2.2 or one the firmware left off is not written at all; a board file that says the other panel mode than the controller runs is overruled by the controller. |
  | `thermal_driver_test.c` | The thermal limiter, unchanged, against models of the sensors and the CPU frequency block | Heating and cooling, the critical temperature, sensors that fall silent, tuning while running. Each step is said; a group is written only when its row changes; a sensor caught between two readings is asked again (up to four times) and not taken for absent. |
-@@ -105,10 +107,12 @@ installed is left out, and said.
+@@ -103,12 +105,14 @@ installed is left out, and said.
+ | `camera_isp_test.c` | The cameras' picture processor of Darwin's capture device (`components/camera/src/camera_isp.c`), as libhakios-media builds it, its allocations counted | A frame is taken only in RAW10, at least 4x4, with lines of at least five bytes for every four pixels, the last group's whole (a width one more than a multiple of 4 needs a group more than its cells do); a frame refused is neither read nor drawn, and the smallest frame of every shape taken, odd widths and heights among them, is drawn within its lines, still and in full. A photograph drawn in eight pieces on threads that then end is the picture drawn in one, and nothing it allocated is left once each piece is done; each of its allocations refused in turn, nothing is drawn and nothing is left allocated. |
+ | `camera_wiring_test.c` | Where the camera driver (`board/camera.c`), unchanged, takes its sensors from | Each sensor is put together from the board's `camera { }` and `sensor@N` nodes, its chip's ways and the SoC's clock registers; for the test phone with the first phone's cameras that is, field for field, the table the driver used to carry; a chip or a clock it does not know, and a `camera { }` with no sensor, are refused with the reason, and no register is touched. The clocks' rates and dividers it works out of the SoC file's PLL configurations are the ones it had written in, and a PLL that cannot make them is refused. The PM8008i's registers a write may reach are its chip enable and the sensor's own LDOs' set point, mode and enable, and no other, refused before the bus is touched; a sensor's table (RWCTAB02) is taken only with its magic, 1 to 16 modes and all its parts within the file. |
  | `sound_driver_test.c` | The sound driver (`board/sound.c`), unchanged: its pins, the SMMU and the stream's events | The four pins of the speakers' TDM interface are the board's `speaker { }` `sound-pins`, each with the board's function, and no other pin is touched; the bit clock and frame sync it watches are the first two of them, and a bit clock without frames is no interface running; a free match register and context of the apps SMMU are set up with page tables of the DSP's buffers and put back as found, and what the boot chain set up for somebody else is left alone; the DSP's events give a write's period back and count its errors and underflows. |
- | `wifi_driver_test.c` | The Wi-Fi DSP's bring-up (`board/wifi.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against the apps SMMU's registers, IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test | A free match register and context are taken for the radio's stream and put back as found; one a kernel before left for the stream is taken over with its context -- the stream sent to fault first -- not doubled, and given back invalid and off; one that covers the stream and is somebody's is left, nothing written. Only the Wi-Fi DSP's doorbells are heard and cleared, by the link's look and by the sweep before the start; the modem's and the audio DSP's are left. A channel the DSP closes and opens again three times starts afresh each time: our open and close sent, our ten intents offered once a session, the DSP's last ones forgotten. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. Once the DSP says it has given up, a message to it fails at once and the link comes down. Starting and stopping the DSP, and the steps that talk to it, are not covered. |
+-| `wifi_driver_test.c` | The Wi-Fi DSP's bring-up (`board/wifi.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against the apps SMMU's registers, IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test | A free match register and context are taken for the radio's stream and put back as found; one a kernel before left for the stream is taken over with its context -- the stream sent to fault first -- not doubled, and given back invalid and off; one that covers the stream and is somebody's is left, nothing written. Only the Wi-Fi DSP's doorbells are heard and cleared, by the link's look and by the sweep before the start; the modem's and the audio DSP's are left. A channel the DSP closes and opens again three times starts afresh each time: our open and close sent, our ten intents offered once a session, the DSP's last ones forgotten. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. Once the DSP says it has given up, a message to it fails at once and the link comes down. Starting and stopping the DSP, and the steps that talk to it, are not covered. |
++| `wifi_driver_test.c` | The Wi-Fi DSP's bring-up (`board/wifi.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against the apps SMMU's registers, IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test; the network to join read from the tablet's own file first, then the small image's | A free match register and context are taken for the radio's stream and put back as found; one a kernel before left for the stream is taken over with its context -- the stream sent to fault first -- not doubled, and given back invalid and off; one that covers the stream and is somebody's is left, nothing written. Only the Wi-Fi DSP's doorbells are heard and cleared, by the link's look and by the sweep before the start; the modem's and the audio DSP's are left. A channel the DSP closes and opens again three times starts afresh each time: our open and close sent, our ten intents offered once a session, the DSP's last ones forgotten. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. Once the DSP says it has given up, a message to it fails at once and the link comes down. Starting and stopping the DSP, and the steps that talk to it, are not covered. |
  | `mic_driver_test.c` | The microphones' driver (`board/mic.c`), unchanged: its blocks and pins, the DSP's answers, SoundWire and the codec | On a made-up SoC whose `lpass { }` is no real chip's: the SoundWire pins it sets up are `swr-tx-pins`, their slew fields `swr-tx-slew`, and the hardware control register is the one `tx-swr-hctl` names, all put back as found; the DSP's refusals are named and its votes given back with their handles; the SoundWire link comes up, reads go with their ids and an answer for another read is not taken; the codec is found by its ID and set up as Android sets it up, and a register that does not take a write stops it there; the digital codec's version is its own ID's (2.1: the SoundWire mics' clocks in the VA macro, 2.0: in the TX macro, another or half of one: not taken, nothing written), and the decimator's high-pass filter is put at 150 Hz while it settles only when it was elsewhere; what the DSP says of each read it was given is taken only from the recording's service, for a read's token and a period there is, and an error or a short event is counted; the ring Darwin reads gives nothing for half a frame and one frame for one; the run's lines are said again at its end. |
 +| `mic_reach_driver_test.c` | The microphones behind the audio subsystem (`board/mic_reach.c`), unchanged: the SoundWire master, the codec on the bus, the DSP's resource manager and graphs | On a made-up SoC whose `lpass { }` is no real chip's: |
  | `adsp_driver_test.c` | The audio DSP's bring-up and its link (`board/adsp.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test | The DSP's answer to a request for an intent is taken for the channel it names by its own number, not for ours of the same number; an intent of the DSP's told again is known once, at its new size, and nothing longer is sent into it. Once the DSP says it has given up, a message to it fails at once, a question over APR is not waited on, and the link comes down. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. A QRTR hello on "IPCRTR" closed and opened again is answered as the first was. Starting and stopping the DSP, the battery manager and the steps that talk to it are not covered. |
@@ -24839,7 +24959,7 @@ index 729e9ac91fcbd2cc761ac2091871f44481bfa43f..b30783c197c9d1e7f99d27b0abd9ae8b
   * long long, which is what it prints it as; and two of its own names are taken on a host: get() by the
   * fake kernel, alarm() by the C library.) */
 diff --git a/workbench/wifi_driver_test.c b/workbench/wifi_driver_test.c
-index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a8b708229 100644
+index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..567f17f69df5b6d9c47e95c0f6bc2753f5d0d4c1 100644
 --- a/workbench/wifi_driver_test.c
 +++ b/workbench/wifi_driver_test.c
 @@ -18,6 +18,10 @@
@@ -24965,11 +25085,57 @@ index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a
  	return NULL;
  }
  void hakios_lx_net_early(void) { }
-@@ -209,6 +279,18 @@ phone(void)
+@@ -203,12 +273,64 @@ static int failures;
+ 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
+ #define WAIT_FOR(cond, ms) do { for (int waited = 0; !(cond) && waited < (ms); waited += 5) usleep(5000); } while (0)
+ 
++/* the tablet's own files for /fw (board/tablet_fw.c; its reading is tablet_fw_test's): what a scenario gives, each as a copy
++ * the caller gives back through hakios_adsp_fw_free() -- counted, that none is left behind */
++static struct { const char *name; const uint8_t *data; uint64_t size; } tablet_files[2];
++static unsigned tablet_file_count, tablet_copies;
++const uint8_t *hakios_tablet_fw_file(const char *name, uint64_t *size)
++{
++	for (unsigned i = 0; i < tablet_file_count; i++) {
++		if (strcmp(tablet_files[i].name, name) == 0) {
++			uint8_t *copy = malloc(tablet_files[i].size);
++
++			CHECK(copy != NULL, "no memory for a copy of the tablet's %s", name);
++			memcpy(copy, tablet_files[i].data, tablet_files[i].size);
++			*size = tablet_files[i].size;
++			tablet_copies++;
++			return copy;
++		}
++	}
++	return NULL;
++}
++void hakios_adsp_fw_free(const uint8_t *data, uint64_t size __unused)
++{
++	free((void *)(uintptr_t)data);
++	tablet_copies--;
++}
++
++static void
++tablet_clear(void)
++{
++	tablet_file_count = 0;
++}
++
++static void
++tablet_put(const char *name, const uint8_t *data, uint64_t size)
++{
++	tablet_files[tablet_file_count] = (typeof(tablet_files[0])){ name, data, size };
++	tablet_file_count++;
++}
++
+ /* the phone, with the driver's blocks where hakios_wifi_init() and the first steps put them, and no pauses */
+ static void
+ phone(void)
  {
  	board = "phone-video";
  	boot_args = "";
 +	fw_clear();
++	tablet_clear();
++	CHECK(tablet_copies == 0, "%u copies of the tablet's own files were not given back", tablet_copies);
 +	lock_at = hakios_board()->ipc.smem_lock;
 +	lock_reg = 0;
 +	rsc_at = hakios_board()->rpmh.rsc;
@@ -24984,7 +25150,7 @@ index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a
  	fake_delay_divisor = 5;
  	apps_smmu.phys = hakios_board()->smmu.apps;
  	aoss.phys = hakios_board()->ipc.aoss;
-@@ -446,6 +528,40 @@ smmu_fresh(void)
+@@ -446,6 +568,40 @@ smmu_fresh(void)
  	    *smmu_reg(SMMU_AT + SMMU_SMR(8)), *smmu_reg(SMMU_AT + SMMU_S2CR(8)), *smmu_reg(CONTEXT_AT(7) + SMMU_CB_SCTLR));
  }
  
@@ -25025,13 +25191,50 @@ index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a
  /*
   * A kernel before ended without giving the stream back (or with wifi_dirty=1): match register 8 sends it through
   * context 7, which is on. That register and context are taken over -- the stream to fault first -- not a second
-@@ -662,6 +778,200 @@ regulator(struct spmi_peripheral *p, uint16_t id, uint8_t type, uint8_t subtype,
+@@ -662,6 +818,237 @@ regulator(struct spmi_peripheral *p, uint16_t id, uint8_t type, uint8_t subtype,
  	p->reg[0x46] = enabled ? 0x80 : 0;
  }
  
 +/* a firmware split into files, as the Alldocube U880's is (2026-12-05, run 43): its mdt is its b00 and b12 end to end,
 + * 468 + 4376 bytes; the hash segment's offset names b12's place among the files, not the mdt's; one segment has nothing
 + * in its file. Step 6 takes it, and what TrustZone is handed is the mdt as it is */
++/*
++ * The network to join is read from the tablet's own file first (board/tablet_fw.c: what the launcher of the hakios-u880
++ * repository puts beside the image), then from fw/network of the small image -- each the name on its first line and the
++ * passphrase on its second; with neither there is none, and a passphrase under 8 bytes is refused.  The lengths are
++ * said, never the two; and every copy taken is given back */
++static void
++network_of_the_tablet(void)
++{
++	static const uint8_t image[] = "from the image\r\nimage passphrase\n", own[] = "the tablet's own\nits passphrase\n",
++	    short_one[] = "a name\nshort\n";
++	uint8_t name[32], passphrase[64];
++	unsigned name_length = sizeof(name), passphrase_length = sizeof(passphrase);
++
++	CHECK(!hakios_wifi_network(name, &name_length, passphrase, &passphrase_length), "no file: none is given");
++	fw_put("network", image, sizeof(image) - 1);
++	name_length = sizeof(name);
++	passphrase_length = sizeof(passphrase);
++	CHECK(hakios_wifi_network(name, &name_length, passphrase, &passphrase_length), "the image's file: given");
++	CHECK(name_length == 14 && memcmp(name, "from the image", 14) == 0, "the image's name: %u bytes", name_length);
++	CHECK(passphrase_length == 16 && memcmp(passphrase, "image passphrase", 16) == 0, "the image's passphrase: %u bytes",
++	    passphrase_length);
++	tablet_put("network", own, sizeof(own) - 1);
++	name_length = sizeof(name);
++	passphrase_length = sizeof(passphrase);
++	CHECK(hakios_wifi_network(name, &name_length, passphrase, &passphrase_length), "the tablet's own: given");
++	CHECK(name_length == 16 && memcmp(name, "the tablet's own", 16) == 0, "the tablet's own name, before the image's: %u bytes",
++	    name_length);
++	CHECK(passphrase_length == 14 && memcmp(passphrase, "its passphrase", 14) == 0, "the tablet's own passphrase: %u bytes",
++	    passphrase_length);
++	CHECK(tablet_copies == 0, "%u copies of the tablet's own file are left", tablet_copies);
++	phone();
++	fw_put("network", short_one, sizeof(short_one) - 1);
++	name_length = sizeof(name);
++	passphrase_length = sizeof(passphrase);
++	CHECK(!hakios_wifi_network(name, &name_length, passphrase, &passphrase_length), "a passphrase of 5 bytes: refused");
++}
++
 +static void
 +firmware_in_files(void)
 +{
@@ -25226,7 +25429,7 @@ index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a
  static void
  second_bus(void)
  {
-@@ -722,13 +1032,16 @@ static const struct {
+@@ -722,13 +1109,17 @@ static const struct {
  	const char *name;
  	void (*run)(void);
  } scenarios[] = {
@@ -25239,6 +25442,7 @@ index d8517cf64b6e1140ea38d32f9fc320140b29b9dd..b79f610e4f21d6755f5d958458bc735a
  	{ "dsp_text_filtered", dsp_text_filtered },
  	{ "dsp_gives_up", dsp_gives_up },
 +	{ "firmware_in_files", firmware_in_files },
++	{ "network_of_the_tablet", network_of_the_tablet },
 +	{ "the_smp2p_pair", the_smp2p_pair },
 +	{ "rails_of_the_dsp", rails_of_the_dsp }, { "xo_of_the_dsp", xo_of_the_dsp },
  	{ "second_bus", second_bus },

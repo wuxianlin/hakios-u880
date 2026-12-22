@@ -4,8 +4,9 @@ storage, then a run from Android back to Android with one command.
 
   python3 hackios.py check               what is needed is there: adb and fastboot, the tablet, Android as a whole, root,
                                         the battery, the files, the image's place on the tablet
-  python3 hackios.py put [SYSTEM.APFS]   the system image's place on the tablet's storage, once an image, and the tablet's
-                                        own files for /fw read off it (root is needed):
+  python3 hackios.py put [SYSTEM.APFS]   the system image's place on the tablet's storage, once an image, the tablet's own
+                                        files for /fw read off it, and wifi.txt beside this script, if there is one (root
+                                        is needed):
                                         [--var-bytes BYTES] the size of the data volume's file (16 GiB and 4 KiB unless
                                         given, or unless the tablet has one); [--if-needed] only when it is not made yet
   python3 hackios.py boot [SECS]         one run, ending in Android by itself: the kernel runs SECS (the image's own length
@@ -31,7 +32,8 @@ volume is a second pinned file (/data/hakios/var), kept by the kernel; made by `
 hand a new file the blocks of what was deleted before, and the kernel would find the data volume that was in them).
 The tablet's own files for /fw -- its sensors' registry: what is each tablet's own of /fw, its calibration, which no image
 has -- are a third (/data/hakios/fw): `put` reads them off the tablet with the root it needs anyway, as one archive, and the
-kernel serves them before the image's.
+kernel serves them before the image's.  The network the tablet joins is in that archive too when wifi.txt is beside this
+script (the name on its first line, the passphrase on its second): a network is its owner's, and no image carries one.
 Each run: u880.payload (the kernel, the small image, the arguments) over USB, `oem run`, the kernel hands control back
 when its time is up and gives its log to USB, `fastboot reboot`.
 
@@ -556,52 +558,101 @@ fi
 rm -rf $F
 '''
 
+# The network the tablet joins: the kernel reads the file "network" among the tablet's own files for /fw (board/wifi.c of the
+# kernel's repository: the name on its first line, the passphrase on its second), and the user's is WIFI_FILE beside this
+# script -- a release carries none, and nothing of it is said here or kept under state/ but its digest (that `put
+# --if-needed` knows when it changed).
+WIFI_FILE = 'wifi.txt'
+NAME_BYTES = (1, 32)              # what the kernel joins: a name of 1 to 32 bytes...
+PASSPHRASE_BYTES = (8, 63)        # ... and a WPA2 passphrase of 8 to 63
+
+
+def network_file():
+    """The network to join as the kernel's file "network" has it (the name, a newline, the passphrase, a newline), or None when
+    there is no such file beside this script or it is blank; refused -- and never shown -- when it is not a name and a
+    passphrase."""
+    path = HERE / WIFI_FILE
+    if not path.is_file():
+        return None
+    lines = path.read_bytes().replace(b'\r\n', b'\n').replace(b'\r', b'\n').split(b'\n')
+    lines += [b'', b'']
+    name, passphrase = lines[0].strip(), lines[1].strip()
+    if not name and not passphrase:
+        return None
+    NAME_BYTES[0] <= len(name) <= NAME_BYTES[1] or die(f'{WIFI_FILE}: its first line is to be the network\'s name, of '
+                                                        f'{NAME_BYTES[0]} to {NAME_BYTES[1]} bytes')
+    PASSPHRASE_BYTES[0] <= len(passphrase) <= PASSPHRASE_BYTES[1] or die(f'{WIFI_FILE}: its second line is to be the passphrase, '
+                                                                         f'of {PASSPHRASE_BYTES[0]} to {PASSPHRASE_BYTES[1]} bytes')
+    return name + b'\n' + passphrase + b'\n'
+
+
+def network_digest(network):
+    """what the state keeps of the network put (what state/wifi.sha256 says): a digest, or '' when none was"""
+    return hashlib.sha256(network).hexdigest() if network else ''
+
+
 LEFT_ON_TABLET = ('hakios-pin', 'hakios-probe.sh', 'hakios-prepare.sh', 'hakios-var-prepare.sh', 'hakios-fw-read.sh', 'lp_metadata',
                   'metadata.bin', 'var-marker.bin', 'var-marker.readback', 'system-keep.map', 'system-keep.err', 'system.map',
                   'system.err', 'var.map', 'var.err', 'fw-on-tablet.tar', 'fw.tar', 'fw.map', 'fw.err')
 
 
-def fw_archive(of_the_tablet):
+def fw_archive(of_the_tablet, network=None):
     """The tablet's own files for /fw as the kernel reads them (drivers/board/tablet_fw.c of the kernel's repository): a tar
     archive, ustar, not compressed, of every file of the tablet's tar (what it keeps in /mnt/vendor/persist/sensors/) at its
-    place under /fw -- "sensors/mnt/vendor/persist/sensors/..." --, the names in order and each once, nothing in it of an
-    owner's or a time's; zeros to a whole block at the end.  b'' when there is no file."""
+    place under /fw -- "sensors/mnt/vendor/persist/sensors/..." -- and of the network to join as the file "network" when one
+    is given (network_file), the names in order and each once, nothing in it of an owner's or a time's; zeros to a whole
+    block at the end.  b'' when there is no file."""
+    import contextlib
     import io
     import tarfile
+    if not of_the_tablet and network is None:
+        return b''
     out = io.BytesIO()
     members = []
-    with tarfile.open(fileobj=io.BytesIO(of_the_tablet), mode='r:') as theirs:
-        for member in theirs.getmembers():
-            if not member.isfile():
-                continue
-            name = re.sub(r'^(\./)+', '', member.name).lstrip('/')
-            if name and not name.startswith('..') and '..' not in name.split('/'):
-                members.append((name, member))
-        members.sort(key=lambda pair: pair[0])
-        with tarfile.open(fileobj=out, mode='w', format=tarfile.USTAR_FORMAT) as ours:
-            for name, member in members:
-                info = tarfile.TarInfo('sensors/mnt/vendor/persist/sensors/' + name)
-                info.size, info.mode, info.mtime = member.size, 0o644, 0
-                ours.addfile(info, theirs.extractfile(member) if member.size else io.BytesIO(b''))
+    with contextlib.ExitStack() as stack:
+        theirs = stack.enter_context(tarfile.open(fileobj=io.BytesIO(of_the_tablet), mode='r:')) if of_the_tablet else None
+        if theirs is not None:
+            for member in theirs.getmembers():
+                if not member.isfile():
+                    continue
+                name = re.sub(r'^(\./)+', '', member.name).lstrip('/')
+                if name and not name.startswith('..') and '..' not in name.split('/'):
+                    members.append((name, member))
+            members.sort(key=lambda pair: pair[0])
+        ours = stack.enter_context(tarfile.open(fileobj=out, mode='w', format=tarfile.USTAR_FORMAT))
+        if network is not None:              # ("network" is before "sensors/": first, as the manifest's lines are in order)
+            info = tarfile.TarInfo('network')
+            info.size, info.mode, info.mtime = len(network), 0o644, 0
+            ours.addfile(info, io.BytesIO(network))
+        for name, member in members:
+            info = tarfile.TarInfo('sensors/mnt/vendor/persist/sensors/' + name)
+            info.size, info.mode, info.mtime = member.size, 0o644, 0
+            ours.addfile(info, theirs.extractfile(member) if member.size else io.BytesIO(b''))
     data = out.getvalue()
-    return data + bytes(-len(data) % BLOCK) if members else b''
+    return data + bytes(-len(data) % BLOCK) if data else b''
 
 
-def read_tablet_files(work):
-    """The tablet's own files for /fw, read off it as root: (the archive the kernel reads, how many files), or None -- said --
-    when the tablet keeps none (/mnt/vendor/persist/sensors: then its sensors hub has no registry to be given)."""
+def read_tablet_files(work, network=None):
+    """The tablet's own files for /fw, read off it as root, with the network to join among them when one is given: (the
+    archive the kernel reads, how many of the tablet's files), or None -- said -- when there is nothing to put (the tablet
+    keeps none in /mnt/vendor/persist/sensors -- its sensors hub has no registry to be given --, and no network is
+    given)."""
     (work / 'hakios-fw-read.sh').write_text(FW_READ_SCRIPT)
     push(work / 'hakios-fw-read.sh', 'hakios-fw-read.sh')
     said, well = as_root(f'sh {REMOTE}/hakios-fw-read.sh', timeout=180)
-    found = re.search(r'^FWFILES (\d+)$', said, re.M)
+    found = re.search(r'^FWFILES (\d+|none)$', said, re.M)
     if not well or not found:
         die(f'the tablet\'s own files for /fw could not be read off it: {one_line(said)}')
-    if found.group(1) == '0':
-        say('   the tablet keeps no files in /mnt/vendor/persist/sensors: none of its own for /fw are put')
+    count = 0 if found.group(1) == 'none' else int(found.group(1))
+    of_the_tablet = b''
+    if count:
+        pull('fw-on-tablet.tar', work / 'fw-on-tablet.tar')
+        of_the_tablet = (work / 'fw-on-tablet.tar').read_bytes()
+    elif network is None:
+        say('   the tablet keeps no files in /mnt/vendor/persist/sensors, and no network is given: none of its own for /fw are put')
         return None
-    pull('fw-on-tablet.tar', work / 'fw-on-tablet.tar')
-    archive = fw_archive((work / 'fw-on-tablet.tar').read_bytes())
-    return (archive, int(found.group(1))) if archive else None
+    archive = fw_archive(of_the_tablet, network)
+    return (archive, count) if archive else None
 
 
 def var_size_valid(size):
@@ -700,7 +751,7 @@ echo "FREE_KB $free_kb"
 '''
 
 
-def place(work, tag, system_bytes, var_bytes, always):
+def place(work, tag, system_bytes, var_bytes, always, network=None):
     """The place on the tablet's storage, in Android with root -- the port's dsu-put.sh and dsu-var-put.sh, command for
     command.  hakios-pin (a static ARM64 program with the kernel's ABI) is pushed and run as root: it refuses a file whose
     extents carry a flag but "last" and "merged" (encrypted, shared, unwritten), checks every extent against FIBMAP and the
@@ -710,7 +761,8 @@ def place(work, tag, system_bytes, var_bytes, always):
     zeroraw: f2fs gives a new file the blocks of what was deleted before it, and var_store takes a slot it finds whole in
     them for the volume's own -- seen on the tablet: a volume made anew began where the one before had ended).  The marker
     (HAKIVAR1) in its last block, written whether the file was made or kept.  /data/hakios/fw, the tablet's own files for
-    /fw (its sensors' registry) as one tar archive, a pinned file: at `put' read off the tablet with root (read_tablet_files),
+    /fw (its sensors' registry, and the network to join when one is given: NETWORK, network_file's) as one tar archive, a
+    pinned file: at `put' read off the tablet with root (read_tablet_files),
     the file made of the archive's size (or one of another size replaced), and the archive written into it through its map
     (hakios-pin putraw, read back and compared); at a boot, kept and mapped.  The liblp metadata of the files in
     /metadata/hakios: written when a map is not what the state kept, or always (ALWAYS, for `put`).  The room in /data for
@@ -719,9 +771,9 @@ def place(work, tag, system_bytes, var_bytes, always):
     push(port_tool('hakios-pin', 'hakios-pin/hakios-pin'), 'hakios-pin')
     as_root(f'chmod 755 {REMOTE}/hakios-pin')[1] or die('hakios-pin could not be made runnable on the tablet')
     try:
-        # --- the tablet's own files for /fw (its sensors' registry): read off the tablet with root, an archive made of them
-        # here -- at `put': a boot keeps what was put
-        fw_files = read_tablet_files(work) if always else None
+        # --- the tablet's own files for /fw (its sensors' registry, the network to join): read off the tablet with root, an
+        # archive made of them here -- at `put': a boot keeps what was put
+        fw_files = read_tablet_files(work, network) if always else None
 
         # --- what is there and what is free, before anything is made
         (work / 'hakios-probe.sh').write_text(PROBE_SCRIPT)
@@ -811,7 +863,7 @@ def place(work, tag, system_bytes, var_bytes, always):
                           + one_line(" ".join(said.splitlines()[-2:])))
         if always:
             if not fw_files:
-                keep('fw.none', 'the tablet keeps no files in /mnt/vendor/persist/sensors')      # (said as read)
+                keep('fw.none', 'the tablet keeps no files in /mnt/vendor/persist/sensors, and no network is given')   # (said)
             elif not fw_map:
                 die('the file of the tablet\'s own files for /fw was not made: ' + one_line(" ".join(said.splitlines()[-2:])))
             else:
@@ -823,7 +875,8 @@ def place(work, tag, system_bytes, var_bytes, always):
                                      f'{len(fw_files[0])}', timeout=300)
                 well or die(f'the tablet\'s own files for /fw were not written into /data/hakios/fw: {one_line(said)}')
                 say(f'   /data/hakios/fw: {fw_how.group(1)}, {fw_bytes} bytes in {len(fw_map)} extents of userdata, pinned: the '
-                    f'tablet\'s own files for /fw ({fw_files[1]} of it, its sensors\' registry), written and read back')
+                    f'tablet\'s own files for /fw ({fw_files[1]} of it, its sensors\' registry'
+                    f'{"; and the network to join" if network is not None else ""}), written and read back')
         elif fw_map:
             say(f'   /data/hakios/fw: kept, {fw_bytes} bytes in {len(fw_map)} extents, pinned: the tablet\'s own files for /fw')
 
@@ -1239,16 +1292,22 @@ def put(system=None, var_bytes=None, if_needed=False):
     if var_bytes is not None and not var_size_valid(var_bytes):
         die(f'--var-bytes {var_bytes}: a multiple of {BLOCK}, at least {VAR_MIN} (two slots of 2 GiB and the marker\'s block), '
             'and an odd number of blocks')
-    # (the tablet's own files for /fw are put too, or were not there to put: a place made by a launcher before them is made anew)
+    network = network_file()                     # (refused here, before anything is touched, when wifi.txt is not a network)
+    digest = network_digest(network)
+    # (the tablet's own files for /fw are put too, or were not there to put: a place made by a launcher before them is made anew;
+    # and a network given, changed or taken away since the last put is put)
     if (if_needed and (STATE / 'system.map').is_file() and (STATE / 'var.map').is_file()
             and ((STATE / 'fw.map').is_file() or kept('fw.none'))):
-        try:
-            if lpmeta.read_map(str(STATE / 'system.map'), 'image')[2] == size:
-                say(f'the place on the tablet is made for an image of {size} bytes already (state/): nothing to put')
-                return 0
-        except SystemExit:
-            pass
-        say('the place on the tablet was made for another image: put again')
+        if kept('wifi.sha256') != digest:
+            say(f'the network to join is not what was put last ({WIFI_FILE} beside this script): put again')
+        else:
+            try:
+                if lpmeta.read_map(str(STATE / 'system.map'), 'image')[2] == size:
+                    say(f'the place on the tablet is made for an image of {size} bytes already (state/): nothing to put')
+                    return 0
+            except SystemExit:
+                pass
+            say('the place on the tablet was made for another image: put again')
     left = gate('done')
     tag = stamp()
     STATE.mkdir(exist_ok=True)
@@ -1256,7 +1315,11 @@ def put(system=None, var_bytes=None, if_needed=False):
     say(f'== the system image\'s place on the tablet\'s storage: {system.name} ({size} bytes) as /data/hakios/system, the data '
         f'volume as /data/hakios/var, both pinned, and the tablet\'s own files for /fw as /data/hakios/fw; battery {left}%')
     with tempfile.TemporaryDirectory() as scratch:
-        place(Path(scratch), tag, size, var_bytes, True)
+        place(Path(scratch), tag, size, var_bytes, True, network)
+    if digest:
+        keep('wifi.sha256', digest)
+    else:
+        unkeep('wifi.sha256')
     say('== done: the loader writes the image into those blocks the first time a run is made, and the kernel reads it from '
         'them after')
     return 0
@@ -1366,6 +1429,13 @@ def check():
             line(True, 'the tablet\'s own files for /fw (its sensors\' registry): '
                  + (f'{read_map_quietly(fw)} bytes on the tablet' if fw.is_file()
                     else 'none put yet -- put reads them off the tablet, with the image\'s place'))
+            try:
+                network = network_file()
+                line(True, 'the network to join: ' + (f'{WIFI_FILE} beside this script (put writes it into /data/hakios/fw)'
+                                                      if network else f'none given -- {WIFI_FILE} beside this script, the name on '
+                                                      f'its first line and the passphrase on its second, and put'))
+            except SystemExit:
+                line(False, f'the network to join: {WIFI_FILE} beside this script is not a name and a passphrase (said above)')
     return 0 if all(good) else 1
 
 
@@ -1387,8 +1457,8 @@ def main():
     parser = argparse.ArgumentParser(prog='hackios.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command')
     commands.add_parser('check', help='what is needed is there')
-    given = commands.add_parser('put', help='the system image\'s place on the tablet, once an image, and the tablet\'s own files '
-                                                'for /fw read off it')
+    given = commands.add_parser('put', help='the system image\'s place on the tablet, once an image, the tablet\'s own files for '
+                                                '/fw read off it, and wifi.txt beside this script')
     given.add_argument('system', nargs='?', help='the system image (system.apfs beside this script)')
     given.add_argument('--var-bytes', type=int, help=f'the size of the data volume\'s file ({VAR_BYTES} unless given)')
     given.add_argument('--if-needed', action='store_true', help='only when the place is not made for this image')

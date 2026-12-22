@@ -19,6 +19,10 @@
 # (with wifi=1: en0 configured by configd's own Wi-Fi service, or else DHCP asked for it; without, nothing)
 /hakios/bin/net_test wifi
 /hakios/bin/net_test waitaddr en0 60
+# (the Alldocube U880, 2026-12-22: with a network joined -- the kernel joins the one of the tablet's own file, the launcher's
+# README says of it --, whether the whole of it works: the name resolved, TLS, the page -- Apple's own test page, which every
+# device asks for on joining a network; at the most 90 s when nothing answers)
+/hakios/bin/net_test fetch https://www.apple.com/library/test/success.html
 /bin/ps -A
 /hakios/bin/net_test waitaddr en0 60
 /bin/ps -A

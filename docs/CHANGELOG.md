@@ -3,6 +3,11 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The network the radio joins can be the tablet's own file (2026-12-22).**  `board/wifi.c` read it from fw/network of the small
+  image alone, which a release cannot carry (a network is its owner's): in the CI's releases the radio came up and waited to be
+  asked.  `hakios_wifi_network()` takes the tablet's own file first (`board/tablet_fw.c`: what the launcher of the hakios-u880
+  repository puts beside the image, in /data/hakios/fw), then the small image's; the log says which, and how long the name and
+  the passphrase are, as before.  `wifi_driver_test`'s `network_of_the_tablet`.
 - **Camera ended on each launch on iPadOS 27.2 (2026-12-22, the Alldocube U880, run 864): fixed.**  The hook that says what
   Camera asks its preview layer (`libhakios-camapp.dylib`, components/camera/src/inject_camera_app.c) printed, of a method
   with fewer than four arguments, the words of the registers that were not given: the walk of the method's type encoding came

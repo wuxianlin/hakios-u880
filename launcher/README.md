@@ -21,10 +21,12 @@ launcher finds the last two under `tools/`.
 
     python3 hackios.py check                 what is needed is there: adb and fastboot, the tablet, Android as a whole, root, the
                                              battery, the files, the image's place on the tablet
-    python3 hackios.py put [SYSTEM.APFS]     the system image's place on the tablet's storage, once an image, and the tablet's
-                                             own files for /fw (its sensors' registry) read off it:
+    python3 hackios.py put [SYSTEM.APFS]     the system image's place on the tablet's storage, once an image, the tablet's own
+                                             files for /fw (its sensors' registry) read off it, and wifi.txt beside this
+                                             script, when there is one (the network to join: below):
                                              [--var-bytes BYTES] the data volume's file (16 GiB and 4 KiB unless given, or as the
-                                             tablet has it); [--if-needed] only when the place is not made for this image
+                                             tablet has it); [--if-needed] only when the place is not made for this image, or
+                                             the network is not what was put last
     python3 hackios.py boot [SECS]           one run, ending in Android by itself: the kernel runs SECS (the image's own length
                                              when none is given); [--verify] the image on the tablet read back and proved first;
                                              [--resident] it read into memory and mounted from there
@@ -54,13 +56,28 @@ With root, and nothing outside these places:
 | --- | --- | --- |
 | `/data/hakios/system` | A pinned file of the image's size: its blocks are the image's, written by the loader in plaintext where Android never reads | `put`, once an image (kept while it is of this size, pinned and whole) |
 | `/data/hakios/var` | A pinned file for the data volume: two slots of var_store and a block with the marker `HAKIVAR1` in its last, read and written by the kernel itself; made empty, zeros on its blocks (f2fs would give a new file the blocks of what was deleted before, and var_store would find the data volume that was in them) | `put`; the marker again at each `boot` |
-| `/data/hakios/fw` | A pinned file holding the tablet's own files for `/fw` as one tar archive: its sensors' registry (`/mnt/vendor/persist/sensors/`), which no image has -- each tablet's calibration is its own; the kernel serves them before the image's files (`board/tablet_fw.c` of the kernel's repository) | `put` reads them off the tablet and writes the file, each time (a file of another size is replaced) |
+| `/data/hakios/fw` | A pinned file holding the tablet's own files for `/fw` as one tar archive: its sensors' registry (`/mnt/vendor/persist/sensors/`), which no image has -- each tablet's calibration is its own --, and `wifi.txt` beside the launcher as the file `network` when there is one; the kernel serves them before the image's files (`board/tablet_fw.c` of the kernel's repository) | `put` reads them off the tablet and writes the file, each time (a file of another size is replaced) |
 | `/metadata/hakios/lp_metadata` | liblp metadata naming the files' extents (`system_gsi`, `hakios_var`, `hakios_fw`), as Android's Dynamic System Updates name theirs -- what the loader's `oem dsu` and the kernel look for | `put`, and at a `boot` when a file's map is not what it was (a pin is not a guarantee) |
 | `/data/local/tmp` | hakios-pin and the scripts of a moment; removed as soon as each step is over | every `put` and `boot` |
 
 Beside the launcher, `state/` keeps what was made (the two maps, the metadata's generation, the image proved: by its SHA-256)
 and `logs/` what came back (the loader's logs, the run's log as `last-run.log`, the picture at the end of the run, a line a run
 in `runs.log`).  Neither is any use to another tablet or another computer: both are made again by `put`.
+
+## The network to join
+
+A release carries no network: a network is its owner's.  The kernel's Wi-Fi driver joins one network, named in a file -- its
+name on the first line, its passphrase on the second (`board/wifi.c` of the kernel's repository) -- and looks for that file among
+the tablet's own files for `/fw` first.  So to have Wi-Fi, put a text file beside this script named `wifi.txt`:
+
+    the network's name
+    its passphrase
+
+and run `put` (`run.sh` does, by `put --if-needed`, whenever the file is not what was put last; a blank file is none).  It must be
+a WPA2 network, with a passphrase of 8 to 63 bytes.  The file is written into `/data/hakios/fw` on the tablet, beside the image:
+into no image, and not under `state/` (a digest only, to know when it changed); nothing of it is said, here or in the run's log
+(which says how long the name and the passphrase are).  Without a `wifi.txt` the radio is up and waits to be asked -- the system's
+own Wi-Fi settings do not join a network yet -- and the run's log says `wifi: no network to join was given`.
 
 ## The rules of a run
 
