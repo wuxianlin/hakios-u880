@@ -32,11 +32,14 @@ launcher finds the last two under `tools/`.
     python3 hackios.py screenshot [FILE]     what the tablet shows, as a PNG, while the loader is there
     python3 hackios.py state                 where the tablet is: android, fastboot, loader or absent
 
-The first boot of an image writes it (164 to 172 s over USB in the port's records: 4.4 GB in pieces of 32 MB), reads it back
+The first boot of an image writes it (164 to 172 s over USB in the port's records: 4.4 GB in pieces of 32 MB; 27.2's 5.1 GB: 190 s), reads it back
 and proves it, and as that session has no time left for the kernel, reboots the tablet and makes the run in a new one: the
 first `run.sh` is the long one.  An image proved is trusted until it changes -- the kernel reads it from the storage as a page
 of it is wanted --, and a boot is some twenty seconds from Android to the kernel's start, SECS of the system, and about a
 minute back to Android.
+
+What you see: the lock screen unlocks by itself, and the home screen comes with all its icons -- on a first boot a minute or
+so in, while LaunchServices' database is made again, on the boots after it at once.
 
 ## What it does on the tablet
 

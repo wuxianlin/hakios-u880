@@ -1,11 +1,18 @@
 # What /hakios/sbin/init runs on the Alldocube U880 after its first two lines (darwin/userland/root26-darwin.sh: the data
-# volume's watch, the package manager's prefix): RC_JOBS=tools/rc.jobs when the small image is made (tools/ios26-build.sh).
+# volume's watch, the package manager's prefix): RC_JOBS=tools/rc.jobs when the small image is made (tools/ios-build.sh).
 # A line is words and an optional final "&": the job runner is not a shell (init/init.c: run_command).
 
 # The iPad's lock screen: the unlock that SpringBoard's library asks for ten seconds after SpringBoard began was refused
 # ("answer 0"), so it is asked again when the lock screen has had a minute, and if it is still there, swiped up as a finger
 # does (the same swipe as darwin/userland/rc.jobs.unlock)
 /hakios/bin/rwtouch clock
+
+# The home screen's icons: with 26.6.2's system volume (23G90) SpringBoard begun by the boot asked for them while the system
+# was still at its start's work and kept a placeholder for every one it was not given in time -- the whole session on a first
+# boot, nine icons of eighteen on the boots after it (2026-12-21, runs 837 to 842) --, and this list began SpringBoard again
+# once, 150 s on (runs 843 to 854: eighteen icons and the widgets, for a screen dark a moment).  With 27.2's volume it is
+# given every one at the boot, on a first boot as on the one after it (runs 855 and 856, with the job gone), and the job is
+# gone with it: it cost a dark screen and the whole poster stack begun again.
 
 # iOS 26/27: towards SpringBoard
 /bin/ps -A

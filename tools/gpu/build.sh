@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/gpu/build.sh [STEP...] -- the user space of the GPU: Metal on the tablet's Adreno 732 over Vulkan, in the build
 # container (docker/build.sh gpu [STEP...]), after the kernel is built (the cross compiler xnu-clang, XNUDEPS) and the
-# step `libraries' of tools/ios26-build.sh (IOS=).  What a boot with gpu=1 metal=1 metal_m2v=1 needs beside the kernel's
+# step `libraries' of tools/ios-build.sh (IOS=).  What a boot with gpu=1 metal=1 metal_m2v=1 needs beside the kernel's
 # driver (drivers/board/adreno7.c), which the repository did not build until 2026-12-21: three things, each of a source
 # taken at a version named here, with the port's changes as patches beside it, and what comes out goes where the small
 # image takes it from ($OBJ: root26-darwin.sh puts every library of it into /hakios/lib, and HakiosMetal.bundle).
@@ -28,7 +28,7 @@ set -eo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
 HERE=$REPO/tools/gpu
 TREE=$REPO/build/hakios-xnu-kernel
-IOS=${IOS:-$REPO/build/ios26}
+IOS=${IOS:-$("$REPO/tools/ios-build.sh" --dir)}    # where the IPSW is unpacked (tools/ios-build.sh)
 G=$REPO/build/gpu
 [ -f "$TREE/Makefile" ] || { echo "gpu/build.sh: no tree at $TREE (kernel/apply.sh makes it)" >&2; exit 1; }
 export IOS

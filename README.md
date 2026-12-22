@@ -2,7 +2,7 @@
 
 A [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) device repository: everything the Alldocube U880
 tablet (iPlay 70 mini Ultra: Qualcomm SM7675 "cliffs", Snapdragon 7+ Gen 3; Adreno 732) needs to run iPadOS
-26.6.2 beside Android, with nothing flashed -- `fastboot boot` starts the firmware, the loader and the kernel from RAM,
+27.2 beside Android, with nothing flashed -- `fastboot boot` starts the firmware, the loader and the kernel from RAM,
 the system volume lives in a file of its own in `/data`, and a reboot brings Android back.
 
 Nothing of the upstream repository and nothing of [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)
@@ -19,7 +19,7 @@ downloaded by the build from Apple's own CDN by its hash.
 | `board.dts`, `soc.dtsi` | The device package: what the tablet has and where (the form HakiOS's tools read) |
 | `uefi/` | [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) for the tablet at its pinned revision: the platform package, the patches by feature, the tablet's DXE drivers with their byte patches as data, the DSDT, and the scripts that make the tree and the firmware |
 | `firmware/` | The tablet's own firmware as the small image's `/fw` (182 files, as the dodge repository keeps its phone's), and `pull.sh`, which reads them again off a tablet |
-| `tools/` | The images of a boot made in the build container from this repository and an IPSW (`ios26-build.sh`), the boot image (`boot-image.py`), and what the launcher needs of the host and of the tablet (`lpmeta.py`, `hakios-pin`) |
+| `tools/` | The images of a boot made in the build container from this repository and an IPSW (`ios-build.sh`), the boot image (`boot-image.py`), and what the launcher needs of the host and of the tablet (`lpmeta.py`, `hakios-pin`) |
 | `launcher/` | One command from Android back to Android on Linux, macOS and Windows: `run.sh` or `run.bat` ([launcher/README.md](launcher/README.md)) |
 | `docker/` | The build container and `build.sh`, the entry to every build step |
 | `build.sh`, `package.sh` | Everything in one go here, as the CI does it; and the release (`dist/hakios-u880-<version>/` and its zip) |
@@ -35,7 +35,7 @@ debugging, root for `adb shell su` (the system volume's place is made with it), 
 
 ## Status
 
-What a release of this repository does on the tablet, as seen on 2026-12-21 (the whole account, run by run, is
+What a release of this repository does on the tablet, as seen on 2026-12-22 (the whole account, run by run, is
 `docs/CHANGELOG.md`):
 
 | Area | State |
@@ -46,4 +46,4 @@ What a release of this repository does on the tablet, as seen on 2026-12-21 (the
 | Camera, sensors | The cameras and the flashlight by the kernel's drivers (the system's own camera service is being brought up); the sensors' hub knows its sensors only with the registry of the tablet it runs on -- a release has none, `firmware/pull.sh --write` reads it off yours |
 | GPU | The Adreno 732 behind its GMU, with Metal over Vulkan for the system's drawing: Mesa's Turnip, AdrenoMetal's frontend and metal2vulkan's runtime, the tree's Metal plug-in over them -- built of this repository (`tools/gpu/build.sh`).  iconservicesagent composes the home screen's icons on the processor, the device hidden from it (with the device it left every icon a placeholder, in the port's runs) |
 | The firmware from this repository | Built here (`uefi/build.sh`), run on the tablet since 2026-12-21; before that the tablet ran a build of the same sources by another compiler (2026-12-04) |
-| iPadOS 27 | Not yet ([docs/DESIGN.md](docs/DESIGN.md)) |
+| iPadOS 27.2 | What the repository builds, seen on the tablet on 2026-12-22, of this repository's own images: a new user's first boot on an empty data volume reaches the home screen by itself -- the dock's and the grid's icons, the widgets -- with the GPU at work (runs 852, 855); the boots after it keep the volume and the icons' database and unlock at once (runs 853, 854, 856); SpringBoard is given its icons at the boot, with no job to begin it again.  26.6.2 is built the same way from its own IPSW ([docs/DESIGN.md](docs/DESIGN.md)) |

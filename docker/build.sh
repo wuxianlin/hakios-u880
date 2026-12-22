@@ -7,7 +7,7 @@
 #   docker/build.sh loader      the loader: arch/arm64/boot/build.sh, with the board's table (the U880 among them)
 #   docker/build.sh check       make check: the tree's own checks and host tests
 #   docker/build.sh image [STEP...]
-#                                the images of a boot (tools/ios26-build.sh, in the container): unpack loader libraries gpu
+#                                the images of a boot (tools/ios-build.sh, in the container): unpack loader libraries gpu
 #                                small system camera small boot, or the steps named
 #   docker/build.sh gpu [STEP...] the user space of the GPU (tools/gpu/build.sh, in the container): compiler turnip m2v metal
 #   docker/build.sh run CMD...  anything else, at /repo with the environment set
@@ -35,7 +35,7 @@ check)
 	;;
 image)
 	shift
-	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh; tools/ios26-build.sh "$@"' "$@"
+	inside '[ -f build/hakios-xnu-kernel/Makefile ] || kernel/apply.sh; tools/ios-build.sh "$@"' "$@"
 	;;
 gpu)
 	shift

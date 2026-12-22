@@ -319,7 +319,7 @@ def map_triplet(path):
 
 
 def sha256_of(path):
-    """the SHA-256 of a file, read in pieces (the system image is 4.4 GB)"""
+    """the SHA-256 of a file, read in pieces (the system image is 5.1 GB)"""
     digest = hashlib.sha256()
     with open(path, 'rb') as source:
         for data in iter(lambda: source.read(8 << 20), b''):
@@ -915,7 +915,7 @@ def session(work, tag, t0, system, size, sha, secs, verify, resident, second):
 
     # --- the image: read into memory and proved there, or left where it lies
     # By default a proved image is not read into memory: the kernel reads it from the tablet's storage as a page of it is
-    # wanted (the board's boot arguments ufs=2 ufs_native=1), and its 4.4 GB are not in the tablet's memory.  An image the
+    # wanted (the board's boot arguments ufs=2 ufs_native=1), and its 5.1 GB are not in the tablet's memory.  An image the
     # tablet was not proved to hold is proved the old way before anything runs -- read whole into memory ("oem dsu load")
     # and checksummed ("oem ramdisk crc") --, in a session that does not also run a kernel (the rule below).
     in_memory = True
