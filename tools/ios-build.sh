@@ -45,7 +45,7 @@ TREE=$REPO/build/hakios-xnu-kernel
 # library is another's; the Files app and the services of its document picker, which read a missing boot volume's node without a look
 INJECT="/hakios/lib/libhakios-vt.dylib videocodecd mediaplaybackd mediaserverd
 /hakios/lib/libhakios-lite.dylib SpringBoard
-/hakios/lib/libhakios-files.dylib Files com.apple.DocumentManager.Service com.apple.DocumentManager.DockFolderViewService
+/hakios/lib/libhakios-files.dylib Files com.apple.DocumentManager.Service com.apple.DocumentManager.DockFolderViewService DockFolderViewService
 /hakios/lib/libhakios.dylib iconservicesagent"
 EXTRA=
 # the IPSW (of this repository: unpack.sh runs in the tree), and where it is unpacked: named by its major version, unless said

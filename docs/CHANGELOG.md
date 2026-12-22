@@ -3,6 +3,14 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **`inject_files.mm`: the guard in DockFolderViewService on 27.2, and the search by the header (2026-12-22, the Alldocube U880).**
+  On 27.2 (24B119) DockFolderViewService crashed 6 to 18 times a run in `TNode::GetNodeFromPath` as it had on 26.6.2, and the
+  library was not in it: the kernel inserts by the executable's file name, and that program is
+  `/Applications/DockFolderViewService.app/DockFolderViewService` (the file name is in the hakios-u880 repository's list
+  now).  In it the search would have found nothing: `text_of` took the segment's `fileoff`, which in a dyld shared cache is
+  the segment's place in the cache's file (0xdc9000 for DesktopServicesPriv of 24B119), and the pattern ran through other
+  images' text -- by the header now.  With both: "guard on (DesktopServicesPriv+0x40b8)", "the boot volume's node: MISSING",
+  and no crash (run 860).  `say` writes to /dev/console as well, where the other libraries' words are.
 - **The unlock without a hand on iOS 27 (2026-12-22, the Alldocube U880).**  `unlockUIFromSource:withOptions:` answers no on 27.2
   unless the manager's `allowUILockUnlock` byte is set, which nothing of that SpringBoard sets (not one caller of the setter in
   the cache); the lock screen asks its own way there: an `SBLockScreenUnlockRequest` of source 1024 and intent 1 to
