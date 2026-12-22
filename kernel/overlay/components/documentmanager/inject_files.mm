@@ -1,7 +1,8 @@
 /*
  * libhakios-files.dylib: the Files app ("On My iPad") never crashes on a missing boot volume's node.
  *
- * What crashed (iPadOS 26.6.2, 23G90, on the Alldocube U880: DockFolderViewService, 8 to 26 times a run): Files reopens its last
+ * What crashed (iPadOS 26.6.2, 23G90, on the Alldocube U880: DockFolderViewService, 8 to 26 times a run; 27.2, 24B119, the
+ * same: 6 to 18): Files reopens its last
  * location, "On My iPad"; DOCRootNodeController -> DOCRootNode -> +[FILocalStorageNode sharedNodeWithDomain:] ->
  * +[FINode fiNodeFromURL:] -> +[FINode fileSystemNodeFromURL:options:] -> TNode::GetNodeFromURL -> TNode::GetNodeFromPath, signal 11
  * at far 0x10: the walk starts at TGlobalNodes::BootNode() and reads the node's info through it without a check.  BootNode() is
@@ -25,6 +26,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -32,8 +34,9 @@
 #include <string.h>
 #include <unistd.h>
 
-/* BootNode()'s opening as 24A437 and 23G90 have it: the frame, the pointer it returns (through x8) kept in x19, then the load of
- * the once token: adrp x8, <page>; ldr x8, [x8, <offset>] */
+/* BootNode()'s opening as 24A437, 23G90 and 24B119 have it: the frame, the pointer it returns (through x8) kept in x19, then the
+ * load of the once token: adrp x8, <page>; ldr x8, [x8, <offset>] (in 24B119's DesktopServicesPriv, read on 2026-12-22: found
+ * once, at +0x40b8, and it is the walk's start in TNode::GetNodeFromPath, +0x2b4 into which the crash is) */
 static const uint32_t bootnode_opening[6] = {
 	0xd503237f,     /* pacibsp */
 	0xd10243ff,     /* sub sp, sp, #0x90 */
@@ -71,12 +74,22 @@ say(NSString *format, ...)
 	va_list list;
 	NSString *line;
 	char text[512];
+	static int console = -2;
 
 	va_start(list, format);
 	line = [[NSString alloc] initWithFormat:format arguments:list];
 	va_end(list);
-	/* (an application cannot open /dev/console: the line is lost there, and is in the log of a daemon's) */
 	strlcpy(text, line.UTF8String, sizeof(text));
+	/* The kernel's log, where the other libraries' words are, when /dev/console can be opened (a daemon's: an application's
+	 * cannot, and its line is lost there); and the standard error, where a daemon of the system's has it. */
+	if (console == -2) {
+		console = open("/dev/console", O_WRONLY | O_NOCTTY);
+	}
+	if (console >= 0) {
+		write(console, "libhakios-files: ", 17);
+		write(console, text, strlen(text));
+		write(console, "\n", 1);
+	}
 	write(2, "libhakios-files: ", 17);
 	write(2, text, strlen(text));
 	write(2, "\n", 1);
@@ -153,7 +166,10 @@ text_of(const struct mach_header *header, const char **text, size_t *len)
 	for (i = 0; i < header->ncmds; i++, at += ((const struct load_command *)at)->cmdsize) {
 		seg = (const struct segment_command_64 *)at;
 		if (seg->cmd == LC_SEGMENT_64 && strcmp(seg->segname, SEG_TEXT) == 0) {
-			*text = (const char *)header + seg->fileoff;
+			/* Where the segment is in memory: __TEXT begins with the header.  Not by fileoff: in a dyld shared cache that is
+			 * the segment's place in the cache's file (0xdc9000 for DesktopServicesPriv of 24B119), and the search ran through
+			 * other images' text -- found 0 times, the guard off, and DockFolderViewService crashed on (runs 852 to 857). */
+			*text = (const char *)header;
 			*len = seg->filesize;
 			return *len >= sizeof(bootnode_opening) + 8;
 		}
