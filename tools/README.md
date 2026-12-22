@@ -36,9 +36,9 @@ image of its firmware and its loader.  What comes out:
 The small image is the kernel's first root when the system image is on the tablet's storage (the tree's `STAGE0DSU=1` of
 `darwin/userland/root26-darwin.sh`): its `/sbin/launchd` is stage0dsu, which mounts `/dev/ufs_dsu` as the root and the small
 image on `/hakios`.  The boot arguments are the board's and `phone_u880_defconfig`'s (the tree's `arch/arm64/configs/`), with
-`loader_return_after` from `SECS` (the launcher sets it anew for each run).  The sensors' registry of a tablet (its
-calibration: `firmware/pull.sh --write` reads it into `build/firmware-tablet/`) goes into the image's /fw/sensors when it is
-there; a CI's image has none, and the sensors' hub does not know its sensors without it.
+`loader_return_after` from `SECS` (the launcher sets it anew for each run).  No sensors' registry of a tablet goes into the
+image: it is each tablet's calibration, and the launcher reads it off the tablet at `put` into `/data/hakios/fw`
+(`launcher/hackios.py`; `docs/DESIGN.md`, "The sensors' registry").
 
 ## gpu/build.sh: the user space of the GPU
 

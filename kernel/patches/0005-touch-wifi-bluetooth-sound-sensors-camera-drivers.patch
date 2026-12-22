@@ -3,7 +3,7 @@
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
 change in the repository's own files: 86.  The feature's files that are the port's own -- its drivers among them -- are not
-in a patch: they are kernel/overlay/, laid over the tree as they are (26 of them here).
+in a patch: they are kernel/overlay/, laid over the tree as they are (28 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
@@ -6319,7 +6319,7 @@ index 14befa03d026ac536819e7628687cd2676814ca5..00ea68384a3da8727a96e5aa93c1d14f
  	bool "Qualcomm Bluetooth on a UART, and Darwin's side of it"
  	default y
 diff --git a/drivers/board/adsp.c b/drivers/board/adsp.c
-index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071fbb73a5c4 100644
+index 26f43a2de55320b3b3759d2ba492f015d25dd448..a199ebd4295224e21947572a2aa1a32b1a3e593f 100644
 --- a/drivers/board/adsp.c
 +++ b/drivers/board/adsp.c
 @@ -36,7 +36,9 @@
@@ -6603,7 +6603,32 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  
  /*
   * A file of /fw on the root file system, read whole into memory of ours: the system image, where
-@@ -893,124 +1006,203 @@ image_file(const char *name, uint64_t *size, bool *owned)
+@@ -837,14 +950,20 @@ const uint8_t *
+ hakios_adsp_fw_file(const char *name, uint64_t *size)
+ {
+ 	/*
+-	 * fw/ of the small image first, where Darwin 26/27's boots have the phone's firmware (firmware/BOARD/fw/;
+-	 * their system image has no /fw): a copy, so that the caller gives back what it was given either way
+-	 * (hakios_adsp_fw_free()). Then the root's, as on 16.5.
++	 * The tablet's own first (board/tablet_fw.c: what no image has of the tablet it runs on, its sensors' registry), then
++	 * fw/ of the small image, where Darwin 26/27's boots have the phone's firmware (firmware/BOARD/fw/; their system image
++	 * has no /fw): a copy, so that the caller gives back what it was given either way (hakios_adsp_fw_free()). Then the
++	 * root's, as on 16.5.
+ 	 */
+ 	uint64_t found = 0;
+-	const uint8_t *in_image = hakios_image_file("fw", name, &found, NULL);
++	const uint8_t *in_image;
+ 	uint8_t *copy;
+ 
++	in_image = hakios_tablet_fw_file(name, size);
++	if (in_image != NULL) {
++		return in_image;
++	}
++	in_image = hakios_image_file("fw", name, &found, NULL);
+ 	if (in_image != NULL && found != 0 && (copy = kalloc_data(found, Z_WAITOK)) != NULL) {
+ 		memcpy(copy, in_image, found);
+ 		*size = found;
+@@ -893,124 +1012,203 @@ image_file(const char *name, uint64_t *size, bool *owned)
  }
  
  #include "mdt.h"                    /* the header file and its segments, checked */
@@ -6647,10 +6672,14 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
 +static struct pas_image image[2];
 +#define dsp                     (&image[1])
 +static struct pas_image *first;     /* the image steps 4 and 5 are about: the device tree's when there is one, else the DSP's */
-+
-+static void
+ 
+-/* The image's files given back, those read into memory of ours, each at the size it was read at. */
+ static void
+-image_forget(void)
 +image_setup(void)
-+{
+ {
+-	if (image.header != NULL && image.header_owned) {
+-		void *data = (void *)(uintptr_t)image.header;
 +	bzero(image, sizeof(image));
 +	dsp->name = file_name;
 +	dsp->pas = PAS_ADSP;
@@ -6666,19 +6695,15 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
 +	}
 +}
  
--/* The image's files given back, those read into memory of ours, each at the size it was read at. */
+-		kfree_data(data, image.header_size);
 +/* An image's files given back, those read into memory of ours, each at the size it was read at.  What TrustZone has
 + * been told of the image stays (taken, started). */
- static void
--image_forget(void)
++static void
 +image_forget(struct pas_image *im)
- {
--	if (image.header != NULL && image.header_owned) {
--		void *data = (void *)(uintptr_t)image.header;
++{
 +	if (im->header != NULL && im->header_owned) {
 +		void *data = (void *)(uintptr_t)im->header;
- 
--		kfree_data(data, image.header_size);
++
 +		kfree_data(data, im->header_size);
  	}
 -	for (unsigned s = 0; s < image.segments; s++) {
@@ -6863,7 +6888,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	return false;
  }
  
-@@ -1032,6 +1224,7 @@ step_mailbox(void)
+@@ -1032,6 +1230,7 @@ step_mailbox(void)
  
  static LCK_MTX_DECLARE(dsp_lock, &adsp_lock_group);     /* the DSP being started or stopped */
  static bool rails_asked;                /* our request for its rails stands (until it asks for its own, or is shut down) */
@@ -6871,7 +6896,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  static bool dsp_started;
  static bool stopped_by_its_word;
  static uint32_t our_item;
-@@ -1151,35 +1344,77 @@ dsp_ask_to_stop(uint32_t bound_ms)
+@@ -1151,35 +1350,77 @@ dsp_ask_to_stop(uint32_t bound_ms)
  static void link_stop(void);
  
  /* Asked to stop, then shut down by TrustZone, then the always-on processor told that the image is gone. */
@@ -6950,7 +6975,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  }
  
  /* ---- step 4: TrustZone takes the header ------------------------------------------------------------ */
-@@ -1188,11 +1423,8 @@ static bool
+@@ -1188,11 +1429,8 @@ static bool
  step_header(void)
  {
  	struct smp2p words;
@@ -6963,7 +6988,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  		return false;
  	}
  	if (dsp_words(&words)) {
-@@ -1203,97 +1435,169 @@ step_header(void)
+@@ -1203,97 +1441,169 @@ step_header(void)
  		}
  		if (!stopped_by_its_word && !option("adsp_again")) {
  			printf("adsp: %u: THE AUDIO DSP IS NOT STARTED AGAIN: it was shut down without having acknowledged a stop, and "
@@ -7177,7 +7202,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  }
  
  /* ---- step 6: our SMP2P item ------------------------------------------------------------------------ */
-@@ -1444,7 +1748,7 @@ step_start(void)
+@@ -1444,7 +1754,7 @@ step_start(void)
  	int32_t result;
  	bool have, spoke = false, handed_over = false;
  
@@ -7186,7 +7211,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  		printf("adsp: %u: the image is not in place\n", step);
  		return false;
  	}
-@@ -1472,18 +1776,34 @@ step_start(void)
+@@ -1472,18 +1782,34 @@ step_start(void)
  		lck_mtx_unlock(&dsp_lock);
  		return false;
  	}
@@ -7228,7 +7253,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	}
  	dsp_started = true;
  	lck_mtx_unlock(&dsp_lock);
-@@ -1517,14 +1837,16 @@ step_start(void)
+@@ -1517,14 +1843,16 @@ step_start(void)
  			}
  			if ((state & DSP_HANDOVER) && !handed_over) {
  				handed_over = true;
@@ -7252,7 +7277,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  			}
  			if (state & DSP_FATAL) {
  				printf("adsp: %u: THE AUDIO DSP SAYS IT HAS GIVEN UP\n", step);
-@@ -1607,7 +1929,10 @@ struct glink_channel {
+@@ -1607,7 +1935,10 @@ struct glink_channel {
  	struct {
  		uint32_t id, size;
  		bool there, in_use;
@@ -7264,7 +7289,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	struct {
  		uint32_t size, fill;
  		uint8_t *data;
-@@ -2511,6 +2836,11 @@ static hakios_apr_events_t apr_events; /* the sound's (board/sound.c): what nobo
+@@ -2511,6 +2842,11 @@ static hakios_apr_events_t apr_events; /* the sound's (board/sound.c): what nobo
  static hakios_apr_events_t apr_events_second;  /* the microphones' (board/mic.c) */
  static LCK_MTX_DECLARE(apr_lock, &adsp_lock_group);     /* one question at a time */
  
@@ -7276,7 +7301,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  /* A packet from the DSP's audio services. From the link's thread. */
  static void
  apr_input(const uint8_t *data, uint32_t length)
-@@ -2686,11 +3016,13 @@ apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length,
+@@ -2686,11 +3022,13 @@ apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length,
   * battmgr_plug=MS: the port looked at every MS milliseconds instead (100 to 5000); battmgr_plug=0: the rounds alone, as before.
   * Units: capacity in hundredths of a percent, voltage in uV, current in uA (more than 0 while the
   * battery takes charge), the temperature in hundredths of a degree, charges in uAh.
@@ -7295,7 +7320,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
   */
  #define BATTMGR_OWNER           32778
  #define BATTMGR_REQUEST         1
-@@ -2703,11 +3035,14 @@ apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length,
+@@ -2703,11 +3041,14 @@ apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length,
  #define BATT_CAPACITY           4
  #define BATT_VOLT_NOW           7
  #define BATT_CURR_NOW           9
@@ -7315,7 +7340,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  #define USB_VOLT_NOW            1               /* uV */
  #define USB_CURR_NOW            3               /* uA, what the port gives */
  #define USB_TYPE                6               /* Linux's POWER_SUPPLY_USB_TYPE_*: 1 here, a computer's port */
-@@ -2781,6 +3116,27 @@ battmgr_get(uint32_t opcode, uint32_t property, uint32_t *value)
+@@ -2781,6 +3122,27 @@ battmgr_get(uint32_t opcode, uint32_t property, uint32_t *value)
  	return false;
  }
  
@@ -7343,7 +7368,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  /* Some gauges report the charge counter in 1/100 uAh, unlike their full and design capacity fields
   * (Linux's qti_battery_charger.c divides the property by 100 for POWER_SUPPLY_PROP_CHARGE_COUNTER):
   * the board's adsp { } charge_counter_divisor says which. */
-@@ -2793,6 +3149,7 @@ battmgr_charge_uah(uint32_t raw)
+@@ -2793,6 +3155,7 @@ battmgr_charge_uah(uint32_t raw)
  static void
  battmgr_thread(__unused void *parameter, __unused wait_result_t result)
  {
@@ -7351,7 +7376,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	struct plug_watch watch;
  	uint32_t look_ms = PLUG_LOOK_MS_DEFAULT;
  
-@@ -2831,28 +3188,35 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -2831,28 +3194,35 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
  		struct hakios_battery_state b = { .size = sizeof(b) };
  		uint32_t capacity = 0, status = 0, present = 0, volt = 0, curr = 0, temp = 0, usb = 0;
  		uint32_t usb_type = 0, usb_volt = 0, usb_curr = 0, charge = 0;
@@ -7394,7 +7419,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  			}
  			b.percent_hundredths = (int32_t)capacity;
  			b.voltage_uv = (int32_t)volt;
-@@ -2875,8 +3239,12 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -2875,8 +3245,12 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
  			    "(hundredths of a degree), charge %u uAh, USB online %u (type %u, %u uV, %u uA)\n",
  			    good ? "the DSP says:" : "NO ANSWER to all of", capacity, status, present, (int)volt, (int)curr, (int)temp,
  			    charge, usb, usb_type, usb_volt, usb_curr);
@@ -7409,7 +7434,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  			}
  		}
  		/*
-@@ -2945,21 +3313,30 @@ battmgr_stop(void)
+@@ -2945,21 +3319,30 @@ battmgr_stop(void)
  
  static volatile bool link_wanted, link_runs;
  
@@ -7441,7 +7466,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  			dsp_listen(&words);
  			if ((dsp_state(&words) & DSP_FATAL) && !gave_up) {
  				gave_up = true;
-@@ -2988,6 +3365,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -2988,6 +3371,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
  					channel->first = packet->next;
  					channel->last = channel->first == NULL ? NULL : channel->last;
  					from = c;
@@ -7449,7 +7474,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  				}
  			}
  			lck_mtx_unlock(&glink_lock);
-@@ -3002,6 +3380,8 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -3002,6 +3386,8 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
  				battmgr_input(packet->data, packet->length);
  			} else if (from == CHANNEL_FASTRPC) {
  				hakios_fastrpc_input(packet->data, packet->length);
@@ -7458,7 +7483,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  			} else {
  				apr_input(packet->data, packet->length);
  			}
-@@ -3010,6 +3390,18 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -3010,6 +3396,18 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
  		lck_mtx_lock(&qrtr_calling);
  		qrtr_fresh();
  		lck_mtx_unlock(&qrtr_calling);
@@ -7477,7 +7502,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	}
  	link_runs = false;
  	thread_terminate(current_thread());
-@@ -3029,6 +3421,7 @@ link_stop(void)
+@@ -3029,6 +3427,7 @@ link_stop(void)
  		    "packets; its doorbells heard: GLINK %u, SMP2P %u\n", link_runs ? "THE THREAD DOES NOT END" : "down", glink.said,
  		    glink.heard, qrtr_out, qrtr_in, apr_out, apr_in, doorbell.glink, doorbell.smp2p);
  	}
@@ -7485,7 +7510,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	lck_mtx_lock(&glink_lock);
  	glink.up = false;
  	for (unsigned c = 0; c < CHANNELS; c++) {
-@@ -3042,6 +3435,7 @@ link_stop(void)
+@@ -3042,6 +3441,7 @@ link_stop(void)
  		channel->last = NULL;
  	}
  	lck_mtx_unlock(&glink_lock);
@@ -7493,7 +7518,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	lck_mtx_lock(&qrtr_lock);
  	bzero(qrtr_servers, sizeof(qrtr_servers));
  	lck_mtx_unlock(&qrtr_lock);
-@@ -3116,7 +3510,7 @@ step_link(void)
+@@ -3116,7 +3516,7 @@ step_link(void)
  		channel->theirs = channel->our_intent_count = channel->openings = 0;
  		bzero(channel->their_intents, sizeof(channel->their_intents));
  	}
@@ -7502,7 +7527,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	audio_up = false;
  	bzero(glink.others, sizeof(glink.others));
  	glink.trace = 60;
-@@ -3170,12 +3564,35 @@ step_qrtr(void)
+@@ -3170,12 +3570,35 @@ step_qrtr(void)
  
  /* ---- step 11: APR ---------------------------------------------------------------------------------- */
  
@@ -7538,7 +7563,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	/* boot-arg adsp_apr_wait=N: for how many seconds (default 10) the core service is asked whether the audio services are up */
  	PE_parse_boot_argn("adsp_apr_wait", &wait_seconds, sizeof(wait_seconds));
  	announce("ask the audio DSP's core service over APR whether the audio services are up (again and again, as Android "
-@@ -3184,7 +3601,17 @@ step_apr(void)
+@@ -3184,7 +3607,17 @@ step_apr(void)
  		sleep_ms(1);
  	}
  	if (!glink.channel[CHANNEL_APR].open) {
@@ -7557,7 +7582,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  		return false;
  	}
  	while (now_us() - began < wait_seconds * 1000000ull) {
-@@ -3217,6 +3644,402 @@ step_apr(void)
+@@ -3217,6 +3650,402 @@ step_apr(void)
  	return state == 1;
  }
  
@@ -7960,7 +7985,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  /* ---- the steps, and their end ----------------------------------------------------------------------- */
  
  static bool (*const steps[STEPS])(void) = {
-@@ -3238,16 +4061,34 @@ steps_over(uint32_t done)
+@@ -3238,16 +4067,34 @@ steps_over(uint32_t done)
  	lck_mtx_unlock(&dsp_lock);
  }
  
@@ -7996,7 +8021,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	if (dsp_started) {
  		unsigned services = 0;
  		uint32_t node = qrtr_peer;
-@@ -3262,6 +4103,7 @@ hakios_adsp_stop(void)
+@@ -3262,6 +4109,7 @@ hakios_adsp_stop(void)
  		    node ? " and linked" : ", NOT LINKED", node, services, audio_up ? "up" : "NOT UP", stopped_by_its_word ?
  		    "stopped when asked" : "DID NOT SAY IT HAD STOPPED", down ? "has shut it down" : "DID NOT SHUT IT DOWN");
  	}
@@ -8004,7 +8029,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	lck_mtx_unlock(&dsp_lock);
  }
  
-@@ -3300,6 +4142,7 @@ run_steps(void)
+@@ -3300,6 +4148,7 @@ run_steps(void)
  static void
  whole_thread(__unused void *parameter, __unused wait_result_t result)
  {
@@ -8012,7 +8037,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	uint64_t began = now_us();
  	unsigned services = 0;
  
-@@ -3312,16 +4155,21 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -3312,16 +4161,21 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
  		services += qrtr_servers[i].there;
  	}
  	if (step == STEPS && dsp_started) {
@@ -8038,7 +8063,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	}
  	thread_terminate(current_thread());
  }
-@@ -3338,6 +4186,7 @@ hakios_adsp_init(void)
+@@ -3338,6 +4192,7 @@ hakios_adsp_init(void)
  	if (last_step == 0 && (!PE_parse_boot_argn("adsp", &on, sizeof(on)) || on != 1)) {
  		return;
  	}
@@ -8046,7 +8071,7 @@ index 26f43a2de55320b3b3759d2ba492f015d25dd448..42a99d87fb5d10aab9b06be7d297071f
  	if (!hakios_board_has(HAKIOS_HAS_ADSP) || board->adsp.firmware == NULL || board->adsp.memory == 0 ||
  	    board->adsp.memory_size == 0) {
  		printf("adsp: adsp=1 and adsp_step=N are for a phone's audio DSP: this board's board.dts lists no \"adsp\" with "
-@@ -3357,9 +4206,36 @@ hakios_adsp_init(void)
+@@ -3357,9 +4212,36 @@ hakios_adsp_init(void)
  	adsp_firmware = board->adsp.firmware;
  	adsp_memory = board->adsp.memory;
  	adsp_memory_size = board->adsp.memory_size;
@@ -14232,10 +14257,21 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  		hakios_bt_wcn6750_init();  /* boot-arg bt=N: a WCN6750 wired as redwood's, for bluetoothd */
  	}
 diff --git a/drivers/board/fastrpc.c b/drivers/board/fastrpc.c
-index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526dda285a1d 100644
+index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..da6e748a67bb0dace46df047a7c667c771190998 100644
 --- a/drivers/board/fastrpc.c
 +++ b/drivers/board/fastrpc.c
-@@ -47,6 +47,9 @@
+@@ -26,7 +26,9 @@
+  *   0 remotectl (open, close), 1 apps_std (fopen_with_env, fread, fseek, fclose, fflush, opendir, readdir,
+  *   closedir, stat: files read only), 2 apps_mem (request_map64: memory of ours given to the DSP).
+  * The files are in the system image under /fw/sensors/ at Android's paths (firmware/redwood/fw/sensors: taken from
+- * the phone, never published), listed in /fw/sensors/manifest.
++ * the phone, never published), listed in /fw/sensors/manifest -- and the registry, which is each tablet's own, no image
++ * has: the launcher puts it on the tablet as it puts the image (the hakios-u880 repository), and board/tablet_fw.c serves
++ * it first (manifest_whole, below, joins its names to the manifest).
+  *
+  * One thread does all of it; one call is outstanding at a time.
+  */
+@@ -47,6 +49,9 @@
  #include <vm/vm_kern.h>
  #include <vm/vm_kern_xnu.h>
  
@@ -14245,7 +14281,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  extern kern_return_t thread_terminate(thread_t thread);
  extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
  extern uint64_t kvtophys(vm_offset_t va);
-@@ -152,9 +155,16 @@ put(struct block *b, uint32_t offset, uint32_t value)
+@@ -152,9 +157,16 @@ put(struct block *b, uint32_t offset, uint32_t value)
  #define SMMU_FSR_ALL            0xc00001fe
  #define PTE                     (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)       /* as board/sound.c's */
  
@@ -14262,7 +14298,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  #define POOL_PAGES              1024            /* 4 MB: the calls' arguments, and what the DSP asks for */
  #define CALL_BYTES              (512 * 1024)    /* the first of it: one call's arguments at a time */
  
-@@ -190,9 +200,9 @@ space_find(void)
+@@ -190,9 +202,9 @@ space_find(void)
  
  		if (smr >> 31) {
  			used[s2cr & 0xff] = true;
@@ -14274,7 +14310,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  				return false;
  			}
  		} else if (space.match == ~0u) {
-@@ -223,6 +233,7 @@ space_on(void)
+@@ -223,6 +235,7 @@ space_on(void)
  {
  	uint64_t *root, *second, table_root;
  	uint32_t thirds = POOL_PAGES / 512, smr = SMMU_SMR(space.match), s2cr = SMMU_S2CR(space.match);
@@ -14282,7 +14318,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  
  	if (kmem_alloc(kernel_map, &space.tables, (2 + thirds) * 4096, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) !=
  	    KERN_SUCCESS) {
-@@ -231,11 +242,11 @@ space_on(void)
+@@ -231,11 +244,11 @@ space_on(void)
  	}
  	root = (uint64_t *)space.tables;
  	second = (uint64_t *)(space.tables + 4096);
@@ -14296,7 +14332,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  		for (unsigned page = 0; page < 512; page++) {
  			third[page] = kvtophys(pool + 4096 * (512 * t + page)) | PTE;
  		}
-@@ -245,6 +256,8 @@ space_on(void)
+@@ -245,6 +258,8 @@ space_on(void)
  	}
  	__asm__ volatile ("dsb sy");
  	table_root = kvtophys(space.tables) | (uint64_t)space.context << 48;
@@ -14305,7 +14341,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	put(&apps_smmu_context, SMMU_CB_SCTLR, 0);
  	put(&apps_smmu_second, SMMU_CBA2R(space.context), SMMU_CBA2R_64_BIT);
  	put(&apps_smmu_second, SMMU_CBAR(space.context), SMMU_CBAR_STAGE_1);
-@@ -269,15 +282,15 @@ space_on(void)
+@@ -269,15 +284,15 @@ space_on(void)
  	put(&apps_smmu_context, SMMU_CB_SCTLR, SMMU_SCTLR_ON);
  	space.on = true;
  	put(&apps_smmu, s2cr, space.context);
@@ -14325,7 +14361,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	return true;
  }
  
-@@ -316,7 +329,7 @@ space_off(void)
+@@ -316,7 +331,7 @@ space_off(void)
  static uint64_t
  dsp_address(vm_offset_t at)
  {
@@ -14334,7 +14370,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  }
  
  static void
-@@ -481,8 +494,26 @@ static struct {
+@@ -481,8 +496,26 @@ static struct {
  	const uint8_t *data;            /* a file's bytes, whole */
  	uint64_t size, at;              /* its size and our place in it; a directory's: the place in the manifest */
  	char path[160];                 /* a directory's, with its slash */
@@ -14361,7 +14397,97 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  /* The DSP's path as ours: relative to /fw/sensors/, Android's names for the same places taken to one. */
  static bool
  our_path(const char *theirs, char *ours, size_t room)
-@@ -538,6 +569,24 @@ is_dir(const char *dir)
+@@ -522,6 +555,89 @@ file_bytes(const char *path, uint64_t *size)
+ 	return hakios_adsp_fw_file(name, size);
+ }
+ 
++/*
++ * The manifest with the tablet's own files in it (board/tablet_fw.c: its sensors' registry, which no image has): each as the
++ * manifest's lines are -- a path relative to /fw/sensors/, in order, each once --, the two in order merged as both are in
++ * order.  A name in both is the tablet's own (its bytes are served first), and is written once.  The image's manifest is given
++ * back, and the joined one is the manifest from here.
++ */
++static const char *
++tablet_next(uint32_t *i)
++{
++	const char *name;
++
++	while ((name = hakios_tablet_fw_name((*i)++)) != NULL) {
++		size_t n = strlen(name);
++
++		if (strncmp(name, "sensors/", 8) == 0 && n > 8 && name[n - 1] != '/') {
++			return name + 8;
++		}
++	}
++	return NULL;
++}
++
++static void
++manifest_whole(void)
++{
++	uint32_t i = 0, mine = 0;
++	uint64_t add = 0, used = 0;
++	const char *name, *a = manifest, *a_end = manifest + manifest_size, *b;
++	char *joined;
++
++	while ((name = tablet_next(&i)) != NULL) {
++		mine++;
++		add += strlen(name) + 1;
++	}
++	if (mine == 0) {
++		return;
++	}
++	joined = kalloc_data(manifest_size + add + 1, Z_WAITOK | Z_ZERO);
++	if (joined == NULL) {
++		tell("fastrpc: no memory for the manifest with the tablet's own %u files: the image's alone\n", mine);
++		return;
++	}
++	i = 0;
++	b = tablet_next(&i);
++	while (a < a_end || b != NULL) {
++		const char *a_next = a;
++		size_t la = 0;
++		int order = -1;
++
++		if (a < a_end) {
++			const char *e = memchr(a, '\n', (size_t)(a_end - a));
++
++			la = e != NULL ? (size_t)(e - a) : (size_t)(a_end - a);
++			a_next = e != NULL ? e + 1 : a_end;
++		}
++		if (b != NULL) {
++			size_t lb = strlen(b);
++
++			order = a >= a_end ? 1 : strncmp(a, b, la < lb ? la : lb);
++			if (order == 0 && la != lb) {
++				order = la < lb ? -1 : 1;
++			}
++		}
++		if (order <= 0) {
++			memcpy(joined + used, a, la);
++			a = a_next;
++			used += la;
++			joined[used++] = '\n';
++		}
++		if (order >= 0) {
++			if (order > 0) {
++				memcpy(joined + used, b, strlen(b));
++				used += strlen(b);
++				joined[used++] = '\n';
++			}
++			b = tablet_next(&i);       /* written, or a name the image has too: past it either way */
++		}
++	}
++	hakios_adsp_fw_free((const uint8_t *)manifest, manifest_size);
++	manifest = joined;
++	manifest_size = used;
++	tell("fastrpc: the manifest has the tablet's own %u files in it: %llu bytes\n", mine, (unsigned long long)manifest_size);
++}
++
+ /* Whether a directory of that name (with its slash) has anything in the manifest. */
+ static bool
+ is_dir(const char *dir)
+@@ -538,6 +654,24 @@ is_dir(const char *dir)
  	return false;
  }
  
@@ -14386,7 +14512,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  static void
  file_close(uint32_t fd)
  {
-@@ -545,7 +594,11 @@ file_close(uint32_t fd)
+@@ -545,7 +679,11 @@ file_close(uint32_t fd)
  		return;
  	}
  	if (files[fd].data != NULL) {
@@ -14399,7 +14525,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	}
  	bzero(&files[fd], sizeof(files[fd]));
  }
-@@ -560,7 +613,7 @@ struct buffers {
+@@ -560,7 +698,7 @@ struct buffers {
  	} b[MAX_ARGS];
  };
  
@@ -14408,7 +14534,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  
  static uint32_t
  word(const struct buffers *in, uint32_t at)
-@@ -643,6 +696,37 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
+@@ -643,6 +781,37 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
  		reads++;
  		return 0;
  	}
@@ -14446,7 +14572,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	case 9: {       /* fseek: {fd, offset, whence} */
  		int32_t offset = (int32_t)word(in, 4);
  		uint32_t whence = word(in, 8);
-@@ -661,37 +745,93 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
+@@ -661,37 +830,93 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
  	}
  	case 19: {      /* fopen_with_env: the variable, the delimiter, the name, the mode -> fd */
  		char variable[32];
@@ -14529,7 +14655,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
 +				files[slot].size = 0;
 +			}
 +			if (opens < 40 || opens % 50 == 0) {
-+				tell("fastrpc: the DSP opens \"%s\" to write (\"%s\"%s): a copy of ours in memory, for the run\n", theirs, mode,
++				tell("fastrpc: the DSP opens \"%s\" to write (\"%s\"%s%s): a copy of ours in memory, for the run\n", theirs, mode,
 +				    ours[0] ? ", found as " : ", a file of its own: not here", ours[0] ? ours : "");
 +			}
 +		} else if (files[slot].data == NULL) {
@@ -14557,7 +14683,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  		fd = (uint32_t)slot;
  		memcpy(out[0], &fd, 4);
  		return 0;
-@@ -788,16 +928,33 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
+@@ -788,16 +1013,33 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
  		const uint8_t *data;
  		uint32_t mode_bits;
  
@@ -14595,7 +14721,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  			return AEE_EFAILED;
  		}
  		bzero(out[0], 96);
-@@ -820,6 +977,25 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
+@@ -820,6 +1062,25 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
  		memcpy(out[0] + 40, &size, 8);
  		return 0;
  	}
@@ -14621,7 +14747,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	default:
  		if (refusals++ < 16) {
  			tell("fastrpc: the DSP asks apps_std for method %u: not served\n", method);
-@@ -960,6 +1136,8 @@ out_sizes(uint32_t handle, uint32_t method, const struct buffers *in, uint32_t c
+@@ -960,6 +1221,8 @@ out_sizes(uint32_t handle, uint32_t method, const struct buffers *in, uint32_t c
  		sizes[1] = word(in, 4);
  	} else if (handle == 1 && (method == 19) && count == 1) {
  		sizes[0] = 4;
@@ -14630,7 +14756,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	} else if (handle == 1 && method == 26 && count == 1) {
  		sizes[0] = 8;
  	} else if (handle == 1 && method == 28 && count == 1) {
-@@ -969,17 +1147,26 @@ out_sizes(uint32_t handle, uint32_t method, const struct buffers *in, uint32_t c
+@@ -969,17 +1232,26 @@ out_sizes(uint32_t handle, uint32_t method, const struct buffers *in, uint32_t c
  	} else if (handle == 2 && method == 2 && count == 1) {
  		sizes[0] = 16;
  	} else {
@@ -14658,7 +14784,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	uint8_t *in_packed = NULL, *out_packed = NULL, *out[MAX_ARGS] = { NULL };
  	uint32_t out_length[MAX_ARGS] = { 0 }, packed_length = 0, prev_context = 0, prev_result = 0xffffffffu, calls = 0;
  	uint32_t listener = 0, handle_out = 0;
-@@ -998,13 +1185,29 @@ frpc_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -998,13 +1270,30 @@ frpc_thread(__unused void *parameter, __unused wait_result_t result)
  	}
  	manifest = (char *)(uintptr_t)hakios_adsp_fw_file("sensors/manifest", &manifest_size);
  	if (manifest == NULL) {
@@ -14666,14 +14792,15 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
 +		/* (the Alldocube U880, run 343: it went on from here to the SMMU's registers, and the kernel died of an SError) */
 +		tell("fastrpc: no /fw/sensors/manifest in the image: the sensors' domain has no files to read: nothing done\n");
 +		goto out;
- 	}
++	}
++	manifest_whole();
 +	apps_smmu.phys = hakios_board()->smmu.apps;
 +	if (hakios_board()->smmu.sensors_stream.id != 0) {
 +		frpc_stream = hakios_board()->smmu.sensors_stream.id;
 +		frpc_stream_mask = hakios_board()->smmu.sensors_stream.mask & 0x7fff;      /* (the SMMU numbers streams with 15 bits: SCR0's bit 3 is 0; the stock's masks have bit 15 set) */
 +		frpc_addresses = hakios_board()->smmu.sensors_stream.pool;
 +		frpc_stream_bits = (uint64_t)(frpc_stream & 0xf) << 32;
-+	}
+ 	}
 +	tell("fastrpc: the manifest has %llu bytes; the sensors' domain reads our memory on stream %#x (mask %#x), ours at %#llx; "
 +	    "the SMMU at %#x\n", manifest_size, frpc_stream, frpc_stream_mask, frpc_addresses, apps_smmu.phys);
  	lck_mtx_lock(&hakios_smmu_lock);
@@ -14690,7 +14817,7 @@ index 5757844dc7f67f0b8bc4ce00a7d4e3597ea08f7b..870ce4417fe54d951c55b90985ad526d
  	lck_mtx_unlock(&hakios_smmu_lock);
  	if (error != 0) {
  		tell("fastrpc: no memory the DSP can see: the sensors' domain is not served\n");
-@@ -1110,13 +1313,13 @@ frpc_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -1110,13 +1399,13 @@ frpc_thread(__unused void *parameter, __unused wait_result_t result)
  		    handle_out == 2 ? apps_mem(method, &in, out, out_length) : AEE_EUNSUPPORTED;
  		packed_length = pack(out_packed, NEXT_OUT, out, out_length, count_out);
  		if (calls == 1 || calls % 200 == 0) {
@@ -20621,7 +20748,7 @@ index a27bd1a09da2284c647f80cd1352090bb76e7585..01d24905bc2d535a7cd1556d3736af70
 +	return (ret);
 +}
 diff --git a/workbench/README.md b/workbench/README.md
-index ba4cf04f4e4be70a67b876a4c223a42613578f92..454a0361670427f13044c3fc4a5e5475d286c26c 100644
+index ba4cf04f4e4be70a67b876a4c223a42613578f92..2388606a7895b35d753e374d78ea984a3e38130d 100644
 --- a/workbench/README.md
 +++ b/workbench/README.md
 @@ -21,7 +21,8 @@ installed is left out, and said.
@@ -20642,7 +20769,7 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..454a0361670427f13044c3fc4a5e5475
  | `geni_spi_test.c` | SPI through a serial engine (`board/geni_spi.h`), which both touch drivers use, against a model of the engine in its FIFO mode | It is set up for SPI at a rate no higher than asked, with watermarks by its FIFO's depth; refused without SPI firmware or a FIFO; transfers of any length go out a word at a time, never more than the FIFO holds, and the device's bytes come in, a last part word too; an error fails a transfer, is said and the engine is cancelled; a busy engine is cancelled, and one that takes no cancel aborted. |
  | `backlight_driver_test.c` | The backlight driver, unchanged, against a model of a DSI controller and a panel | What is written to the registers and when: both panel modes, the read-only level, Auto-Brightness, a controller that does not answer. The model refuses a command sent in the middle of a frame, in low power mode, or into a FIFO not emptied after the one before. What the firmware left in the controller's setup is put back after each command; a controller before 2.2 or one the firmware left off is not written at all; a board file that says the other panel mode than the controller runs is overruled by the controller. |
  | `thermal_driver_test.c` | The thermal limiter, unchanged, against models of the sensors and the CPU frequency block | Heating and cooling, the critical temperature, sensors that fall silent, tuning while running. Each step is said; a group is written only when its row changes; a sensor caught between two readings is asked again (up to four times) and not taken for absent. |
-@@ -105,6 +107,7 @@ installed is left out, and said.
+@@ -105,10 +107,12 @@ installed is left out, and said.
  | `sound_driver_test.c` | The sound driver (`board/sound.c`), unchanged: its pins, the SMMU and the stream's events | The four pins of the speakers' TDM interface are the board's `speaker { }` `sound-pins`, each with the board's function, and no other pin is touched; the bit clock and frame sync it watches are the first two of them, and a bit clock without frames is no interface running; a free match register and context of the apps SMMU are set up with page tables of the DSP's buffers and put back as found, and what the boot chain set up for somebody else is left alone; the DSP's events give a write's period back and count its errors and underflows. |
  | `wifi_driver_test.c` | The Wi-Fi DSP's bring-up (`board/wifi.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against the apps SMMU's registers, IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test | A free match register and context are taken for the radio's stream and put back as found; one a kernel before left for the stream is taken over with its context -- the stream sent to fault first -- not doubled, and given back invalid and off; one that covers the stream and is somebody's is left, nothing written. Only the Wi-Fi DSP's doorbells are heard and cleared, by the link's look and by the sweep before the start; the modem's and the audio DSP's are left. A channel the DSP closes and opens again three times starts afresh each time: our open and close sent, our ten intents offered once a session, the DSP's last ones forgotten. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. Once the DSP says it has given up, a message to it fails at once and the link comes down. Starting and stopping the DSP, and the steps that talk to it, are not covered. |
  | `mic_driver_test.c` | The microphones' driver (`board/mic.c`), unchanged: its blocks and pins, the DSP's answers, SoundWire and the codec | On a made-up SoC whose `lpass { }` is no real chip's: the SoundWire pins it sets up are `swr-tx-pins`, their slew fields `swr-tx-slew`, and the hardware control register is the one `tx-swr-hctl` names, all put back as found; the DSP's refusals are named and its votes given back with their handles; the SoundWire link comes up, reads go with their ids and an answer for another read is not taken; the codec is found by its ID and set up as Android sets it up, and a register that does not take a write stops it there; the digital codec's version is its own ID's (2.1: the SoundWire mics' clocks in the VA macro, 2.0: in the TX macro, another or half of one: not taken, nothing written), and the decimator's high-pass filter is put at 150 Hz while it settles only when it was elsewhere; what the DSP says of each read it was given is taken only from the recording's service, for a read's token and a period there is, and an error or a short event is counted; the ring Darwin reads gives nothing for half a frame and one frame for one; the run's lines are said again at its end. |
@@ -20650,7 +20777,12 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..454a0361670427f13044c3fc4a5e5475
  | `adsp_driver_test.c` | The audio DSP's bring-up and its link (`board/adsp.c`), unchanged, its parts that need no TrustZone and no running DSP called one at a time: against IPCC's doorbells and the shared memory with GLINK's queues and the DSP's items, the DSP's side played by the test | The DSP's answer to a request for an intent is taken for the channel it names by its own number, not for ours of the same number; an intent of the DSP's told again is known once, at its new size, and nothing longer is sent into it. Once the DSP says it has given up, a message to it fails at once, a question over APR is not waited on, and the link comes down. The DSP's last words, its entries' names and the channels it opens reach the log as printable text. A QRTR hello on "IPCRTR" closed and opened again is answered as the first was. Starting and stopping the DSP, the battery manager and the steps that talk to it are not covered. |
  | `sparse_driver_test.c` | The sparse image's driver (`board/sparse.c`), unchanged, against the RAM disk's memory with an image at its end; the fake kernel's block devices take its requests as a file system's | The blocks that are in the image are served at their own addresses, across block borders and up to the last sector; one that is not reads as zeros and is counted; nothing writes it; a table entry that points past the image's blocks reads as zeros and is reported, not as the memory after the disk; a header whose sizes do not fit the disk, or fit it only because a sum wraps, makes no disk; a disk that cannot be made after all (no character major left, its node's name taken) gives back the majors it took |
  | `minicrypto_test.c` | The kernel's stand-in for corecrypto (`crypto/mc_aes.c`, `mc_digests.c`), as the kernel has them, with the parts of XNU's own corecrypto they rest on, from the kernel tree `kernel/env.sh` names (left out without it); on the host and under `qemu-aarch64` | AES-128, -192 and -256 through the ECB, CBC and CTR descriptors the kernel calls give FIPS 197's and SP 800-38A's answers, CBC in place and CTR in uneven pieces; MD5, SHA-1, SHA-384, SHA-512 and their HMACs give RFC 1321's, FIPS 180's, RFC 2202's and RFC 4231's; the boot self-tests pass. A key of a length AES does not take fails and leaves the whole context zeroed, also the key before it, and every mode refuses a context with no key (after such a key, zeroed, or garbage): an error and zeros out, never the plaintext and never a read past the key. |
-@@ -165,6 +168,7 @@ The repository describes no phone, so the tests have their own in `workbench/dev
+ | `backlight_test.c`, `thermal_test.c`, `orientation_test.c`, `sensor_axes_test.c`, `sensors_test.c`, `lsm6dso_test.c`, `bmi160_test.c` | The arithmetic of these drivers (`*_core.h`) | Curves, ranges and steps; the orientation detector's low-pass gravity and the dead zone on the diagonal that stops auto-rotate flapping; a sensor chip's mounting turned onto Darwin's axes and its counts scaled to Darwin's units, over every input. |
++| `tablet_fw_test.c` | The tablet's own files for /fw read from their archive (`board/tablet_fw.c`): the archive as the launcher writes it (ustar, a name split at a slash, an empty file and a directory, files outside `sensors/`) | The files by their names and bytes, in order; names that climb out of /fw, a file longer than the archive and a second archive not taken |
+ | `boards_test.py` | `tools/boards.py` and `tools/devicetree.py` | What a board file may say and what is refused, with the reason; what is read from a device tree; where packages are found; the tables written. |
+ | `qupclocks_test.py` | `tools/qupclocks.py`, on clocks written the way Linux's `gcc-*.c` writes them | A serial engine's clocks for `touch { }` found by its name, the votes and their bits |
+ | `device_test.py` | `tools/device.py`, in a repository of its own | A package is brought in from a branch or a directory, listed, exported and removed; work that is not the tool's is left alone. |
+@@ -165,6 +169,7 @@ The repository describes no phone, so the tests have their own in `workbench/dev
  | `phone-cmd` | A phone with a command-mode panel on an SM7350, with the keys, the audio DSP, a GPU profile and boot defaults. |
  | `phone-video` | A phone with a video-mode panel on an SM7325, every part driver listed, known to the loader by its framebuffer. |
  | `phone-keys` | A phone wired unlike the real ones: its keys on other PMIC peripherals, behind an arbiter at other addresses that knows this system as its third, on a made-up chip (its `soc.dtsi`). What is still written into a driver shows here. |
@@ -20659,7 +20791,7 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..454a0361670427f13044c3fc4a5e5475
  | `phone-scmi` | A phone on a made-up chip without EPSS, whose cores' speeds are the firmware's, asked over SCMI (as on an SM8845): the temperature driver's other path. |
  | `phone-i2c` | A phone on a made-up chip with pins and RPMh only, whose touch controller is a FocalTech chip of the FT5x06 family on I2C, its two supplies RPMh's (`phone-keys` has the same part wired otherwise, without a feature: the driver's test reads it). |
 diff --git a/workbench/adsp_driver_test.c b/workbench/adsp_driver_test.c
-index 5fac658b0489a25dcf31978b3b9888b89834d3de..32f9463f3506987ad165f33319448ccacb802d49 100644
+index 5fac658b0489a25dcf31978b3b9888b89834d3de..9ba56d019933dde71878ebf1b2cf8a14c7a87468 100644
 --- a/workbench/adsp_driver_test.c
 +++ b/workbench/adsp_driver_test.c
 @@ -86,6 +86,11 @@ uint64_t kvtophys(vm_offset_t va) { return va; }
@@ -20674,7 +20806,16 @@ index 5fac658b0489a25dcf31978b3b9888b89834d3de..32f9463f3506987ad165f33319448cca
  void hakios_rpmh_unlock(void) { }
  const uint8_t *hakios_image_file(const char *dir __unused, const char *name __unused, uint64_t *size __unused, int *disk __unused)
  {
-@@ -572,6 +577,32 @@ intent_told_again(void)
+@@ -105,6 +110,8 @@ void hakios_ssc_dsp_down(void) { }
+ void hakios_fastrpc_dsp_up(void) { }
+ void hakios_fastrpc_dsp_down(void) { }
+ void hakios_fastrpc_input(const uint8_t *data __unused, uint32_t length __unused) { }
++/* the tablet's own files for /fw (board/tablet_fw.c: tablet_fw_test): none here */
++const uint8_t *hakios_tablet_fw_file(const char *name __unused, uint64_t *size __unused) { return NULL; }
+ void loader_return(void) { }
+ 
+ #pragma GCC diagnostic ignored "-Wformat"
+@@ -572,6 +579,32 @@ intent_told_again(void)
  	CHECK(sending.error == ENOBUFS, "and not sent when the DSP refuses it: %d", sending.error);
  }
  
@@ -20707,7 +20848,7 @@ index 5fac658b0489a25dcf31978b3b9888b89834d3de..32f9463f3506987ad165f33319448cca
  static const struct {
  	const char *name;
  	void (*run)(void);
-@@ -581,6 +612,7 @@ static const struct {
+@@ -581,6 +614,7 @@ static const struct {
  	{ "dsp_gives_up", dsp_gives_up },
  	{ "dsp_text_filtered", dsp_text_filtered },
  	{ "qrtr_hello_again", qrtr_hello_again },
@@ -23168,7 +23309,7 @@ index a66cfa3a5f51bb9719608294e4ec73ccb6bab481..93b49b3b864758f831498c8813c757a1
  #define KERNEL 1
  #define HAKIOS_MMIO_TEST 1
 diff --git a/workbench/run.sh b/workbench/run.sh
-index dce45002d27198f1cb7497e7abbdb7c50cef488c..4bdc0f8f9fd39a5ad7c0dfa13c8134c33726b75a 100755
+index dce45002d27198f1cb7497e7abbdb7c50cef488c..44ee12d2c306fb998c748404b613ce13c35c1751 100755
 --- a/workbench/run.sh
 +++ b/workbench/run.sh
 @@ -4,6 +4,9 @@
@@ -23186,7 +23327,7 @@ index dce45002d27198f1cb7497e7abbdb7c50cef488c..4bdc0f8f9fd39a5ad7c0dfa13c8134c3
  	done
  }
 -for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test loader_test loader_window_test loader_download_test loader_dsu_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test example_led_test; do
-+for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test touch_nvt_test loader_test loader_window_test loader_download_test loader_dsu_test loader_linux_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test mic_reach_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test example_led_test; do
++for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test touch_nvt_test loader_test loader_window_test loader_download_test loader_dsu_test loader_linux_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test mic_reach_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test tablet_fw_test example_led_test; do
  	source=$HERE/$test.c
  	[ -f "$source" ] || source=$EXAMPLES/$test.c
  	echo "== $test (host${SANITIZE[0]:+, sanitizers})"

@@ -117,12 +117,8 @@ PY
 		cp -r "$REPO/firmware/$BOARD/." "$fw/"
 		rm -rf "$fw/sensors-tree" "$fw/README.md" "$fw/pull.sh"
 		cp -r "$REPO/firmware/$BOARD/sensors-tree/." "$fw/sensors/"
-		if [ -d "$REPO/build/firmware-tablet/sensors" ]; then
-			mkdir -p "$fw/sensors/mnt/vendor/persist/sensors"
-			cp -r "$REPO/build/firmware-tablet/sensors/." "$fw/sensors/mnt/vendor/persist/sensors/"
-		else
-			echo "   no registry of a tablet's sensors under build/firmware-tablet (firmware/pull.sh --write reads it off the tablet): in this image the sensors' hub will not know its sensors"
-		fi
+		# (no registry of a tablet's sensors goes in: it is each tablet's own calibration.  The launcher reads it off the tablet
+		# at `put' into /data/hakios/fw, and the kernel serves it before these files: launcher/hackios.py, board/tablet_fw.c)
 		echo "   firmware of $BOARD: $(find "$fw" -type f | wc -l) files"
 		(cd "$TREE" && IOS="$IOS" STAGE0DSU=1 RC_JOBS="$REPO/tools/rc.jobs" INJECT_MORE="$INJECT" EXTRA="$EXTRA" \
 			bash darwin/userland/root26-darwin.sh)

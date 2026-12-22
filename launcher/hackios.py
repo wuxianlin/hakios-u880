@@ -4,7 +4,8 @@ storage, then a run from Android back to Android with one command.
 
   python3 hackios.py check               what is needed is there: adb and fastboot, the tablet, Android as a whole, root,
                                         the battery, the files, the image's place on the tablet
-  python3 hackios.py put [SYSTEM.APFS]   the system image's place on the tablet's storage, once an image (root is needed):
+  python3 hackios.py put [SYSTEM.APFS]   the system image's place on the tablet's storage, once an image, and the tablet's
+                                        own files for /fw read off it (root is needed):
                                         [--var-bytes BYTES] the size of the data volume's file (16 GiB and 4 KiB unless
                                         given, or unless the tablet has one); [--if-needed] only when it is not made yet
   python3 hackios.py boot [SECS]         one run, ending in Android by itself: the kernel runs SECS (the image's own length
@@ -28,6 +29,9 @@ time), then read it back and prove it (`oem dsu load`, `oem ramdisk crc`: a CRC-
 An image proved is trusted until it changes: the kernel reads it from the storage as a page of it is wanted. The data
 volume is a second pinned file (/data/hakios/var), kept by the kernel; made by `put` empty, zeros on its blocks (f2fs would
 hand a new file the blocks of what was deleted before, and the kernel would find the data volume that was in them).
+The tablet's own files for /fw -- its sensors' registry: what is each tablet's own of /fw, its calibration, which no image
+has -- are a third (/data/hakios/fw): `put` reads them off the tablet with the root it needs anyway, as one archive, and the
+kernel serves them before the image's.
 Each run: u880.payload (the kernel, the small image, the arguments) over USB, `oem run`, the kernel hands control back
 when its time is up and gives its log to USB, `fastboot reboot`.
 
@@ -448,7 +452,7 @@ $PIN map $FILE $RAW $FIRST
 
 VAR_SCRIPT = '''set -e
 DIR=/data/hakios; RAW=/dev/block/by-name/userdata; PIN=/data/local/tmp/hakios-pin; T=/data/local/tmp
-SYSIZE=@SYSIZE@; VARSIZE=@VARSIZE@; ROOM=@ROOM@; ROOMMB=@ROOMMB@
+SYSIZE=@SYSIZE@; VARSIZE=@VARSIZE@; ROOM=@ROOM@; ROOMMB=@ROOMMB@; FWMAKE=@FWMAKE@
 FIRST=$(cat /sys/fs/f2fs/$(basename "$(grep ' /data ' /proc/mounts | cut -d' ' -f1)")/main_blkaddr)
 mkdir -p $DIR; chmod 700 $DIR
 pinned() { grep -q ' pinned$' "$1" && ! grep -q ' not pinned$' "$1"; }
@@ -498,6 +502,39 @@ if ! pinned $T/var.map; then
 fi
 echo "STATE $state"
 echo "== var"; sed 's/^/V /' $T/var.map
+# The tablet's own files for /fw -- its sensors' registry, which no image has: one tar archive the launcher made of what it
+# read off the tablet (fw_archive), in a pinned file.  At `put' (FWMAKE is the archive's bytes) the file is of that size --
+# made, or one of another size unpinned and removed first --, and the launcher writes the archive into it after this script
+# (hakios-pin putraw); at a boot (FWMAKE empty) a file there is kept and mapped.  The kernel reads it where the metadata
+# names hakios_fw (board/ufs.c, board/tablet_fw.c); with none, the image's files alone are served.
+FILE=$DIR/fw; fw=none
+if [ -e $FILE ] && [ -n "$FWMAKE" ] && [ "$(stat -c %s $FILE)" != "$FWMAKE" ]; then
+	echo "FW: replaced: $FILE was of $(stat -c %s $FILE) bytes, not $FWMAKE"
+	$PIN unpin $FILE 2>/dev/null || true
+	rm -f $FILE
+fi
+if [ ! -e $FILE ] && [ -n "$FWMAKE" ]; then
+	free_kb=$(df -Pk $DIR | tail -n 1 | tr -s ' ' | sed 's/^ //' | cut -d' ' -f4)
+	[ "$free_kb" -gt $(( (FWMAKE + ROOM) / 1024 )) ] || {
+		echo "ROOM: $(($free_kb / 1024)) MB free in /data: the tablet's own files need $(($FWMAKE / 1024)) KB, and $ROOMMB MB are left to Android beside them"
+		exit 5
+	}
+	$PIN create $FILE
+	$PIN pin $FILE
+	$PIN alloc $FILE $FWMAKE
+	fw=made
+fi
+if [ -e $FILE ]; then
+	$PIN map $FILE $RAW $FIRST > $T/fw.map 2> $T/fw.err || { echo "FW: not mapped: $(tail -2 $T/fw.err | tr '\n' ' ')"; exit 4; }
+	if ! pinned $T/fw.map; then
+		echo "FW: pinned again: $FILE was not pinned any more (a garbage collection may have moved its blocks: what it holds stays, and its map is taken again)"
+		$PIN pin $FILE
+		$PIN map $FILE $RAW $FIRST > $T/fw.map 2> $T/fw.err || { echo "FW: not mapped: $(tail -2 $T/fw.err | tr '\n' ' ')"; exit 4; }
+	fi
+	[ "$fw" = made ] || fw=kept
+	echo "== fw"; sed 's/^/F /' $T/fw.map
+fi
+echo "FWSTATE $fw"
 '''
 
 MARKER = (b'HAKIVAR1' + bytes(56) +
@@ -505,9 +542,66 @@ MARKER = (b'HAKIVAR1' + bytes(56) +
           b'repository: init/var_store.c) and this block beside them; the kernel reads and writes this file through its extents\n'
           b'and nowhere else in userdata.\n')
 
-LEFT_ON_TABLET = ('hakios-pin', 'hakios-probe.sh', 'hakios-prepare.sh', 'hakios-var-prepare.sh', 'lp_metadata', 'metadata.bin',
-                  'var-marker.bin', 'var-marker.readback', 'system-keep.map', 'system-keep.err', 'system.map', 'system.err',
-                  'var.map', 'var.err')
+# The tablet's own files for /fw, read off it as root: what Android's sensors hub keeps of this tablet's chips and their
+# calibration (/mnt/vendor/persist/sensors/), copied where the shell may read it and made one tar of the tablet's own making
+# (toybox's) -- one file to pull, not 271 --; the host makes of it the archive the kernel reads (fw_archive, below).
+FW_READ_SCRIPT = '''R=/data/local/tmp; F=$R/hakios-fw
+rm -rf $F; mkdir -p $F
+if [ -d /mnt/vendor/persist/sensors ]; then
+	cp -r /mnt/vendor/persist/sensors/. $F/ 2>/dev/null; chmod -R a+rX $F
+	(cd $F && tar -cf $R/fw-on-tablet.tar .) && chmod 644 $R/fw-on-tablet.tar && echo "FWFILES $(find $F -type f | wc -l)"
+else
+	echo "FWFILES none"
+fi
+rm -rf $F
+'''
+
+LEFT_ON_TABLET = ('hakios-pin', 'hakios-probe.sh', 'hakios-prepare.sh', 'hakios-var-prepare.sh', 'hakios-fw-read.sh', 'lp_metadata',
+                  'metadata.bin', 'var-marker.bin', 'var-marker.readback', 'system-keep.map', 'system-keep.err', 'system.map',
+                  'system.err', 'var.map', 'var.err', 'fw-on-tablet.tar', 'fw.tar', 'fw.map', 'fw.err')
+
+
+def fw_archive(of_the_tablet):
+    """The tablet's own files for /fw as the kernel reads them (drivers/board/tablet_fw.c of the kernel's repository): a tar
+    archive, ustar, not compressed, of every file of the tablet's tar (what it keeps in /mnt/vendor/persist/sensors/) at its
+    place under /fw -- "sensors/mnt/vendor/persist/sensors/..." --, the names in order and each once, nothing in it of an
+    owner's or a time's; zeros to a whole block at the end.  b'' when there is no file."""
+    import io
+    import tarfile
+    out = io.BytesIO()
+    members = []
+    with tarfile.open(fileobj=io.BytesIO(of_the_tablet), mode='r:') as theirs:
+        for member in theirs.getmembers():
+            if not member.isfile():
+                continue
+            name = re.sub(r'^(\./)+', '', member.name).lstrip('/')
+            if name and not name.startswith('..') and '..' not in name.split('/'):
+                members.append((name, member))
+        members.sort(key=lambda pair: pair[0])
+        with tarfile.open(fileobj=out, mode='w', format=tarfile.USTAR_FORMAT) as ours:
+            for name, member in members:
+                info = tarfile.TarInfo('sensors/mnt/vendor/persist/sensors/' + name)
+                info.size, info.mode, info.mtime = member.size, 0o644, 0
+                ours.addfile(info, theirs.extractfile(member) if member.size else io.BytesIO(b''))
+    data = out.getvalue()
+    return data + bytes(-len(data) % BLOCK) if members else b''
+
+
+def read_tablet_files(work):
+    """The tablet's own files for /fw, read off it as root: (the archive the kernel reads, how many files), or None -- said --
+    when the tablet keeps none (/mnt/vendor/persist/sensors: then its sensors hub has no registry to be given)."""
+    (work / 'hakios-fw-read.sh').write_text(FW_READ_SCRIPT)
+    push(work / 'hakios-fw-read.sh', 'hakios-fw-read.sh')
+    said, well = as_root(f'sh {REMOTE}/hakios-fw-read.sh', timeout=180)
+    found = re.search(r'^FWFILES (\d+)$', said, re.M)
+    if not well or not found:
+        die(f'the tablet\'s own files for /fw could not be read off it: {one_line(said)}')
+    if found.group(1) == '0':
+        say('   the tablet keeps no files in /mnt/vendor/persist/sensors: none of its own for /fw are put')
+        return None
+    pull('fw-on-tablet.tar', work / 'fw-on-tablet.tar')
+    archive = fw_archive((work / 'fw-on-tablet.tar').read_bytes())
+    return (archive, int(found.group(1))) if archive else None
 
 
 def var_size_valid(size):
@@ -555,7 +649,8 @@ def on_partition(blob, raw):
 
 
 def write_metadata(work, tag):
-    """The liblp metadata of the two maps (work/system.map, work/var.map) into /metadata/hakios -- not encrypted --, read
+    """The liblp metadata of the maps (work/system.map, work/var.map, and work/fw.map when there is one) into
+    /metadata/hakios -- not encrypted --, read
     back from the partition and looked for whole: up to four writings, each under the next generation.  The file is written
     afresh each time (removed, then copied), for f2fs scattered it once; a writing not found whole is made again under the
     next generation, and every copy left behind is then an older one, which is passed over."""
@@ -564,8 +659,12 @@ def write_metadata(work, tag):
     image, userdata_bytes, image_bytes = read_map(work / 'system.map', 'image')
     volume, userdata_bytes_2, volume_bytes = read_map(work / 'var.map', 'data volume')
     userdata_bytes_2 == userdata_bytes or die('the two maps are of two devices')
+    fw, fw_bytes = [], 0
+    if (work / 'fw.map').is_file():
+        fw, userdata_bytes_3, fw_bytes = read_map(work / 'fw.map', 'the tablet\'s own files for /fw')
+        userdata_bytes_3 == userdata_bytes or die('the maps are of two devices')
     for attempt in range(1, 5):
-        blob = lpmeta.build(image, volume, userdata_bytes, generation)
+        blob = lpmeta.build(image, volume, userdata_bytes, generation, fw)
         (work / 'lp_metadata').write_bytes(blob)
         push(work / 'lp_metadata', 'lp_metadata')
         said, well = as_root(f'mkdir -p /metadata/hakios; rm -f /metadata/hakios/lp_metadata; '
@@ -582,7 +681,7 @@ def write_metadata(work, tag):
             keep('lp_metadata.generation', generation)
             say(f'   the metadata is at block {where} of the metadata partition, in one piece ({len(blob)} bytes), generation '
                 f'{generation}' + (f'; older copies the loader passes over: at blocks {older}' if older else ''))
-            return lpmeta.describe(image, image_bytes, volume, volume_bytes, blob, generation)
+            return lpmeta.describe(image, image_bytes, volume, volume_bytes, blob, generation, fw, fw_bytes)
         shutil.move(str(work / 'metadata.bin'), str(LOGS / f'metadata-{tag}-{attempt}.bin'))
         say('   ' + (f'the metadata is not in one piece on the partition (found whole at blocks {where}; its geometry at blocks '
                      f'{older}): f2fs scattered the file' if verdict == 3 else
@@ -610,13 +709,20 @@ def place(work, tag, system_bytes, var_bytes, always):
     and the marker's block --, kept whatever it holds when it is of its size; made else, with zeros on its blocks (hakios-pin
     zeroraw: f2fs gives a new file the blocks of what was deleted before it, and var_store takes a slot it finds whole in
     them for the volume's own -- seen on the tablet: a volume made anew began where the one before had ended).  The marker
-    (HAKIVAR1) in its last block, written whether the file was made or kept.  The liblp metadata of both files in
+    (HAKIVAR1) in its last block, written whether the file was made or kept.  /data/hakios/fw, the tablet's own files for
+    /fw (its sensors' registry) as one tar archive, a pinned file: at `put' read off the tablet with root (read_tablet_files),
+    the file made of the archive's size (or one of another size replaced), and the archive written into it through its map
+    (hakios-pin putraw, read back and compared); at a boot, kept and mapped.  The liblp metadata of the files in
     /metadata/hakios: written when a map is not what the state kept, or always (ALWAYS, for `put`).  The room in /data for
-    both files is judged before either is made.  Nothing of the image is written here, and nothing outside /data/hakios and
+    the files is judged before any is made.  Nothing of the image is written here, and nothing outside /data/hakios and
     /metadata/hakios: the maps and the generation become the state's."""
     push(port_tool('hakios-pin', 'hakios-pin/hakios-pin'), 'hakios-pin')
     as_root(f'chmod 755 {REMOTE}/hakios-pin')[1] or die('hakios-pin could not be made runnable on the tablet')
     try:
+        # --- the tablet's own files for /fw (its sensors' registry): read off the tablet with root, an archive made of them
+        # here -- at `put': a boot keeps what was put
+        fw_files = read_tablet_files(work) if always else None
+
         # --- what is there and what is free, before anything is made
         (work / 'hakios-probe.sh').write_text(PROBE_SCRIPT)
         push(work / 'hakios-probe.sh', 'hakios-probe.sh')
@@ -666,7 +772,8 @@ def place(work, tag, system_bytes, var_bytes, always):
         # --- the data volume's file
         (work / 'hakios-var-prepare.sh').write_text(VAR_SCRIPT.replace('@SYSIZE@', str(system_bytes))
                                                     .replace('@VARSIZE@', str(var_bytes)).replace('@ROOM@', str(ROOM))
-                                                    .replace('@ROOMMB@', str(ROOM >> 20)))
+                                                    .replace('@ROOMMB@', str(ROOM >> 20))
+                                                    .replace('@FWMAKE@', str(len(fw_files[0])) if fw_files else ''))
         push(work / 'hakios-var-prepare.sh', 'hakios-var-prepare.sh')
         said, well = as_root(f'sh {REMOTE}/hakios-var-prepare.sh', timeout=3600)
         said_room(said)
@@ -681,7 +788,7 @@ def place(work, tag, system_bytes, var_bytes, always):
         if not re.search(rf'^S extents \d+ blocks \d+ file-bytes {system_bytes} device-bytes \d+ pinned$', said, re.M):
             die(f'the system image\'s file could not be mapped: {one_line(" ".join(said.splitlines()[-2:]))}')
         for line in said.splitlines():
-            if not line.startswith(('S ', 'V ', 'FIRST ', 'STATE ', '== ')):
+            if not line.startswith(('S ', 'V ', 'F ', 'FIRST ', 'STATE ', 'FWSTATE ', '== ')):
                 say(f'   {line[:240]}')        # what hakios-pin said: pinned, blocks moved, blocks reserved
         system_map, var_map = map_lines(said, 'S '), map_lines(said, 'V ')
         (work / 'system.map').write_text(system_map)
@@ -689,6 +796,36 @@ def place(work, tag, system_bytes, var_bytes, always):
         extents, _, file_bytes = read_map(work / 'var.map', 'data volume')
         say(f'   /data/hakios/var: {how.group(1)}, {file_bytes // BLOCK} blocks ({file_bytes} bytes) in {len(extents)} extents, '
             'pinned')
+
+        # --- the tablet's own files for /fw: the file's map; at `put', the archive written into the file -- onto its blocks of
+        # the raw device through the map (hakios-pin putraw: every piece read back and compared), as the marker's block is
+        fw_how = re.search(r'^FWSTATE (made|kept|none)$', said, re.M)
+        fw_how or die(f'the tablet\'s own files for /fw: the script said no state of their file: '
+                      f'{one_line(" ".join(said.splitlines()[-2:]))}')
+        fw_map, fw_bytes = [], 0
+        fw_new = map_lines(said, 'F ')         # the map as the file the state keeps (as the other two: from what hakios-pin said)
+        if fw_how.group(1) != 'none':
+            (work / 'fw.map').write_text(fw_new)
+            fw_map, _, fw_bytes = read_map(work / 'fw.map', 'the tablet\'s own files for /fw')
+            fw_map or die('the file of the tablet\'s own files for /fw could not be mapped: '
+                          + one_line(" ".join(said.splitlines()[-2:])))
+        if always:
+            if not fw_files:
+                keep('fw.none', 'the tablet keeps no files in /mnt/vendor/persist/sensors')      # (said as read)
+            elif not fw_map:
+                die('the file of the tablet\'s own files for /fw was not made: ' + one_line(" ".join(said.splitlines()[-2:])))
+            else:
+                unkeep('fw.none')         # (the tablet's own: there, and written)
+                fw_bytes == len(fw_files[0]) or die(f'/data/hakios/fw is of {fw_bytes} bytes, the archive of {len(fw_files[0])}')
+                (work / 'fw.tar').write_bytes(fw_files[0])
+                push(work / 'fw.tar', 'fw.tar')
+                said, well = as_root(f'cat {REMOTE}/fw.tar | {REMOTE}/hakios-pin putraw /data/hakios/fw /dev/block/by-name/userdata '
+                                     f'{len(fw_files[0])}', timeout=300)
+                well or die(f'the tablet\'s own files for /fw were not written into /data/hakios/fw: {one_line(said)}')
+                say(f'   /data/hakios/fw: {fw_how.group(1)}, {fw_bytes} bytes in {len(fw_map)} extents of userdata, pinned: the '
+                    f'tablet\'s own files for /fw ({fw_files[1]} of it, its sensors\' registry), written and read back')
+        elif fw_map:
+            say(f'   /data/hakios/fw: kept, {fw_bytes} bytes in {len(fw_map)} extents, pinned: the tablet\'s own files for /fw')
 
         # --- the marker in the data volume's file's last block (the kernel looks for it before it writes: HAKIVAR1): onto that
         # block of the raw device through the file's map, and read back
@@ -711,13 +848,20 @@ def place(work, tag, system_bytes, var_bytes, always):
         # guarantee: a foreground garbage collection may move a file), or always, for `put`
         same = all((STATE / name).is_file() and (STATE / name).read_text() == new
                    for name, new in (('system.map', system_map), ('var.map', var_map)))
-        if always or not same or not (STATE / 'lp_metadata.generation').is_file():
+        fw_same = (((STATE / 'fw.map').is_file() and (STATE / 'fw.map').read_text() == fw_new) if fw_map
+                   else not (STATE / 'fw.map').is_file())
+        if always or not same or not fw_same or not (STATE / 'lp_metadata.generation').is_file():
             say(f'   the metadata: {write_metadata(work, tag)}')
         else:
             say('   both files are where they were: the metadata on the tablet says so already')
         for name in ('system.map', 'var.map'):
             shutil.copyfile(work / name, STATE / f'{name}.new')
             os.replace(STATE / f'{name}.new', STATE / name)
+        if fw_map:
+            (STATE / 'fw.map.new').write_text(fw_new)
+            os.replace(STATE / 'fw.map.new', STATE / 'fw.map')
+        else:
+            (STATE / 'fw.map').unlink(missing_ok=True)
     finally:
         as_root('rm -f ' + ' '.join(f'{REMOTE}/{name}' for name in LEFT_ON_TABLET), timeout=60)
 
@@ -1095,7 +1239,9 @@ def put(system=None, var_bytes=None, if_needed=False):
     if var_bytes is not None and not var_size_valid(var_bytes):
         die(f'--var-bytes {var_bytes}: a multiple of {BLOCK}, at least {VAR_MIN} (two slots of 2 GiB and the marker\'s block), '
             'and an odd number of blocks')
-    if if_needed and (STATE / 'system.map').is_file() and (STATE / 'var.map').is_file():
+    # (the tablet's own files for /fw are put too, or were not there to put: a place made by a launcher before them is made anew)
+    if (if_needed and (STATE / 'system.map').is_file() and (STATE / 'var.map').is_file()
+            and ((STATE / 'fw.map').is_file() or kept('fw.none'))):
         try:
             if lpmeta.read_map(str(STATE / 'system.map'), 'image')[2] == size:
                 say(f'the place on the tablet is made for an image of {size} bytes already (state/): nothing to put')
@@ -1108,7 +1254,7 @@ def put(system=None, var_bytes=None, if_needed=False):
     STATE.mkdir(exist_ok=True)
     LOGS.mkdir(exist_ok=True)
     say(f'== the system image\'s place on the tablet\'s storage: {system.name} ({size} bytes) as /data/hakios/system, the data '
-        f'volume as /data/hakios/var, both pinned; battery {left}%')
+        f'volume as /data/hakios/var, both pinned, and the tablet\'s own files for /fw as /data/hakios/fw; battery {left}%')
     with tempfile.TemporaryDirectory() as scratch:
         place(Path(scratch), tag, size, var_bytes, True)
     say('== done: the loader writes the image into those blocks the first time a run is made, and the kernel reads it from '
@@ -1216,6 +1362,10 @@ def check():
             line(True, f'the place on the tablet: made for an image of {there} bytes' +
                  ('' if there == size else f', and this one is {size} bytes: put places it again (run.sh does)') +
                  '; the boot says whether the tablet holds this image already or writes it (about three minutes, once)')
+            fw = STATE / 'fw.map'
+            line(True, 'the tablet\'s own files for /fw (its sensors\' registry): '
+                 + (f'{read_map_quietly(fw)} bytes on the tablet' if fw.is_file()
+                    else 'none put yet -- put reads them off the tablet, with the image\'s place'))
     return 0 if all(good) else 1
 
 
@@ -1237,7 +1387,8 @@ def main():
     parser = argparse.ArgumentParser(prog='hackios.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command')
     commands.add_parser('check', help='what is needed is there')
-    given = commands.add_parser('put', help='the system image\'s place on the tablet, once an image')
+    given = commands.add_parser('put', help='the system image\'s place on the tablet, once an image, and the tablet\'s own files '
+                                                'for /fw read off it')
     given.add_argument('system', nargs='?', help='the system image (system.apfs beside this script)')
     given.add_argument('--var-bytes', type=int, help=f'the size of the data volume\'s file ({VAR_BYTES} unless given)')
     given.add_argument('--if-needed', action='store_true', help='only when the place is not made for this image')
