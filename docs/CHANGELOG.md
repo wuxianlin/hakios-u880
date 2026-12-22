@@ -3,6 +3,17 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The tablet's own files for /fw (2026-12-22, the Alldocube U880's sensors).**  An image has what is every tablet's of a
+  board; the registry of its sensors hub is each tablet's own (Android's hub wrote it of that tablet's chips and their
+  calibration), and no release could carry it, so in a release the hub knew no sensor.  Now `board/tablet_fw.c` keeps such
+  files for the run from a tar archive in a pinned file of userdata's that the liblp metadata names `hakios_fw` beside
+  `hakios_var`: `board/ufs.c` reads it where it reads the data volume's file (`ufs_var=1`, `var_lp_parse` by the partition's
+  name); `hakios_adsp_fw_file()` answers the tablet's own first, then the small image's, then the root's; `board/fastrpc.c`
+  joins the names to its manifest (`manifest_whole`).  The launcher of the hakios-u880 repository makes the file (it reads
+  `/mnt/vendor/persist/sensors/` off the tablet at `put`).  Seen on the tablet (run 863): the registry's files opened, and the
+  hub's lookups answer the accelerometer (QST qmi8658, 50 Hz), the gyroscope, the magnetometer and the light sensor (JSA1130)
+  -- more than the registry in the image had given at the first lookups.  `workbench/tablet_fw_test`: the archive as the
+  launcher writes it, and what is refused of another.
 - **`inject_files.mm`: the guard in DockFolderViewService on 27.2, and the search by the header (2026-12-22, the Alldocube U880).**
   On 27.2 (24B119) DockFolderViewService crashed 6 to 18 times a run in `TNode::GetNodeFromPath` as it had on 26.6.2, and the
   library was not in it: the kernel inserts by the executable's file name, and that program is

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The liblp metadata that tells the HakiOS loader -- and the kernel -- where the Darwin system image lies in userdata, and
-where the data volume's own file lies, from the maps of pinned files hakios-pin made (tools/hakios-pin).
+"""The liblp metadata that tells the HakiOS loader -- and the kernel -- where the Darwin system image lies in userdata, where
+the data volume's own file lies and where the tablet's own files for /fw lie, from the maps of pinned files hakios-pin made
+(tools/hakios-pin).
 
-    python3 lpmeta.py MAP OUTPUT [VAR-MAP]
+    python3 lpmeta.py MAP OUTPUT [VAR-MAP [FW-MAP]]
 
 MAP is what "hakios-pin map FILE /dev/block/by-name/userdata FIRST" said of the system image's file: a line an extent
 ("extent LBLOCK PBLOCK N", in 4096-byte blocks of userdata) and the summary line. OUTPUT is the file to copy
@@ -15,6 +16,11 @@ of the file. Android itself never reads it: a DSU is not installed by this, only
 VAR-MAP is the same said of the data volume's file: the metadata has a second partition then,
 "hakios_var", whose extents are that file's, after the image's. The loader passes it by (it reads system_gsi
 alone); the kernel reads it (board/ufs.c, boot-arg ufs_var=1) and keeps the data volume in that file.
+
+FW-MAP is the same said of the tablet's own files for /fw (/data/hakios/fw: what is each tablet's own of /fw -- its
+sensors' registry --, as one tar archive, which the launcher reads off the tablet): the metadata has a third partition
+then, "hakios_fw", after the data volume's.  The kernel reads it as it reads the data volume's file (board/ufs.c,
+board/tablet_fw.c), and without it serves the image's files alone.
 
 In the padding of each geometry block, at byte 64: "HAKILP01" and a 64-bit number, the generation of this writing of
 the metadata -- the clock's seconds when this ran, or GENERATION from the environment (the launcher passes one that is
@@ -43,6 +49,7 @@ BLOCK_SIZE = 4096
 HEADER_SIZE = 128
 IMAGE_PARTITION = b'system_gsi'
 VOLUME_PARTITION = b'hakios_var'
+FW_PARTITION = b'hakios_fw'
 
 
 def sha256(data):
@@ -105,37 +112,44 @@ def read_map(path, what):
     return [(start, count) for _, start, count in extents], int(summary.group(4)), int(summary.group(3))
 
 
-def build(image, volume, userdata_bytes, generation):
+def build(image, volume, userdata_bytes, generation, fw=None):
     """The file to copy into /metadata: the geometry block and its backup, the metadata in its first slot and the backup slot --
-    with the image's extents as "system_gsi" and the data volume's, if there are any (VOLUME is [] when there are none), as
-    "hakios_var" after them.  IMAGE and VOLUME are what read_map gave (their first element); USERDATA_BYTES the partition's size."""
-    extents_of = [(IMAGE_PARTITION, image)] + ([(VOLUME_PARTITION, volume)] if volume else [])
+    with the image's extents as "system_gsi", the data volume's, if there are any (VOLUME is [] when there are none), as
+    "hakios_var" after them, and the tablet's own files for /fw, if there are any (FW is [] or None), as "hakios_fw" after
+    them.  IMAGE, VOLUME and FW are what read_map gave (their first element); USERDATA_BYTES the partition's size."""
+    extents_of = ([(IMAGE_PARTITION, image)] + ([(VOLUME_PARTITION, volume)] if volume else [])
+                  + ([(FW_PARTITION, fw)] if fw else []))
     return (geometry(generation) + geometry(generation) + metadata(extents_of, userdata_bytes) +
             metadata(extents_of, userdata_bytes))
 
 
-def describe(image, image_bytes, volume, volume_bytes, blob, generation):
+def describe(image, image_bytes, volume, volume_bytes, blob, generation, fw=None, fw_bytes=0):
     """One line of what a metadata file holds, as lpmeta.py and the launcher say it"""
     return (f'system_gsi of {image_bytes} bytes in {len(image)} extents, the first at sector {image[0][0]}'
             + (f'; hakios_var of {volume_bytes} bytes in {len(volume)} extents, the first at sector {volume[0][0]}' if volume_bytes else '')
+            + (f'; hakios_fw of {fw_bytes} bytes in {len(fw)} extents, the first at sector {fw[0][0]}' if fw_bytes else '')
             + f' ({len(blob)} bytes), generation {generation}')
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
+    if len(sys.argv) not in (3, 4, 5):
         sys.exit(__doc__)
     image, userdata_bytes, image_bytes = read_map(sys.argv[1], 'image')
-    if len(sys.argv) == 4:
-        volume, userdata_bytes_2, volume_bytes = read_map(sys.argv[3], 'data volume')
-        if userdata_bytes_2 != userdata_bytes:
-            raise SystemExit('lpmeta.py: the two maps are of two devices')
-    else:
-        volume, volume_bytes = [], 0
+    volume, volume_bytes, fw, fw_bytes = [], 0, [], 0
+    for n, what in ((3, 'data volume'), (4, 'the tablet\'s own files')):
+        if len(sys.argv) > n:
+            extents, userdata_bytes_2, extents_bytes = read_map(sys.argv[n], what)
+            if userdata_bytes_2 != userdata_bytes:
+                raise SystemExit('lpmeta.py: the maps are of two devices')
+            if n == 3:
+                volume, volume_bytes = extents, extents_bytes
+            else:
+                fw, fw_bytes = extents, extents_bytes
     generation = int(os.environ.get('GENERATION', '0')) or int(time.time())
-    blob = build(image, volume, userdata_bytes, generation)
+    blob = build(image, volume, userdata_bytes, generation, fw)
     with open(sys.argv[2], 'wb') as out:
         out.write(blob)
-    print(f'lpmeta.py: {sys.argv[2]}: ' + describe(image, image_bytes, volume, volume_bytes, blob, generation))
+    print(f'lpmeta.py: {sys.argv[2]}: ' + describe(image, image_bytes, volume, volume_bytes, blob, generation, fw, fw_bytes))
 
 
 if __name__ == '__main__':

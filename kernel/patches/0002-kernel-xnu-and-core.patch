@@ -1778,10 +1778,22 @@ index 728a577697d82c9119e60dfc90d22b0c3fdc6463..fc6d52822ba29ff71d444067d4194aaf
  			}
  			(void)cpu_xcall(cpu, prof_sample_cpu, &prof_param);
 diff --git a/include/board/audio.h b/include/board/audio.h
-index f6c68140038f6035d0c741a7e198c45d5af68e9c..8390a1a0f0b59df86421d8e6e2cf857f824ff9eb 100644
+index f6c68140038f6035d0c741a7e198c45d5af68e9c..a2918276a0e508e3c9481fe28574dee60d7c6f44 100644
 --- a/include/board/audio.h
 +++ b/include/board/audio.h
-@@ -70,6 +70,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
+@@ -23,6 +23,11 @@
+ #define HAKIOS_AUDIO_CHANNELS  2
+ #define HAKIOS_AUDIO_FRAME     4       /* bytes */
+ 
++/* The tablet's own files for /fw (board/tablet_fw.c): what no image has of the tablet it runs on -- its sensors' registry
++ * --, read off it by the launcher into a pinned file the metadata names hakios_fw, as a tar archive.  No such file longer
++ * than this is read (the registry is 1.3 MB) */
++#define TABLET_FW_MAX   (64u << 20)
++
+ /*
+  * ioctl(HAKIOS_AUDIO_SET_VOLUME): the speakers' volume, as Darwin sets it on the plug-in's volume
+  * control -- how many eighths of a dB under the loudest they may play, and whether they are
+@@ -70,6 +75,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
  bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
  bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
  bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */
@@ -1789,6 +1801,18 @@ index f6c68140038f6035d0c741a7e198c45d5af68e9c..8390a1a0f0b59df86421d8e6e2cf857f
  void hakios_speaker_stop(void);        /* faded out, muted, powered down, in Android's order; after a power-down at once
                                           * that did not read back, that tried again */
  void hakios_speaker_quiesce(void);     /* powered down at once, without sleeping: on a panic's way out */
+@@ -134,6 +140,11 @@ void hakios_adsp_apr_events(hakios_apr_events_t handler);
+ const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);        /* /fw/name, read whole; give back with: */
+ void hakios_adsp_fw_free(const uint8_t *data, uint64_t size);
+ 
++/* The tablet's own files for /fw (no longer than TABLET_FW_MAX, above) */
++void hakios_tablet_fw_take(const uint8_t *data, uint64_t size);     /* board/ufs.c: the archive's bytes, whole; this file's from here */
++const uint8_t *hakios_tablet_fw_file(const char *name, uint64_t *size);    /* /fw/name as the tablet has it: a copy, or NULL; give back as above */
++const char *hakios_tablet_fw_name(uint32_t i);                      /* the i-th file's name under /fw, in the archive's order; NULL past the last */
++
+ void hakios_sound_dsp_up(void);        /* the DSP's audio services are up (adsp=1): boot-arg sound=N begins */
+ void hakios_sound_dsp_down(void);      /* before the DSP is shut down at the run's end: everything of the sound's stopped */
+ void hakios_sound_quiesce(void);       /* on a panic's way out: the amplifiers off, without sleeping */
 diff --git a/include/board/input.h b/include/board/input.h
 index 3243bcb91239e0e0f3383e169af7945eb03736ec..bec2f51d41ff9e725e7fd705b83641d75fc8fd54 100644
 --- a/include/board/input.h
@@ -1885,7 +1909,7 @@ index 2f0a1f18431794fe13bc3786d5948c5e85781e17..a5d779b4d5ed5491ee8921ac21e5cd9b
  /* ---- frames: the radio as what carries the machine's network interface ---- */
  void	 lx_os_net_attach(const unsigned char *address);	/* there is a radio, and this is its address */
 diff --git a/kernel/patches/0001-build.patch b/kernel/patches/0001-build.patch
-index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49729a7da9 100644
+index 6df261389743aae06adc57620fbaec596ceafc83..f3e063c8e4ff189564b4fefa9b537320edab553c 100644
 --- a/kernel/patches/0001-build.patch
 +++ b/kernel/patches/0001-build.patch
 @@ -82,7 +82,7 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
@@ -1893,7 +1917,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
  --- a/bsd/conf/files
  +++ b/bsd/conf/files
 -@@ -108,6 +108,61 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
-+@@ -108,6 +108,69 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
++@@ -108,6 +108,70 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
   bsd/dev/unix_startup.c			standard
   
   bsd/dev/monotonic.c         optional config_cpu_counters
@@ -1905,7 +1929,15 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
  +bsd/dev/board/bt_uart.c	standard
  +bsd/dev/board/bt_host.c	standard
  +bsd/dev/board/bt_wcn6750.c	standard
-@@ -114,18 +115,25 @@ diff --git a/bsd/conf/files b/bsd/conf/files
+@@ -98,6 +99,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
+ +bsd/dev/board/loc.c	standard
+ +bsd/dev/board/ssc.c	standard
+ +bsd/dev/board/fastrpc.c	standard
+++bsd/dev/board/tablet_fw.c	standard
+ +bsd/dev/board/fts.c	standard
+ +bsd/dev/board/ft5x06.c	standard
+ +bsd/dev/board/cputop.c	standard
+@@ -114,18 +116,25 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  +bsd/dev/board/ddr.c	standard
  +bsd/dev/board/bench.c	standard
  +bsd/dev/board/adreno.c	standard
@@ -1931,7 +1963,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
  +bsd/dev/board/wifi.c	standard
  +bsd/dev/board/adsp.c	standard
  +bsd/dev/board/image.c	standard
-@@ -144,7 +152,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
+@@ -144,7 +153,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
   
   bsd/libkern/crc32.c			standard
   bsd/libkern/random.c			standard
@@ -1940,7 +1972,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
   bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
   bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
   bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
-@@ -164,7 +172,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
+@@ -164,7 +173,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
   
   bsd/miscfs/routefs/routefs_ops.c	optional routefs
   
@@ -1949,7 +1981,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
   bsd/security/audit/audit_worker.c		optional config_audit
   
   bsd/pthread/pthread_shims.c		standard
-@@ -172,7 +180,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
+@@ -172,7 +181,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
   bsd/pthread/pthread_priority.c		standard
   bsd/pthread/pthread_workqueue.c		standard
   
@@ -1958,7 +1990,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
   bsd/kern/kern_symfile.c			standard
   bsd/kern/kern_descrip.c			standard
   bsd/kern/kern_guarded.c			standard
-@@ -207,13 +215,15 @@ diff --git a/iokit/IOKit/IOCircularDataQueueImplementation.h b/iokit/IOKit/IOCir
+@@ -207,13 +216,15 @@ diff --git a/iokit/IOKit/IOCircularDataQueueImplementation.h b/iokit/IOKit/IOCir
  diff --git a/iokit/conf/files b/iokit/conf/files
  --- a/iokit/conf/files
  +++ b/iokit/conf/files
@@ -1975,7 +2007,7 @@ index 6df261389743aae06adc57620fbaec596ceafc83..02429bda9ffa1ec070abed1a7a598c49
  +iokit/Kernel/BoardGPU.cpp				optional iokitcpp
  +iokit/Kernel/BoardWLAN.cpp			optional iokitcpp
  +iokit/Kernel/BoardBattery.cpp			optional iokitcpp
-@@ -227,7 +237,7 @@ diff --git a/iokit/conf/files b/iokit/conf/files
+@@ -227,7 +238,7 @@ diff --git a/iokit/conf/files b/iokit/conf/files
   iokit/Kernel/IOPlatformIO.cpp				optional iokitcpp
   
   iokit/Kernel/IOCPU.cpp					optional iokitcpp

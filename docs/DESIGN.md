@@ -106,11 +106,14 @@ mounts `/dev/ufs_dsu` as the root and the small image on `/hakios` -- the tree's
 The tablet's boot arguments are a preset of the tree (`arch/arm64/configs/phone_u880_defconfig`, the kernel commit's overlay):
 what the port had been passing run by run, made the device's own.
 
-**The sensors' registry** is the one thing a release cannot carry: it is the calibration of the tablet it ran on (Android's
-sensors hub wrote it), and without it the hub does not know its sensors.  `firmware/pull.sh --write` reads it off a tablet into
-`build/`; a release made on a CI has none.  The way out, not made yet: the launcher reads it off the user's own tablet with the
-root it needs anyway, and it travels in the payload, the kernel's file service of the hub looking there for what the image has
-not.
+**The sensors' registry** is the one thing a release cannot carry: it is the calibration of the tablet it runs on (Android's
+sensors hub wrote it), and without it the hub does not know its sensors.  So it travels in no image: the launcher reads it off
+the user's own tablet with the root it needs anyway, at `put` (`launcher/hackios.py`: `/mnt/vendor/persist/sensors/`, made one
+tar archive on the host), into a third pinned file, `/data/hakios/fw`, named `hakios_fw` in the liblp metadata beside the system
+image and the data volume.  The kernel reads that file where it reads the data volume's (`board/ufs.c`, boot-arg `ufs_var=1`)
+and keeps its files for the run (`board/tablet_fw.c`): asked for a file of `/fw`, `hakios_adsp_fw_file()` answers the tablet's
+own first, then the small image's, then the root's, and the hub's file service (`board/fastrpc.c`) joins their names to its
+manifest.  A tablet with no file there is served the image's files alone, as every release was before.
 
 **The GPU's user space** is built of this repository (`tools/gpu/build.sh`): Mesa's Turnip at 26.3.2 with the port's six
 Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU service); AdrenoMetal's frontend and

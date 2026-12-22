@@ -8,7 +8,7 @@ in a patch: they are kernel/overlay/, laid over the tree as they are (0 of them 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
 diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
-index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934b721c885 100644
+index db77a76771d1aabc516f25d68d60ebd4365ee475..7b4c4a497f4b5dcf49edcc14ac9e7f62ec0d5f86 100644
 --- a/drivers/board/ufs.c
 +++ b/drivers/board/ufs.c
 @@ -32,6 +32,15 @@
@@ -27,7 +27,12 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
   */
  #include <kern/clock.h>
  #include <kern/locks.h>
-@@ -54,17 +63,20 @@
+@@ -50,21 +59,25 @@
+ #include <sys/proc.h>
+ #include <sys/sysctl.h>
+ #include <sys/uio.h>
++#include <sys/board/audio.h>      /* hakios_tablet_fw_take: the tablet's own files for /fw, read here with the data volume's */
+ #include <sys/board/input.h>
  #include <libkern/crc.h>
  #include <vm/memory_types.h>
  #include "kernel.h"
@@ -49,7 +54,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  #define BLOCK_OP_READ      0u
  #define BLOCK_OP_WRITE     1u
  
-@@ -148,6 +160,22 @@ struct loader_block {
+@@ -148,6 +161,22 @@ struct loader_block {
  		uint32_t switched_in, switched_out;
  		volatile uint32_t cnr_at_switch;       /* UTRLCNR when its list went in (for the loader's take-back) */
  	} kernel_native __attribute__((aligned(128)));
@@ -72,7 +77,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  };
  
  _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
-@@ -181,8 +209,31 @@ static uint8_t ufs_lun[BLOCK_MAX_PARTS];         /* 0xff: not known, read throug
+@@ -181,8 +210,31 @@ static uint8_t ufs_lun[BLOCK_MAX_PARTS];         /* 0xff: not known, read throug
  static uint64_t ufs_lun_offset[BLOCK_MAX_PARTS];
  static bool ufs_native_mapped;
  static uint32_t ufs_native_luns;                /* how many units are mapped (LUN 0..n-1) */
@@ -104,7 +109,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  
  static LCK_GRP_DECLARE(ufs_lck_grp, "hakios-ufs");
  static LCK_MTX_DECLARE(ufs_lock, &ufs_lck_grp);
-@@ -219,12 +270,58 @@ static LCK_MTX_DECLARE(ufs_write_mtx, &ufs_lck_grp);
+@@ -219,12 +271,58 @@ static LCK_MTX_DECLARE(ufs_write_mtx, &ufs_lck_grp);
  static volatile int ufs_var_save = VAR_SAVE_NONE;
  static int ufs_var_busy_pid;
  
@@ -163,7 +168,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  SYSCTL_DECL(_kern_hakios);
  SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_requests, CTLFLAG_RD | CTLFLAG_LOCKED, &ufs_requests,
      "requests the phone's storage has answered through the loader");
-@@ -269,6 +366,8 @@ ufs_sysctl_var_save(__unused struct sysctl_oid *oidp, __unused void *arg1, __unu
+@@ -269,6 +367,8 @@ ufs_sysctl_var_save(__unused struct sysctl_oid *oidp, __unused void *arg1, __unu
  
  SYSCTL_PROC(_kern_hakios, OID_AUTO, var_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
      ufs_sysctl_var_save, "I", "the data volume's saver: 1 registers, 2 is the kernel asking, 3 is done");
@@ -172,7 +177,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  
  /* The claim on the store: 1 takes it, 0 gives it back; reading says which process holds it. */
  static int
-@@ -505,11 +604,19 @@ hakios_ufs_report(const char *when)
+@@ -505,11 +605,19 @@ hakios_ufs_report(const char *when)
  		printf("ufs: %s: %llu requests that do not wait served by this driver's threads (%llu waiting at most), %llu in the "
  		    "thread that asked, the queue full\n", when, ufs_async, ufs_queue_most, ufs_async_inline);
  	}
@@ -192,7 +197,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  }
  
  static uint64_t
-@@ -530,6 +637,13 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
+@@ -530,6 +638,13 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
  	static uint8_t *bounce;
  	int error = 0;
  
@@ -206,7 +211,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	if (bounce == NULL) {
  		bounce = kalloc_data(ufs_buffer_size, Z_WAITOK);
  		if (bounce == NULL) {
-@@ -573,13 +687,77 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
+@@ -573,13 +688,77 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
  	return error;
  }
  
@@ -285,7 +290,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	return ufshc_read(ufs_lun[part], ufs_lun_offset[part] + offset, dst, len);
  }
  
-@@ -618,6 +796,17 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
+@@ -618,6 +797,17 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
  		if (error == 0) {
  			return 0;
  		}
@@ -303,7 +308,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		if (!ufs_write_busy) {
  			/* (with the list out for a write of ours, not broken: this read just goes the other way) */
  			if (ufs_native_on) {
-@@ -758,13 +947,45 @@ SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_var_loader_writes, CTLFLAG_RD | CTLFLAG_
+@@ -758,13 +948,45 @@ SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_var_loader_writes, CTLFLAG_RD | CTLFLAG_
  static bool
  ufs_is_var(dev_t dev)
  {
@@ -351,7 +356,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  }
  
  /* Whole blocks: through this kernel's own driver when it is in, else through the loader (flushed, read back) */
-@@ -773,6 +994,14 @@ ufs_var_write_blocks(uint64_t offset, const uint8_t *p, uint64_t len)
+@@ -773,6 +995,14 @@ ufs_var_write_blocks(uint64_t offset, const uint8_t *p, uint64_t len)
  {
  	int error = ENXIO;
  
@@ -366,7 +371,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	if (ufs_var_native && ufs_native_on && ufshc_can_write()) {
  		error = ufshc_write(ufs_var_lun, ufs_var_lba * 4096 + offset, p, len);
  	}
-@@ -819,19 +1048,7 @@ ufs_var_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
+@@ -819,19 +1049,7 @@ ufs_var_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
  		return EINVAL;
  	}
  	if (!write) {
@@ -387,7 +392,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	}
  	if (offset % 4096 == 0 && len % 4096 == 0) {
  		return ufs_var_write_blocks(offset, p, len);
-@@ -849,7 +1066,7 @@ ufs_var_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
+@@ -849,7 +1067,7 @@ ufs_var_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
  			span = ufs_buffer_size;
  		}
  		take = MIN(span - skip, len);
@@ -396,7 +401,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		if (error == 0) {
  			memcpy(bounce + skip, p, (size_t)take);
  			error = ufs_var_write_blocks(first, bounce, span);
-@@ -928,7 +1145,323 @@ ufs_var_ioctl(u_long cmd, caddr_t data)
+@@ -928,7 +1146,323 @@ ufs_var_ioctl(u_long cmd, caddr_t data)
  int
  hakios_ufs_var_flush(void)
  {
@@ -721,7 +726,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  }
  
  /* ---- the devices ---- */
-@@ -1163,15 +1696,12 @@ static int
+@@ -1163,15 +1697,12 @@ static int
  ufs_cread(dev_t dev, struct uio *uio, __unused int ioflag)
  {
  	uint32_t part = (uint32_t)minor(dev);
@@ -739,7 +744,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		return ENXIO;
  	}
  	size = var ? ufs_var_bytes() : ufs_part_bytes(part);
-@@ -1191,7 +1721,7 @@ ufs_cread(dev_t dev, struct uio *uio, __unused int ioflag)
+@@ -1191,7 +1722,7 @@ ufs_cread(dev_t dev, struct uio *uio, __unused int ioflag)
  		if (want > size - at) {
  			want = size - at;
  		}
@@ -748,7 +753,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		if (error == 0) {
  			error = uiomove((caddr_t)bounce, (int)want, uio);
  		}
-@@ -1322,7 +1852,8 @@ hakios_var_save_on_return(void)
+@@ -1322,7 +1853,8 @@ hakios_var_save_on_return(void)
  	uint32_t ms = VAR_SAVE_MS;
  	uint64_t waited = 0;
  
@@ -758,7 +763,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		return;
  	}
  	PE_parse_boot_argn("var_save_ms", &ms, sizeof(ms));
-@@ -1331,6 +1862,28 @@ hakios_var_save_on_return(void)
+@@ -1331,6 +1863,28 @@ hakios_var_save_on_return(void)
  	while (ufs_var_save != VAR_SAVE_DONE && waited < ms) {
  		IOSleep(20);
  		waited += 20;
@@ -787,7 +792,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	}
  	if (ufs_var_save == VAR_SAVE_DONE) {
  		/* what it made of it is in its own lines: this only says it answered */
-@@ -1515,12 +2068,86 @@ hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint6
+@@ -1515,12 +2069,86 @@ hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint6
  	return ufs_read(part, offset, dst, len);
  }
  
@@ -874,7 +879,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
   */
  static bool
  ufs_native_map(bool all_units)
-@@ -1536,14 +2163,21 @@ ufs_native_map(bool all_units)
+@@ -1536,14 +2164,21 @@ ufs_native_map(bool all_units)
  		if ((e->flags & BLOCK_PART_UNIT) == 0 || e->unit >= 8) {
  			continue;
  		}
@@ -904,7 +909,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		}
  		units[n++] = i;
  		mask |= 1u << e->unit;
-@@ -1553,13 +2187,30 @@ ufs_native_map(bool all_units)
+@@ -1553,13 +2188,30 @@ ufs_native_map(bool all_units)
  		printf("ufs: native: darwin is not on the first unit the loader lists: not LUN 0, not read here\n");
  		good = false;
  	}
@@ -935,7 +940,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		if (ufshc_read((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, theirs + k * 4096, 4096) != 0) {
  			printf("ufs: native: %s: LUN %u's block 1 is NOT what the loader reads as its block 1\n", e->name, e->unit);
  			good = false;
-@@ -1574,6 +2225,11 @@ ufs_native_map(bool all_units)
+@@ -1574,6 +2226,11 @@ ufs_native_map(bool all_units)
  		for (uint32_t i = 0; i < ufs_parts; i++) {
  			volatile struct loader_block_part *e = &ufs_page->part[i];
  
@@ -947,7 +952,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  			if (e->unit < 8 && (mask & (1u << e->unit)) && e->block_size == 4096) {
  				ufs_lun[i] = (uint8_t)e->unit;
  				ufs_lun_offset[i] = e->start_lba * 4096;
-@@ -1865,6 +2521,656 @@ ufs_native_bench(void)
+@@ -1865,6 +2522,707 @@ ufs_native_bench(void)
  	ufshc_report("after the bench");
  }
  
@@ -1083,13 +1088,14 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
 +}
 +
 +/*
-+ * The extents of the data volume's file from one lp_metadata at p (its geometry block first): into out, in blocks of 4096 of
-+ * userdata, in the order of the file's blocks; the file's bytes into bytes. 1 when it has them; 0 when it is no metadata, or
-+ * has no such partition, or one whose extents are not as they must be -- every extent looked at before any is taken.
++ * The extents of the file of one partition (the data volume's, hakios_var; the tablet's own files for /fw, hakios_fw) from one
++ * lp_metadata at p (its geometry block first): into out, in blocks of 4096 of userdata, in the order of the file's blocks; the
++ * file's bytes into bytes. 1 when it has them; 0 when it is no metadata, or has no such partition, or one whose extents are
++ * not as they must be -- every extent looked at before any is taken.
 + */
 +static int
-+var_lp_parse(const uint8_t *p, uint64_t room, uint64_t userdata_blocks, struct loader_block_extent *out, uint32_t *count,
-+    uint64_t *bytes)
++var_lp_parse(const uint8_t *p, uint64_t room, uint64_t userdata_blocks, const char *partition, struct loader_block_extent *out,
++    uint32_t *count, uint64_t *bytes)
 +{
 +	const uint8_t *h = p + 4096;
 +	uint32_t header_size, tables_size, po, pn, ps, eo, en, es;
@@ -1117,7 +1123,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
 +		uint32_t first, n;
 +		uint64_t total = 0;
 +
-+		if (strncmp((const char *)e, VAR_PARTITION, sizeof(VAR_PARTITION)) != 0) {
++		if (strncmp((const char *)e, partition, strlen(partition) + 1) != 0) {
 +			continue;
 +		}
 +		first = *(const uint32_t *)(e + 40);
@@ -1294,7 +1300,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
 +				printf("ufs: var: a metadata found at %llu of the metadata partition is not read\n", copy);
 +				continue;
 +			}
-+			if (!var_lp_parse(blob, room, userdata_blocks, cur, &ccount, &cbytes)) {
++			if (!var_lp_parse(blob, room, userdata_blocks, VAR_PARTITION, cur, &ccount, &cbytes)) {
 +				continue;
 +			}
 +			if (counted && copy == counted_at + 4096) {
@@ -1332,6 +1338,56 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
 +		printf("ufs: var: two copies of the metadata of one generation (%llu) say different things, at %llu and %llu: not choosing\n",
 +		    (unsigned long long)best_generation, (unsigned long long)best_at, (unsigned long long)other_at);
 +		goto out;
++	}
++	/*
++	 * The tablet's own files for /fw (drivers/board/tablet_fw.c): the file of the partition "hakios_fw" of the metadata kept,
++	 * read whole here and given to that file, whatever becomes of the data volume's below.  Not there -- a launcher before it,
++	 * or a `put' that found none on the tablet --: said, and the image's files alone are served.
++	 */
++	{
++		static const char fw_partition[] = "hakios_fw";
++		uint32_t fw_count = 0;
++		uint64_t fw_bytes = 0, room = meta_bytes - best_at, at = 0;
++		uint8_t *fw;
++		int failed = 0;
++
++		if (room > 4096 + VAR_BLOB) {
++			room = 4096 + VAR_BLOB;
++		}
++		if (ufshc_read_spin(lun, base + best_at, blob, room, 2000) != 0) {
++			printf("ufs: var: the metadata at %llu is not read again for the tablet's own files\n", (unsigned long long)best_at);
++		} else if (!var_lp_parse(blob, room, userdata_blocks, fw_partition, cur, &fw_count, &fw_bytes)) {
++			printf("ufs: var: the metadata names no %s: this tablet has no files of its own for /fw here (launcher/hackios.py put "
++			    "reads them off it)\n", fw_partition);
++		} else if (fw_bytes > TABLET_FW_MAX) {
++			printf("ufs: var: the tablet's own files for /fw are %llu MB: more than the %u MB taken: not read\n",
++			    (unsigned long long)(fw_bytes >> 20), TABLET_FW_MAX >> 20);
++		} else if ((fw = kalloc_data(fw_bytes, Z_WAITOK)) == NULL) {
++			printf("ufs: var: no memory for the tablet's own files (%llu bytes)\n", (unsigned long long)fw_bytes);
++		} else {
++			for (uint32_t i = 0; i < fw_count && failed == 0; i++) {
++				uint64_t from = cur[i].first * 4096, n = cur[i].blocks * 4096, piece;
++
++				if (from != at) {      /* the extents in the order of the file's blocks, as var_lp_parse gives them */
++					failed = EIO;
++					break;
++				}
++				for (uint64_t done = 0; done < n; done += piece) {
++					piece = n - done < VAR_CHUNK ? n - done : VAR_CHUNK;
++					failed = ufshc_read_spin(lun, (ufs_var_base + cur[i].start) * 4096 + done, fw + from + done, piece, 2000);
++					if (failed != 0) {
++						break;
++					}
++				}
++				at = from + n;
++			}
++			if (failed != 0) {
++				printf("ufs: var: the tablet's own files for /fw are not read (%d)\n", failed);
++				kfree_data(fw, fw_bytes);
++			} else {
++				hakios_tablet_fw_take(fw, fw_bytes);
++			}
++		}
 +	}
 +	sorted = kalloc_data((uint64_t)best_count * sizeof(*sorted), Z_WAITOK);
 +	pairs = kalloc_data((uint64_t)best_count * 2 * sizeof(*pairs), Z_WAITOK);
@@ -1604,7 +1660,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  /* kern.hakios.ufs_native: 1 while reads go through this kernel's own driver; 0 or 1 may be set */
  static int
  ufs_sysctl_native(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
-@@ -1906,8 +3212,10 @@ hakios_ufs_init(void)
+@@ -1906,8 +3264,10 @@ hakios_ufs_init(void)
  	base = ml_io_map_unmappable((vm_offset_t)(pa & ~(UFS_PAGE - 1)),
  	    ((pa & (UFS_PAGE - 1)) + sizeof(struct loader_block) + UFS_PAGE - 1) & ~(UFS_PAGE - 1), VM_WIMG_WCOMB);
  	ufs_page = (volatile struct loader_block *)(base + (pa & (UFS_PAGE - 1)));
@@ -1617,7 +1673,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  		printf("ufs: the loader's page at %llx is not one this kernel knows (magic %llx, version %u, size %u)\n",
  		    pa, ufs_page->magic, ufs_page->version, ufs_page->size);
  		return;
-@@ -1958,6 +3266,10 @@ hakios_ufs_init(void)
+@@ -1958,6 +3318,10 @@ hakios_ufs_init(void)
  	printf("ufs: %u partitions of the phone's storage as /dev/ufs_NAME and /dev/rufs_NAME, read only, "
  	    "through the loader's page at %llx and its %u KB buffer\n", made, pa, ufs_buffer_size >> 10);
  	ufs_workers_start();
@@ -1628,7 +1684,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  
  	/*
  	 * ufs_write=1: /dev/rufs_darwin takes writes, past the Darwin volume and the cryptexes. darwin
-@@ -2019,6 +3331,9 @@ hakios_ufs_init(void)
+@@ -2019,6 +3383,9 @@ hakios_ufs_init(void)
  	 * out again, and in once more for the end of the run to take out, no command sent.
  	 */
  	check = 0;
@@ -1638,7 +1694,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  	memset(ufs_lun, 0xff, sizeof(ufs_lun));
  	if (PE_parse_boot_argn("ufs_native", &check, sizeof(check)) && check != 0) {
  		struct ufshc_loader offer = {
-@@ -2062,12 +3377,29 @@ hakios_ufs_init(void)
+@@ -2062,12 +3429,29 @@ hakios_ufs_init(void)
  				hakios_ufs_report("after the bench");
  				loader_return();
  			}
@@ -1670,7 +1726,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  
  	/*
  	 * The data volume, with ufs_write=1: /dev/ufs_darwin_var and /dev/rufs_darwin_var, darwin from UFS_VAR_FIRST
-@@ -2092,6 +3424,24 @@ hakios_ufs_init(void)
+@@ -2092,6 +3476,24 @@ hakios_ufs_init(void)
  		    UFS_VAR_FIRST, (uint64_t)ufs_page->part[ufs_write_part].blocks - 1, ufs_var_bytes() >> 20,
  		    ufs_var_native ? "by this kernel's own driver, into that window only" : "through the loader");
  	}
@@ -1695,7 +1751,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7139c83a231cf89cbd319e1a1e212934
  
  	if (PE_parse_boot_argn("ufs_bench", &check, sizeof(check)) && check != 0) {
  		/* right here, in bsd_init's thread, and then back to the loader: nothing else is wanted */
-@@ -2130,6 +3480,15 @@ hakios_ufs_close(void)
+@@ -2130,6 +3532,15 @@ hakios_ufs_close(void)
  	}
  	ufs_closing = true;
  	ufs_barrier();
@@ -2928,10 +2984,20 @@ index 6d5348a2520344b34a0caa5b9d2dc4e1eee0d1d4..895de0e9c58e65656d25a3e4114b22f7
  		return bootok() ? 0 : 1;
  	}
 diff --git a/workbench/ufs_driver_test.c b/workbench/ufs_driver_test.c
-index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664deaabec2f06 100644
+index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..40cd47292e155f181e4071800458ccf47f8b8a92 100644
 --- a/workbench/ufs_driver_test.c
 +++ b/workbench/ufs_driver_test.c
-@@ -65,6 +65,205 @@ static struct loader_block *const page = (struct loader_block *)(void *)(page_me
+@@ -36,6 +36,9 @@ said(const char *format, ...)
+ #pragma GCC diagnostic ignored "-Wformat"
+ #pragma GCC diagnostic ignored "-Wsign-compare"
+ #pragma GCC diagnostic ignored "-Wunused-variable"
++/* the tablet's own files for /fw (board/tablet_fw.c: its own test is tablet_fw_test): not under test here */
++void hakios_tablet_fw_take(const uint8_t *data __unused, uint64_t size __unused) { }
++
+ #define printf said
+ #include "board/board.c"
+ #include "board/ufs.c"
+@@ -65,6 +68,205 @@ static struct loader_block *const page = (struct loader_block *)(void *)(page_me
  static _Alignas(16384) uint8_t buffer[BUFFER];
  static unsigned mapped_elsewhere;
  
@@ -3137,7 +3203,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  vm_offset_t
  ml_io_map_unmappable(vm_offset_t phys, vm_size_t size __unused, unsigned int flags __unused)
  {
-@@ -74,6 +273,9 @@ ml_io_map_unmappable(vm_offset_t phys, vm_size_t size __unused, unsigned int fla
+@@ -74,6 +276,9 @@ ml_io_map_unmappable(vm_offset_t phys, vm_size_t size __unused, unsigned int fla
  	if (phys == BUFFER_PA) {
  		return (vm_offset_t)buffer;
  	}
@@ -3147,7 +3213,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  	mapped_elsewhere++;
  	fprintf(stderr, "MODEL: %#lx mapped, which is neither the loader's page nor its buffer\n", (unsigned long)phys);
  	return (vm_offset_t)buffer;
-@@ -210,9 +412,9 @@ void loader_return(void) {}
+@@ -210,9 +415,9 @@ void loader_return(void) {}
   */
  static unsigned switched_out, switched_in, native_reads;
  static int native_error = EIO, switch_in_error = EIO;
@@ -3159,7 +3225,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  static void (*while_switching_in)(void);       /* (what happens elsewhere while the list goes in, with the mailbox held) */
  int ufshc_switch_in(bool prove __unused) { switched_in++; if (while_switching_in != NULL) { while_switching_in(); } return switch_in_error; }
  int ufshc_switch_out(const char *why __unused) { switched_out++; return 0; }
-@@ -225,22 +427,207 @@ ufshc_read(uint8_t lun __unused, uint64_t offset, uint8_t *dst, uint64_t len)
+@@ -225,22 +430,207 @@ ufshc_read(uint8_t lun __unused, uint64_t offset, uint8_t *dst, uint64_t len)
  	if (native_error != 0) {
  		return native_error;
  	}
@@ -3373,7 +3439,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  
  static void
  partition(uint32_t index, const char *name, uint32_t block_size, uint64_t blocks, uint64_t start_lba, uint8_t flags)
-@@ -283,6 +670,32 @@ loader(const char *arguments)
+@@ -283,6 +673,32 @@ loader(const char *arguments)
  	pthread_create(&thread, NULL, core0, NULL);
  }
  
@@ -3406,7 +3472,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  /* the bytes are the disk's own, from that offset of the partition on */
  static bool
  is_disk(uint32_t part, uint64_t offset, const uint8_t *data, size_t size)
-@@ -835,7 +1248,171 @@ its_devices(void)
+@@ -835,7 +1251,171 @@ its_devices(void)
  	CHECK(!hakios_ufs_dev(makedev(ufs_bmajor + ufs_cmajor + 7, 2)), "not another driver's");
  }
  
@@ -3578,7 +3644,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  static void
  the_report(void)
  {
-@@ -1075,6 +1652,296 @@ a_request_that_waits(void)
+@@ -1075,6 +1655,296 @@ a_request_that_waits(void)
  	    sizeof(data)) && ufs_async == 0, "served at once, not queued");
  }
  
@@ -3875,7 +3941,7 @@ index bd0fe0743dc4cd01b63f4a1dc386a7eecb1e69f4..09ba58eeafdefd69489d064f20664dea
  int
  main(int argc, char **argv)
  {
-@@ -1093,6 +1960,10 @@ main(int argc, char **argv)
+@@ -1093,6 +1963,10 @@ main(int argc, char **argv)
  		{ "read_ahead_by_its_threads", read_ahead_by_its_threads, 1 }, { "no_threads", no_threads, 1 },
  		{ "a_request_that_waits", a_request_that_waits, 1 }, { "reference_names", reference_names, 1 }, { "the_writes_own_checks", the_writes_own_checks, 1 },
  		{ "reads_short_of_a_block", reads_short_of_a_block, 1 }, { "reads_that_follow", reads_that_follow, 1 }, { "its_devices", its_devices, 1 },

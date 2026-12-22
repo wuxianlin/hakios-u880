@@ -5,8 +5,10 @@
 # --write is given** (the repository's set is the one the system runs with: a difference is a fact to read, not to follow).
 #
 #   firmware/pull.sh [SERIAL]           what differs, said (the tablet by its serial, or the one tablet adb sees)
-#   firmware/pull.sh [SERIAL] --write   ... and the tablet's copies laid over firmware/u880/, and the sensors' registry of this
-#                                       tablet read into build/firmware-tablet/sensors/ (never in the repository: its calibration)
+#   firmware/pull.sh [SERIAL] --write   ... and the tablet's copies laid over firmware/u880/, and, for a look, the sensors'
+#                                       registry of this tablet read into build/firmware-tablet/sensors/ (never in the
+#                                       repository: its calibration; no image takes it from there -- the launcher reads it off
+#                                       the tablet itself at `put')
 #
 # Where each is on the tablet (firmware/README.md has the table): the audio DSP's images and the Wi-Fi's in
 # /vendor/firmware_mnt/image (the Wi-Fi's under qca6750/), the GPU's, the video decoder's, the amplifiers', the touch screen's and
@@ -70,8 +72,9 @@ for dir in $(while IFS= read -r f; do where "${f#"$HERE/u880/"}"; done < "$tmp/f
 	done
 done
 # The sensors' registry: this tablet's own (its calibration), which the DSP's sensors hub knows its sensors by -- never in the
-# repository, read for the image's /fw/sensors into build/firmware-tablet/sensors/ (as ios-hyper takes it off the phone for its
-# pack), to be laid with firmware/u880/sensors-tree's own files by the image's tool.
+# repository.  Read here for a look, into build/firmware-tablet/sensors/: no image takes it from there (an image carries what is
+# every tablet's of the board); the launcher reads it off the tablet itself at `put' (launcher/hackios.py: /data/hakios/fw,
+# which the kernel serves before the image's files: board/tablet_fw.c of the kernel's repository).
 TABLET=$(cd "$HERE/.." && pwd)/build/firmware-tablet
 adb shell "su -c 'mkdir -p $R/persist; cp -r /mnt/vendor/persist/sensors/. $R/persist/ 2>/dev/null; chmod -R a+rX $R'" >/dev/null 2>&1 || true
 if [ -z "$CHECK" ]; then
