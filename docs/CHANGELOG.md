@@ -3,6 +3,29 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **A join asked for from Settings on iPadOS 27.2: the request is read as 27.2 writes it, and joins (2026-12-22, the Alldocube
+  U880, runs 864, 866, 869).**  The user chose the network and typed its passphrase; wifid scanned and asked ASSOCIATE (20) --
+  in 656 bytes, where Darwin 16 asks in 592: IO80211.framework of 27.2 gives its two words of authentication 32 bits each,
+  and everything after them lies four bytes further on (read out of `_performAssociation`: the name's length at 16, the key's
+  kind at 68, the key at 76).  Read the old way, the lower word (1) was taken for the upper, and `set_join()` refused it three
+  times as WPA with 802.1X.  Now the request is read as the layout its length says ("a join of 656 bytes, read as 27.2 writes
+  it: a name of 4 bytes, any access point, authentication 0x1/0x8, a key of 32 bytes of kind 6"), and the station joined both
+  of run 869's in a third of a second; the link came up and had an address.  The numbers of the kinds of authentication are
+  27.2's too (`apple80211_authtype_uppertoStr`): 8021X (0x40) is refused with the enterprise kinds, FT_SAE (0x2000) with SAE's.
+  DEAUTH (29), which wifid asks for as soon as the association's event has come, is answered (16 bytes: the version, the
+  reason, the access point's address; nothing of a deauthentication is kept, so zeros -- IO80211 of 27.2 makes the word at 4
+  DEAUTH_REASON and the six bytes at 8 DEAUTH_EA, and wifid reads a deauthentication only of the access point joined).
+  **Settings said "failed to join" of the join that was up: the association's event was posted empty.**  IO80211 of 27.2
+  reads the event (code 9) as 540 bytes: ten records of 52 (`JOIN_STATUS_SUBSTATE_INFO`: the access point's address,
+  JOIN_STATUS_SUBSTATE_FLAGS, the AUTHEVENT/ASSOCEVENT/SETSSID/SUPPLICANTEVENT status and reason, JOIN_AGE_IN_MS, JOIN_RSSI),
+  then two words, a reason (1000 to 1010 are Apple's own numbers of a join refused), the outcome as ASSOCIATE_RESULT numbers
+  it and a flag saying the outcome is here rather than to be asked for; posted empty, it read past the event what it found.
+  A join asked for as 27.2 writes it is told as 27.2 reads it now (`struct apple80211_assoc_event`: the access point joined at
+  the start of the first record, the rest zeros, the outcome and its flag); one asked for as Darwin 16 writes it as before.
+  (UniXNU-uke's WifiNet.cpp posts the same of 24A446.)  Every join is said by its shape, whatever the run's budget of lines.
+  budget of lines.  `apple80211_test` builds again (the fake kernel's `thread_set_thread_name` was not declared) and has
+  `join_as_27_writes_it` and `deauth`; what is said is looked for in the loader's log; its `capabilities` is the 23 bytes the
+  iPad's wifid is answered: 22 of 22.
 - **The network the radio joins can be the tablet's own file (2026-12-22).**  `board/wifi.c` read it from fw/network of the small
   image alone, which a release cannot carry (a network is its owner's): in the CI's releases the radio came up and waited to be
   asked.  `hakios_wifi_network()` takes the tablet's own file first (`board/tablet_fw.c`: what the launcher of the hakios-u880
