@@ -12,10 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The IPSW the system volume is made of: iPadOS 26.6.2 (23G90) for iPad16,1 and iPad16,2, from Apple's own CDN, by its hash
+  # The IPSW the system volume is made of: iPadOS 27.2 (24B119) for iPad16,1 and iPad16,2, from Apple's own CDN, by its hash
   # (the build stops on a byte that differs: a system volume is what every later boot reads).
-  IPSW_URL: https://updates.cdn-apple.com/2026SummerFCS/cf7db64d-5866-4bf2-bfff-50a32f58bec3/iPad16,1,iPad16,2_26.6.2_23G90_Restore.ipsw
-  IPSW_SHA256: 9852435742d3975b818a762685ce3efc125a7295d9ca8fd68983461e4fb4ef9b
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/5312c473-c055-431a-a4cb-0d64aebe0413/iPad16,1,iPad16,2_27.2_24B119_Restore.ipsw
+  IPSW_SHA256: 63bd5e2399cff594e6da1f1eef69b3b3d9f364678dd8101f045923c13b2d136f
 
 jobs:
   # What is kept here makes what it says: minutes, on every push.  The kernel's tree from its patches and the overlay, the UEFI's
@@ -101,8 +101,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0            # the version of the package is the tag git describe finds
-      # The runner has about 45 GB free once these are gone; the build wants 40 at its fullest: the IPSW unpacked (27 GB), then
-      # the system image's tree and file (9 GB) beside it -- so what a step no longer needs is dropped before the next
+      # The runner has about 41 GB free once these are gone and the kernel is built; the build wants 38 at its fullest, by the
+      # sizes of 27.2: at the unpack the IPSW (11 GB), a disk image decrypted out of it and the file system coming out of that
+      # (the root: 8 and 17 GB) beside each other; then the IPSW unpacked (30 GB) with the system image's file (5 GB) beside
+      # it -- so what a step no longer needs is dropped before the next
       - name: free the runner's disk
         run: |
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL \
@@ -158,22 +160,26 @@ jobs:
       - name: the IPSW (Apple's own CDN, by its hash)
         run: |
           mkdir -p build/ipsw
-          curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad26.ipsw "$IPSW_URL"
-          echo "$IPSW_SHA256  build/ipsw/ipad26.ipsw" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad.ipsw "$IPSW_URL"
+          echo "$IPSW_SHA256  build/ipsw/ipad.ipsw" | sha256sum -c -
 
       - name: the images
         run: |
+          sudo docker builder prune -af 2>/dev/null || true   # the image is built: what its building left is not needed
           docker/build.sh image unpack
-          rm -f build/ipsw/*.ipsw            # unpacked, it is 27 GB here: the file itself is not needed any more
+          rm -f build/ipsw/*.ipsw            # unpacked, it is 30 GB here: the file itself is not needed any more
           df -h /repo 2>/dev/null || df -h /
           docker/build.sh image loader libraries gpu
-          rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under build/ios26/obj
-          docker/build.sh image small system camera small boot
-          ls -la build/image/ build/ios26/system.apfs
+          rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under build/ios27/obj
+          docker/build.sh image small
+          D=$(tools/ios-build.sh --dir)
+          rm -rf "$D/cryptex/os/System/Library/Caches/com.apple.dyld"   # the dyld cache as Apple packed it (7 GB): the
+          docker/build.sh image system camera small boot                # system image takes pacstrip's of it (dyld-strip)
+          ls -la build/image/ "$D"/system.apfs
 
       - name: what the images carry (an image a disk-full cut short would boot nowhere)
         run: |
-          S=build/ios26/system.apfs; R=build/ios26/root26-darwin.apfs; P=build/image/u880.payload
+          D=$(tools/ios-build.sh --dir); S=$D/system.apfs; R=$D/root26-darwin.apfs; P=build/image/u880.payload
           strings -a "$S" | grep -q launchd.darwin || { echo "--- system.apfs has no launchd.darwin: the system volume is incomplete"; exit 1; }
           for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib libvulkan_freedreno HakiosMetal adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
             strings -a "$R" | grep -q "$word" || { echo "--- the small image has not $word"; exit 1; }
@@ -184,7 +190,7 @@ jobs:
 
       - name: the launcher's program, the package
         run: |
-          rm -rf build/ios26/rootfs build/ios26/cryptex build/ios26/dyld-strip build/ios26/image-tree-prune build/ios26/unpack.tmp
+          D=$(tools/ios-build.sh --dir); rm -rf $D/rootfs $D/cryptex $D/dyld-strip $D/image-tree-prune $D/unpack.tmp
           df -h /
           tools/hakios-pin/build.sh
           ./package.sh

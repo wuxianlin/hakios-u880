@@ -51,7 +51,8 @@ named -- the loader and the kernel find the image by reading that metadata, as L
 data volume is a second pinned file, named `hakios_var` in the same metadata, kept by the kernel (`var_store`: two slots,
 a generation, a canary); the launcher makes it empty, zeros on its blocks, since f2fs gives a new file the blocks of what
 was deleted before it, and a slot found whole in them would be taken for the volume's own.  It needs root on the tablet for
-the pinning and the metadata (the tablet's is APatch); a tablet without root boots from memory only.
+the pinning and the metadata (the tablet's is APatch); a tablet
+without root boots from memory only.
 
 Taken from ios-hyper: the image can be replaced while the data stays (only the system's blocks are rewritten); a CRC of
 every 256 MB is compared before the first boot of an image, then the image is trusted until it changes; the same image can
@@ -126,18 +127,22 @@ SpringBoard begun again on a system at rest is given every one).  So the small i
 in (`tools/rc.jobs`): the screen goes dark for a moment and the home screen comes back whole.  What would be the cure:
 SpringBoard at the boot given its icons.
 
-For iPadOS 27:
-
-- the base is the common repository's own Darwin 27 support (`build.config.darwin27`, `Documentation/darwin26-boot.md`),
-  which the port moves to (`kernel/BASE` is its branch common of 2026-12-06; moving to the newest is the next kernel
-  commit, `hakios-xnu-kernel`'s tree on 2026-12-21 being the starting point);
-- what iPadOS 27 needed elsewhere, each checked on the tablet before it is taken: ios-hyper's list (the kernel interfaces
-  its 26/27 user space asked for, the launchd job cache, the SpringBoard hooks, the graphics), and UniXNU-uke's
-  (`docs/IPADOS27-BASELINE.md`: the same SoC, iPadOS 27.0.1);
-- a hook into SpringBoard or another binary follows the principle above: by names, checked, or not at all.  The Files app's
-  is of that kind now (`components/documentmanager/inject_files.mm`: the ObjC method taken by its name, the private function
-  found by its instructions in the process's own DesktopServicesPriv, the hook left off where they are not found) -- in place
-  of one word of that binary's text changed at an address that was true of one build;
+**iPadOS 27.2** is what the repository builds (its IPSW pinned in the workflow), and 26.6.2 is built the same way from its
+own (`IPSW=FILE`): the tree's tools are named for 26 and take 27 as they take it, and the directory of the unpacked IPSW
+carries the version (`build/ios27`: the tree's `mkjobs.py` reads it from the name).  The base is the common repository's
+branch common of 2026-12-06 with its own Darwin 27 support (`build.config.darwin27`, `Documentation/darwin26-boot.md`);
+moving to the newest is the next kernel commit.  What 27 needed, the port found on the tablet, and it is in the tree:
+SpringBoard's hooks at the addresses of its build and its device class (`darwin/userland/inj26.sh`: 24B119.j410ap, read
+where the tablet's SpringBoard named them), the lock screen unlocked without a hand the way 27.2's own lock screen asks it
+(`inject_sb.c`: an `SBLockScreenUnlockRequest` to `unlockWithRequest:completion:`, each by its name -- the old
+`unlockUIFromSource:withOptions:` answers no there), corecrypto's self-test value for its dyld cache (`fips26.py`), and the
+system's Metal libraries in the volume (`mkimage26.py --shaders`, given where the small image carries the Metal plug-in: the
+port's 27.2 image with them showed every icon of the home screen; `--metal`, with the frameworks' resources whole as well, is
+too large for the loader to prove by reading it whole: about 7 GB is its window).
+A hook into SpringBoard or another binary follows the principle above: by names, checked, or not at all.  The Files app's is
+of that kind now (`components/documentmanager/inject_files.mm`: the ObjC method taken by its name, the private function
+found by its instructions in the process's own DesktopServicesPriv, the hook left off where they are not found) -- in place
+of one word of that binary's text changed at an address that was true of one build;
 
 The App Store: the common repository's `components/apple-id` (the storefront hooks, the Mescal signer's stand-in, the
 activation), and ios-hyper's pipeline after it (the download with ipatool, the decryption, the installing daemon): the

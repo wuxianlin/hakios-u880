@@ -3,6 +3,25 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The unlock without a hand on iOS 27 (2026-12-22, the Alldocube U880).**  `unlockUIFromSource:withOptions:` answers no on 27.2
+  unless the manager's `allowUILockUnlock` byte is set, which nothing of that SpringBoard sets (not one caller of the setter in
+  the cache); the lock screen asks its own way there: an `SBLockScreenUnlockRequest` of source 1024 and intent 1 to
+  `unlockWithRequest:completion:`.  `inject_sb.c` asks so when the old way answers no, each by its name (run 851 of the
+  Alldocube U880: the old way answered no and the lock screen stood).
+- **`inj26.sh`: SpringBoard's methods of 27.2 where the iPad's cache has them (2026-12-22, the Alldocube U880).**  The one line
+  of 24B119 gave addresses at which the tablet's SpringBoard had none of the five: every method of SpringBoard lay 0x6ab000
+  lower there and the snapshot's format 0x4c5000 lower -- the layout of another cache.  So each hook was left alone, the setup
+  assistant was not refused, and a tablet never set up stood at "hello" (run 850).  A line for 24B119.j410ap now carries the
+  addresses the running SpringBoard named, read in the cache to be those methods (`_setSetupRequiredReason:` keeps its reason
+  at +0x38; the switcher's is a BOOL with the explanation through the third argument).
+- **`mkimage26.py --shaders`: the system's Metal libraries without the frameworks' resources (2026-12-22, the Alldocube U880).**
+  `--metal` is the image for a flash with 8.4 GB of room: the Metal libraries (0.3 GB) and the frameworks' resources whole
+  (2.6 GB more) -- 7.4 GB in all with iPadOS 27.2 by its own account, 7.9 GB as it came out here.  The tablet's loader proves
+  a system image on its storage by reading it whole into a window of its own, about 7 GB at the most: `oem dsu load` answered
+  FAIL for that image, and nothing ran (run 849).  `--shaders` takes the libraries alone -- the size of `--prune`'s image and
+  0.3 GB, the image the port's 27.2 had when it saw every icon of the home screen (run 185).  With it `fips26.py` knows the
+  iPad's dyld cache of 27.2: the pair read off run 140 (2026-12-06), by which an image of 27.2 is built without a boot to
+  read it.
 - **`fb_gdsc_any=1` is the display's argument, not the GPU's (2026-12-21, the Alldocube U880).** It was taken for one of the GPU's
   switches and left out of an image drawn in software (`gpu=0`): `scan_start` answered "off" (`drivers/board/adreno.c`: the switch
   reads 0x104 while the panel scans), the kernel's framebuffer did not take the display over ("the display block's registers have

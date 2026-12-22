@@ -1,6 +1,6 @@
 #!/bin/bash
 # package.sh -- the release: what a boot is made of and the launcher, in dist/hakios-u880-<version>/ and its zip.  The same the
-# CI publishes (.github/workflows/build.yml), after build.sh (or the steps it names): build/image, build/ios26/system.apfs,
+# CI publishes (.github/workflows/build.yml), after build.sh (or the steps it names): build/image, the system image (tools/ios-build.sh --dir names it),
 # the kernel, tools/hakios-pin/hakios-pin (tools/hakios-pin/build.sh).
 #
 #   dist/hakios-u880-<version>/
@@ -14,13 +14,14 @@ set -e
 cd "$(dirname "$(readlink -f "$0")")"
 VER=$(git describe --tags --always 2>/dev/null || echo dev)
 NAME=hakios-u880-$VER
-for f in build/image/boot.img build/image/u880.payload build/ios26/system.apfs \
+S=$(tools/ios-build.sh --dir)/system.apfs       # the system image where the IPSW was unpacked (27.2: build/ios27)
+for f in build/image/boot.img build/image/u880.payload "$S" \
 		build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 tools/hakios-pin/hakios-pin; do
 	[ -s "$f" ] || { echo "package.sh: no $f (build.sh makes everything; tools/hakios-pin/build.sh the pin)" >&2; exit 1; }
 done
 rm -rf dist && mkdir -p "dist/$NAME"
 cp build/image/boot.img build/image/u880.payload "dist/$NAME/"
-cp build/ios26/system.apfs "dist/$NAME/system.apfs"
+cp "$S" "dist/$NAME/system.apfs"
 cp build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 "dist/$NAME/kernel.bin"
 cp tools/hakios-pin/hakios-pin tools/lpmeta.py launcher/hackios.py launcher/run.sh launcher/run.bat "dist/$NAME/"
 chmod +x "dist/$NAME/run.sh"
@@ -41,7 +42,7 @@ platform-tools/ folder beside these files: https://developer.android.com/studio/
      python3 hackios.py reboot       back to Android from wherever the tablet is
      python3 hackios.py log          the last run's log (logs/last-run.log)
 
-The first run.sh writes the system image into a file it makes for it in /data (4.4 GB over USB, three minutes or
+The first run.sh writes the system image into a file it makes for it in /data (5.1 GB over USB, three minutes or
 so), reads it back and proves it, and boots in a second session.  A run starts in Android and ends in Android by
 itself: the kernel hands control back when its time is up, a hang is the watchdog's, and the launcher's last word is
 always `fastboot reboot`.  Nothing is flashed and no partition is written: the tablet's partitions stay Android's,

@@ -3,7 +3,7 @@
 # UEFI, the images, the boot image, the package.  The same steps, in the same order, as the CI runs them (.github/workflows/
 # build.yml); each runs in the build container, which docker/run.sh makes the first time (BUILDING.md: theos beside it).
 #
-#   ./build.sh iPad16,1,iPad16,2_26.6.2_23G90_Restore.ipsw    the IPSW linked (or copied) under build/ipsw/, and kept there
+#   ./build.sh iPad16,1,iPad16,2_27.2_24B119_Restore.ipsw    the IPSW linked (or copied) under build/ipsw/, and kept there
 #   ./build.sh                                                 the IPSW that is under build/ipsw/ already
 #
 #   1. the kernel      docker/build.sh kernel (kernel/apply.sh makes the tree of hakios-xnu-kernel under build/)
