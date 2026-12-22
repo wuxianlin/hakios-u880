@@ -3,6 +3,23 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **A live send right is a use of its surface: the first picture of every film was the second's (2026-12-23, the Alldocube U880,
+  runs 821, 875 and 878).**  The account was taken on 2026-12-21 (Documentation/drivers.md, "the first picture by the decode way"):
+  mediaplaybackd made a surface for picture 0, raised its use count, made a port of it (the sample on its way to the reader) and
+  lowered the count at once; the pool, asking IOSurfaceIsInUse, saw 0 and gave the surface to picture 1 while the reader -- which
+  raises its own count some milliseconds after its lookup -- still held picture 0's.  Both decoders had it, and what was not known
+  was what Apple's IOSurface counts there.  Its own header says it (IOSurfaceRef.h): "Any live mach ports created from an
+  IOSurfaceRef implicitly increase the IOSurface's global use count by one until the port is deleted", and IOSurfaceIsInUse is the
+  call a pool asks -- it reads the 64-bit use count of the shared page straight (IOSurfaceClientIsInUse of 27.2: `ldr x8, [x8,
+  #24]; cmp x8, #0`).  MiniIOSurface counted the processes only.  Now `sendRights` is kept of a surface (`makeSendRight()` takes
+  one, `IOSurfaceSendRight::free()` gives it back) and is part of what the clients read (`usesOf()`: the first category's count
+  and the ports'), of the zero-use edge and of the idle count; a traced surface says when a port of it is gone.  Run 878
+  (surftrace_of=mediaplay, vtcheck decode): "lowers use 0 by one: use 0/0, ports 1" -- the pool kept the surface --, "vtcheck
+  raises use 0 by one: use 1/0, ports 1", "a port of surface 146 is gone: 0 live, use 1/0" (the port outlives the reader's raise, as
+  the stock's count asks), and of H.264 and of HEVC "12 pictures read, 12 as they are to be: EVERY PICTURE OF THEM AS IT IS TO BE"
+  (875: 11 of 12, picture 0 with picture 1's numbers).  The hardware decoder's first real decode in this repository is that of
+  875: a session opened for 1280x720, the decode calls answered in 6 to 13 ms, and every picture from the second on bit for bit
+  as ffmpeg decodes the film (mk-iris-stream.py's).
 - **A join asked for from Settings on iPadOS 27.2: the request is read as 27.2 writes it, and joins (2026-12-22, the Alldocube
   U880, runs 864, 866, 869).**  The user chose the network and typed its passphrase; wifid scanned and asked ASSOCIATE (20) --
   in 656 bytes, where Darwin 16 asks in 592: IO80211.framework of 27.2 gives its two words of authentication 32 bits each,

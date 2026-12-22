@@ -12222,7 +12222,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..d15d67fb2d9e63e9ef97e8a34a553788
  			hakios_tl("tl: Y %s at %llu\n", in[0] != 0 ? (fVSyncRunning ? "on-running" : "on") : "asked-off",
  			    micros(mach_absolute_time()));
 diff --git a/drivers/iokit/MiniIOSurface.cpp b/drivers/iokit/MiniIOSurface.cpp
-index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088daeb669f 100644
+index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a78b1b5738 100644
 --- a/drivers/iokit/MiniIOSurface.cpp
 +++ b/drivers/iokit/MiniIOSurface.cpp
 @@ -56,6 +56,11 @@ enum {
@@ -12305,7 +12305,55 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
  OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
-@@ -1217,7 +1262,7 @@ struct mini_event_wait {
+@@ -1039,6 +1084,37 @@ surfaceUnhold(MiniIOSurface * s)
+ 	s->release();
+ }
+ 
++/*
++ * What the clients read of a surface's use (IOSurfaceIsInUse reads it straight from the shared page, with no call): the two
++ * categories' counts, and one for every send right of the surface's that lives -- the stock's rule (IOSurfaceRef.h: "Any live mach ports
++ * created from an IOSurfaceRef implicitly increase the IOSurface's global use count by one until the port is deleted").
++ *
++ * Without the ports' part a pool that asks took a surface back while the port of its sample was on its way to the reader: the sender
++ * had lowered its count as it sent, the reader raised its own some milliseconds after its lookup, and in between the count was 0
++ * and the next picture went into the first's surface -- the first picture of every film was the second's (2026-12-21, run 821;
++ * 2026-12-23, run 875: of the hardware's and the software's alike).
++ *
++ * With gSurfaceLock held.
++ */
++static uint64_t
++usesOf(const MiniIOSurface * s)
++{
++	return (uint64_t) s->useCount[1] << 32 | (uint32_t) (s->useCount[0] + s->sendRights);
++}
++
++static void
++publishUses(MiniIOSurface * s)
++{
++	s->shared()->useCount = usesOf(s);
++}
++
++/* No process counts it, and no port of it lives */
++static bool
++noUses(const MiniIOSurface * s)
++{
++	return s->useCount[0] == 0 && s->useCount[1] == 0 && s->sendRights == 0;
++}
++
+ MiniIOSurface *
+ MiniIOSurfaceCopy(uint32_t sid)
+ {
+@@ -1117,8 +1193,7 @@ MiniIOSurfaceVolatile(uint32_t * idle, uint64_t * idleBytes, uint32_t * marked,
+ 		}
+ 		(*marked)++;
+ 		*markedBytes += s->info.allocSize;
+-		if (s->useCount[0] == 0 && s->useCount[1] == 0 && s->kernelHolds == 0 && s->shownReading == 0 &&
+-		    now - s->touched >= settle) {
++		if (noUses(s) && s->kernelHolds == 0 && s->shownReading == 0 && now - s->touched >= settle) {
+ 			(*idle)++;
+ 			*idleBytes += s->info.allocSize;
+ 		}
+@@ -1217,7 +1292,7 @@ struct mini_event_wait {
  static IOLock * gEventLock;
  static struct mini_event_wait gEventWaits[MINI_EVENT_WAITS];
  static uint64_t gEventIds;
@@ -12314,7 +12362,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  class IOSurfaceSendRight : public OSObject
  {
  	OSDeclareDefaultStructors(IOSurfaceSendRight);
-@@ -1225,7 +1270,8 @@ class IOSurfaceSendRight : public OSObject
+@@ -1225,7 +1300,8 @@ class IOSurfaceSendRight : public OSObject
  public:
  	MiniIOSurface * surface;
  	struct mini_event_data * ev;            /* an IOSurfaceSharedEvent's, not a surface's */
@@ -12324,22 +12372,34 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	virtual bool
  	init(void) APPLE_KEXT_OVERRIDE
  	{
-@@ -1236,10 +1282,13 @@ public:
+@@ -1236,23 +1312,9 @@ public:
  
  OSDefineMetaClassAndStructors(IOSurfaceSendRight, OSObject);
  
+-void
+-IOSurfaceSendRight::free(void)
+-{
+-	if (ev != NULL) {
+-		OSSafeReleaseNULL(ev->page);
+-		IOFreeData(ev, sizeof(*ev));
+-		ev = NULL;
+-	}
+-	if (surface != NULL) {
+-		/* (the right's hold, taken by makeSendRight(): not one of the kernel's, which MiniIOSurfaceDrop() would count off) */
+-		IOLockLock(gSurfaceLock);
+-		surfaceUnhold(surface);
+-		IOLockUnlock(gSurfaceLock);
+-	}
+-	surface = NULL;
+-	OSObject::free();
+-}
 +/* whether a right is a memory pool's, and that pool's id */
 +#define RIGHT_IS_POOL(r)       ((r)->surface == NULL && ((uintptr_t)(r)->ev & 1))
 +#define RIGHT_POOL_ID(r)       ((uint64_t)(uintptr_t)(r)->ev >> 1)
- void
- IOSurfaceSendRight::free(void)
- {
--	if (ev != NULL) {
-+	if (ev != NULL && !RIGHT_IS_POOL(this)) {
- 		OSSafeReleaseNULL(ev->page);
- 		IOFreeData(ev, sizeof(*ev));
- 		ev = NULL;
-@@ -1289,6 +1338,7 @@ MiniIOSurfaceStart(IOService * provider)
+ 
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+@@ -1289,6 +1351,7 @@ MiniIOSurfaceStart(IOService * provider)
  	if (!PE_parse_boot_arg_str("surftrace_of", gSurfaceTraceOf, sizeof(gSurfaceTraceOf))) {
  		gSurfaceTraceOf[0] = 0;
  	}
@@ -12347,7 +12407,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	gSurfaceClearing = thread_call_allocate(surfaceMemoryClear, NULL);
  	root = OSTypeAlloc(IOCoreSurfaceRoot);
  	if (root == NULL || !root->init() || !root->attach(provider)) {
-@@ -1352,6 +1402,15 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1352,6 +1415,15 @@ class IOSurfaceRootUserClient : public IOUserClient
  		mach_port_t             port;
  	}                               fListeners[16];
  	OSArray *                       fEventMaps;     /* the event pages mapped into the task */
@@ -12363,7 +12423,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  
  	struct minisurf_client_ref * findRef(uint32_t sid, bool detached);
  	struct minisurf_client_ref * addRef(MiniIOSurface * surface);
-@@ -1369,7 +1428,8 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1369,7 +1441,8 @@ class IOSurfaceRootUserClient : public IOUserClient
  	IOReturn methodCopyValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize);
  	IOReturn methodRemoveValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize);
  	IOReturn methodSetBulkAttachments(const uint8_t * in, size_t inSize);
@@ -12373,7 +12433,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	IOReturn trapIncrementUseCount(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
  	IOReturn trapDecrementUseCount(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
  	IOReturn trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
-@@ -1392,6 +1452,12 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1392,8 +1465,15 @@ class IOSurfaceRootUserClient : public IOUserClient
  	IOReturn methodEventRemoveListener(IOExternalMethodArguments * args);
  	void forgetEventWaits(void);
  	static void eventTell(MiniSharedEvent * event, uint64_t value);
@@ -12385,8 +12445,11 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
 +	static void tellZeroUses(void);                                      /* never with gSurfaceLock held */
  	IOReturn lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool locking);
  	IOReturn useCountCommon(uint32_t sid, uint32_t category, int delta);
++	friend class IOSurfaceSendRight;                                    /* its free(): a port gone may leave its surface unused */
  
-@@ -1404,10 +1470,37 @@ public:
+ public:
+ 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
+@@ -1404,10 +1484,37 @@ public:
  	    IOExternalMethodDispatch * dispatch, OSObject * target, void * reference) APPLE_KEXT_OVERRIDE;
  	virtual IOExternalTrap * getTargetAndTrapForIndex(IOService ** targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
  	static mach_port_name_t makeSendRight(task_t task, MiniIOSurface * surface);
@@ -12424,7 +12487,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  bool
  IOSurfaceRootUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
  {
-@@ -1451,22 +1544,35 @@ IOSurfaceRootUserClient::start(IOService * provider)
+@@ -1451,22 +1558,35 @@ IOSurfaceRootUserClient::start(IOService * provider)
  	for (unsigned i = 0; i < kSurfaceTrapCount; i++) {
  		fTraps[i].object = this;
  	}
@@ -12460,7 +12523,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	if (!isInactive()) {
  		terminate();
  	}
-@@ -1476,13 +1582,21 @@ IOSurfaceRootUserClient::clientClose(void)
+@@ -1476,13 +1596,21 @@ IOSurfaceRootUserClient::clientClose(void)
  void
  IOSurfaceRootUserClient::free(void)
  {
@@ -12482,7 +12545,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  		}
  		IODelete(fRefs, struct minisurf_client_ref, fRefCapacity);
  		fRefs = NULL;
-@@ -1496,7 +1610,223 @@ IOSurfaceRootUserClient::free(void)
+@@ -1496,7 +1624,223 @@ IOSurfaceRootUserClient::free(void)
  	IOUserClient::free();
  }
  
@@ -12518,8 +12581,8 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
 +{
 +	size_t at;
 +
-+	at = (size_t) snprintf(line, cap, "MiniIOSurface: surface %u: %s: use %u/%u, holders %u, the kernel's holds %u; by program (what it added to "
-+	    "the two use counts):", s->sid, what, s->useCount[0], s->useCount[1], s->holders, s->kernelHolds);
++	at = (size_t) snprintf(line, cap, "MiniIOSurface: surface %u: %s: use %u/%u, ports %u, holders %u, the kernel's holds %u; by program (what it "
++	    "added to the two use counts):", s->sid, what, s->useCount[0], s->useCount[1], s->sendRights, s->holders, s->kernelHolds);
 +	for (uint32_t c = 0; c < MINISURF_WHO_CLIENTS && at < cap; c++) {
 +		IOSurfaceRootUserClient * client = gSurfaceWhoClients[c].client;
 +		uint32_t use[2];
@@ -12706,7 +12769,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  struct minisurf_client_ref *
  IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
  {
-@@ -1508,6 +1838,20 @@ IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
+@@ -1508,6 +1852,20 @@ IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
  	return NULL;
  }
  
@@ -12727,7 +12790,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  struct minisurf_client_ref *
  IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
  {
-@@ -1541,6 +1885,7 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
+@@ -1541,6 +1899,7 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
  		ref->pixelMap = surface->client->createMappingInTask(fTask, 0, kIOMapAnywhere);
  	}
  	surfaceHold(surface);
@@ -12735,7 +12798,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	return ref;
  }
  
-@@ -1554,14 +1899,27 @@ IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
+@@ -1554,14 +1913,27 @@ IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
  		s->writers -= ref->writers;
  		IOLockUnlock(s->snapshotLock);
  	}
@@ -12743,8 +12806,9 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	for (unsigned c = 0; c < 2; c++) {
  		s->useCount[c] -= ref->use[c];
  	}
- 	s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
-+	if (used && s->useCount[0] == 0 && s->useCount[1] == 0) {
+-	s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
++	publishUses(s);
++	if (used && noUses(s)) {
 +		noteZeroUses(s);                    /* (held for the queue: s stays whoever lets go below) */
 +	}
 +	if (s->traced) {
@@ -12752,7 +12816,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
 +
 +		proc_selfname(procname, sizeof(procname));
 +		(void) snprintf(what, sizeof(what), "%s[%d] lets it go, and the use counts %s", procname, proc_selfpid(),
-+		    s->useCount[0] == 0 && s->useCount[1] == 0 ? "are 0" : "are not 0");
++		    noUses(s) ? "are 0" : "are not 0");
 +		holdersLine(s, what, gUseSaid, sizeof(gUseSaid));
 +	}
  	OSSafeReleaseNULL(ref->map);
@@ -12763,7 +12827,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  }
  
  static uint32_t
-@@ -1781,7 +2139,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1781,7 +2153,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  
  		proc_selfname(procname, sizeof(procname));
  		/* what a traced program asks for, key by key (the first few surfaces) */
@@ -12772,7 +12836,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  			OSCollectionIterator * keys = OSCollectionIterator::withCollection(props);
  			char line[512];
  			size_t used = 0;
-@@ -1813,14 +2171,14 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1813,14 +2185,14 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  		char procname[32] = "?";
  
  		proc_selfname(procname, sizeof(procname));
@@ -12790,7 +12854,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  		char procname[32] = "?";
  
  		gSurfaceTraced++;
-@@ -1873,6 +2231,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1873,6 +2245,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  			all = making = mapping = 0;
  		}
  	}
@@ -12798,7 +12862,16 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	return ret;
  }
  
-@@ -2046,6 +2405,82 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+@@ -1986,6 +2359,8 @@ IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s)
+ 	}
+ 	IOLockLock(gSurfaceLock);
+ 	surfaceHold(s);                         /* for as long as the send right exists */
++	s->sendRights++;                        /* (a use of its own: usesOf()) */
++	publishUses(s);
+ 	IOLockUnlock(gSurfaceLock);
+ 	right->surface = s;
+ 	copyPortNameForObjectInTask(task, right, &name);
+@@ -2046,6 +2421,82 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
  	return name != 0 ? kIOReturnSuccess : kIOReturnNoMemory;
  }
  
@@ -12881,7 +12954,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  /*
   * Requests about values start with a header of 12 bytes, the surface number in the first 4 (iOS 27's IOSurface: Apple's
   * framework leaves the rest unwritten, or puts a flag at 8 in a copy); the serialized value or the key follows. The reply
-@@ -2308,7 +2743,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -2308,7 +2759,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		return kIOReturnNotOpen;
  	}
  	ret = method(selector, args);
@@ -12893,7 +12966,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  		releaseAsyncReference64(args->asyncReference);
  	}
  	return ret;
-@@ -2385,6 +2823,10 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2385,6 +2839,10 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  	switch (selector) {
  	case kSurfaceMethodInit:
  		return methodInit(args);
@@ -12904,7 +12977,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	case kSurfaceMethodCreate:
  		return methodCreate(args);
  	case kSurfaceMethodLookup:
-@@ -2393,6 +2835,11 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2393,6 +2851,11 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  		return methodLookupFromPort(args);
  	case kSurfaceMethodCreatePort:
  		return methodCreatePort(args);
@@ -12916,7 +12989,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	case kSurfaceMethodEventCreate:
  		return methodEventCreate(args);
  	case kSurfaceMethodEventMap:
-@@ -2522,23 +2969,85 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2522,23 +2985,85 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  /* IOSurfaceSharedEvent (MiniSharedEvent above) */
  
@@ -13005,7 +13078,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  /* The event's page, read-only, in this client's task (kept until the client goes): its value's address there. */
  IOReturn
  IOSurfaceRootUserClient::mapEvent(MiniSharedEvent * event, uint64_t * address)
-@@ -2847,44 +3356,13 @@ IOSurfaceRootUserClient::forgetEventWaits(void)
+@@ -2847,44 +3372,13 @@ IOSurfaceRootUserClient::forgetEventWaits(void)
  IOReturn
  IOSurfaceRootUserClient::trapEventSignal(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
  {
@@ -13052,7 +13125,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  }
  
  /* The bridged values off surface P1; its values seed, changed or not, to P2. */
-@@ -2944,6 +3422,8 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
+@@ -2944,6 +3438,8 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
  	if (category > 1) {
  		return kIOReturnBadArgument;
  	}
@@ -13061,11 +13134,13 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	IOLockLock(gSurfaceLock);
  	ref = findRef(sid, false);
  	if (ref != NULL) {
-@@ -2953,10 +3433,28 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
+@@ -2952,11 +3448,29 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
+ 		if (delta > 0 || ref->use[category] != 0) {
  			ref->use[category] += delta;
  			s->useCount[category] += delta;
- 			s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
-+			if (delta < 0 && s->useCount[0] == 0 && s->useCount[1] == 0) {
+-			s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
++			publishUses(s);
++			if (delta < 0 && noUses(s)) {
 +				noteZeroUses(s);
 +			}
 +			if (s->traced && gUseSaidCount < 1500u) {
@@ -13090,7 +13165,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	return ret;
  }
  
-@@ -2972,6 +3470,208 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3,
+@@ -2972,6 +3486,247 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3,
  	return useCountCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, -1);
  }
  
@@ -13217,6 +13292,45 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
 +	}
 +}
 +
++void
++IOSurfaceSendRight::free(void)
++{
++	if (ev != NULL && !RIGHT_IS_POOL(this)) {
++		OSSafeReleaseNULL(ev->page);
++		IOFreeData(ev, sizeof(*ev));
++		ev = NULL;
++	}
++	if (surface != NULL) {
++		char said[160] = "";
++		bool tell = false;
++
++		/* (the right's hold, taken by makeSendRight(): not one of the kernel's, which MiniIOSurfaceDrop() would count off) */
++		IOLockLock(gSurfaceLock);
++		if (surface->sendRights != 0) {
++			surface->sendRights--;
++			publishUses(surface);
++			if (noUses(surface)) {
++				IOSurfaceRootUserClient::noteZeroUses(surface);                 /* (held for the queue: it stays whoever lets go below) */
++			}
++			tell = gZeroUseCount != 0;
++			if (surface->traced) {
++				(void) snprintf(said, sizeof(said), "MiniIOSurface: a port of surface %u is gone: %u live, use %u/%u", surface->sid,
++				    surface->sendRights, surface->useCount[0], surface->useCount[1]);
++			}
++		}
++		surfaceUnhold(surface);
++		IOLockUnlock(gSurfaceLock);
++		if (said[0] != 0) {
++			traceLine("%s", said);
++		}
++		if (tell) {
++			IOSurfaceRootUserClient::tellZeroUses();
++		}
++	}
++	surface = NULL;
++	OSObject::free();
++}
++
 +/* Never with gSurfaceLock held: every queued surface told to the clients that asked and have it, {0, its id} on each one's
 + * port. A send right of its own for each message, taken under the lock and given back after: no notifier is touched outside
 + * it, whoever removes it meanwhile. */
@@ -13299,7 +13413,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  /*
   * Lock and unlock do not exclude anybody: the memory is shared and always mapped.
   * What matters is the seed, which tells readers that the pixels may have changed.
-@@ -3110,9 +3810,35 @@ IOSurfaceRootUserClient::trapRelease(void * p1, void * p2, void * p3, void * p4,
+@@ -3110,9 +3865,35 @@ IOSurfaceRootUserClient::trapRelease(void * p1, void * p2, void * p3, void * p4,
  	if (ref == NULL) {
  		ref = findRef(sid, false);
  	}
@@ -13336,10 +13450,21 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..a1a0418605fcc8251caca620ad266088
  	return ref ? kIOReturnSuccess : kIOReturnNotFound;
  }
 diff --git a/drivers/iokit/MiniIOSurface.h b/drivers/iokit/MiniIOSurface.h
-index dab9c66beba8d89ad07be8f848b535959e404945..c802a4475e3c07f4955fba6e0797f8bd60587605 100644
+index dab9c66beba8d89ad07be8f848b535959e404945..6c51aefbaad2379f4f8941c436a545cf7d7624c3 100644
 --- a/drivers/iokit/MiniIOSurface.h
 +++ b/drivers/iokit/MiniIOSurface.h
-@@ -219,6 +219,8 @@ MiniIOSurface * MiniIOSurfaceCopy(uint32_t sid);
+@@ -158,6 +158,10 @@ public:
+ 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
+ 	OSDictionary *                  values;
+ 	uint32_t                        useCount[2];
++	/* Send rights made of the surface (IOSurfaceCreateMachPort) that live: each is a use to whoever asks whether the surface is
++	 * in use, as the stock's IOSurface counts it (IOSurfaceRef.h: "Any live mach ports created from an IOSurfaceRef implicitly increase
++	 * the IOSurface's global use count by one until the port is deleted"). */
++	uint32_t                        sendRights;
+ 	/* the physical address of `memory` when it is one piece below 4 GB, for the display controller to fetch the pixels
+ 	 * from itself (MiniIOSurfaceSetScanout); 0 otherwise */
+ 	uint64_t                        scanoutPhys;
+@@ -219,6 +223,8 @@ MiniIOSurface * MiniIOSurfaceCopy(uint32_t sid);
   * each; how many got memory that was kept from one before.
   */
  void            MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t * freed, uint64_t * freeing, uint32_t * again);
@@ -13348,7 +13473,7 @@ index dab9c66beba8d89ad07be8f848b535959e404945..c802a4475e3c07f4955fba6e0797f8bd
  /*
   * The surfaces of our own memory their makers have marked volatile (IOSurfaceSetPurgeable): how many and how many bytes are
   * idle -- no use count, no other part of the kernel holding them, none for a few seconds -- and how many are marked at all.
-@@ -233,7 +235,9 @@ void            MiniIOSurfaceLockReport(uint64_t * syncs, uint64_t * waits, uint
+@@ -233,7 +239,9 @@ void            MiniIOSurfaceLockReport(uint64_t * syncs, uint64_t * waits, uint
  void            MiniIOSurfaceClearKept(void);
  /* Wait, for so many milliseconds at most, until the GPU is done with a surface's pixels (BoardGPU.cpp). */
  bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);
