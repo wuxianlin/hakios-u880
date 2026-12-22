@@ -49,7 +49,7 @@ With root, and nothing outside these places:
 | Where on the tablet | What | When |
 | --- | --- | --- |
 | `/data/hakios/system` | A pinned file of the image's size: its blocks are the image's, written by the loader in plaintext where Android never reads | `put`, once an image (kept while it is of this size, pinned and whole) |
-| `/data/hakios/var` | A pinned file for the data volume: two slots of var_store and a block with the marker `HAKIVAR1` in its last, read and written by the kernel itself | `put`; the marker again at each `boot` |
+| `/data/hakios/var` | A pinned file for the data volume: two slots of var_store and a block with the marker `HAKIVAR1` in its last, read and written by the kernel itself; made empty, zeros on its blocks (f2fs would give a new file the blocks of what was deleted before, and var_store would find the data volume that was in them) | `put`; the marker again at each `boot` |
 | `/metadata/hakios/lp_metadata` | liblp metadata naming both files' extents, as Android's Dynamic System Updates name theirs -- what the loader's `oem dsu` and the kernel look for | `put`, and at a `boot` when a file's map is not what it was (a pin is not a guarantee) |
 | `/data/local/tmp` | hakios-pin and the scripts of a moment; removed as soon as each step is over | every `put` and `boot` |
 

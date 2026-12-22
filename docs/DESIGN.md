@@ -49,8 +49,9 @@ partition **in plaintext** (`oem dsu patch`), where Android never reads; liblp m
 (which is not encrypted) names the blocks as a partition `system_gsi`, the way Android's Dynamic System Updates are
 named -- the loader and the kernel find the image by reading that metadata, as Linux's and Android's own tools do.  The
 data volume is a second pinned file, named `hakios_var` in the same metadata, kept by the kernel (`var_store`: two slots,
-a generation, a canary).  It needs root on the tablet for the pinning and the metadata (the tablet's is APatch); a tablet
-without root boots from memory only.
+a generation, a canary); the launcher makes it empty, zeros on its blocks, since f2fs gives a new file the blocks of what
+was deleted before it, and a slot found whole in them would be taken for the volume's own.  It needs root on the tablet for
+the pinning and the metadata (the tablet's is APatch); a tablet without root boots from memory only.
 
 Taken from ios-hyper: the image can be replaced while the data stays (only the system's blocks are rewritten); a CRC of
 every 256 MB is compared before the first boot of an image, then the image is trusted until it changes; the same image can
