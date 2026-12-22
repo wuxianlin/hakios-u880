@@ -97,6 +97,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
+    permissions:
+      contents: write             # the Release of a tag, and ci-latest of a dispatch
     steps:
       - uses: actions/checkout@v4
         with:
@@ -208,7 +210,10 @@ jobs:
           gh api repos/$GITHUB_REPOSITORY/actions/artifacts --paginate \
             --jq '.artifacts[] | select(.name == "hakios-u880-release") | .id' \
             | xargs -r -n 1 -I '{}' gh api -X DELETE repos/$GITHUB_REPOSITORY/actions/artifacts/'{}' || true
+      # The artifacts' storage is the account's, by the GB-hour of a private repository's runs, and a release is 5 GB: where the
+      # quota is spent the upload is refused, and the job stands by ci-latest (the step after: the same parts).
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: hakios-u880-release
           path: |
@@ -216,6 +221,37 @@ jobs:
             dist/HOW-TO-JOIN.txt
             dist/SHA256SUMS
           if-no-files-found: error
+
+      # A dispatch's build is the pre-release ci-latest: its tag moved to the commit built, its assets this build's (what the
+      # build before left and this one has not is deleted). A release is of the repository, not of the artifacts' quota.
+      - name: the pre-release ci-latest (a dispatch's build)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          {
+            echo "HakiOS for the Alldocube U880 -- the build of $(git rev-parse --short HEAD), $(date -u +%Y-%m-%dT%H:%MZ)"
+            echo
+            echo "Made by https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID; the next build dispatched replaces it."
+            echo
+            cat HOW-TO-JOIN.txt
+            echo
+            echo '```'; cat hakios-u880-*/README.txt; echo '```'
+          } > CI-NOTES.md
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/ci-latest" -f sha="$GITHUB_SHA" 2>/dev/null \
+            || gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/ci-latest -f sha="$GITHUB_SHA"
+          if gh release view ci-latest >/dev/null 2>&1; then
+            for asset in $(gh release view ci-latest --json assets --jq '.assets[].name'); do
+              [ -f "$asset" ] || gh release delete-asset ci-latest "$asset" -y
+            done
+            gh release upload ci-latest hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --clobber
+            gh release edit ci-latest --target "$GITHUB_SHA" --prerelease --latest=false --notes-file CI-NOTES.md
+          else
+            gh release create ci-latest hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --prerelease --latest=false \
+              --title "The latest build (ci-latest)" --notes-file CI-NOTES.md
+          fi
+          gh release view ci-latest --json assets,isPrerelease --jq '.isPrerelease, (.assets[] | [.name, .size] | @tsv)'
 
       - name: the Release (a tag)
         if: startsWith(github.ref, 'refs/tags/')

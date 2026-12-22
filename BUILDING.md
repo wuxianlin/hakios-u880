@@ -34,7 +34,10 @@ Dockerfile changed.  `docker/run.sh shell` is a shell in the container, at `/rep
 
 The steps below in their order, then the package: `dist/hakios-u880-<version>/` and its zip.  The CI
 ([.github/workflows/build.yml](.github/workflows/build.yml)) runs the same steps on a bare runner, with the IPSW fetched from
-Apple's CDN by its hash.
+Apple's CDN by its hash.  Every push is checked and builds the kernel; the image is built by a `v*` tag's run, which makes the
+Release, and by a dispatch, whose build is the pre-release `ci-latest` (and the run's artifact, where the account's quota for
+artifacts still takes a release of 5 GB).  A release is the zip in parts of 1900 MB, as its HOW-TO-JOIN.txt says:
+`cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip`.
 
 ## 3. The kernel
 
