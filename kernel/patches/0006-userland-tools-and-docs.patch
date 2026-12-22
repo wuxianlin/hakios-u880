@@ -3,7 +3,7 @@
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
 change in the repository's own files: 20.  The feature's files that are the port's own -- its drivers among them -- are not
-in a patch: they are kernel/overlay/, laid over the tree as they are (21 of them here).
+in a patch: they are kernel/overlay/, laid over the tree as they are (22 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
@@ -1181,7 +1181,7 @@ index 0fafb7f7f2c9e34f2b2f998d9350041d2fe0789e..72a74ff99c5958a68b7e2c6b1438f745
  		dispatch_queue_t queue = dispatch_queue_create("blue_test", DISPATCH_QUEUE_SERIAL);
  		int seconds;
 diff --git a/darwin/userland/inj26.sh b/darwin/userland/inj26.sh
-index e16c8d8811efcb046192c8118073e33e606c89c6..4242f65f3d22c8d183df37e25783e945225c2cd3 100755
+index e16c8d8811efcb046192c8118073e33e606c89c6..cf28f1ccecffc72aa3d5f058adfc342181d4986b 100755
 --- a/darwin/userland/inj26.sh
 +++ b/darwin/userland/inj26.sh
 @@ -10,6 +10,9 @@ sed_inplace() {
@@ -1227,7 +1227,17 @@ index e16c8d8811efcb046192c8118073e33e606c89c6..4242f65f3d22c8d183df37e25783e945
  $DYN -dynamiclib -install_name /hakios/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios.dylib" "$O/src/inject.c"
  # the status bar's clock past the hole punch: components/statusbar/inject_statusbar.c (16.5's statusbar.c checks 16.5's addresses)
  # (what it knows of each board, user_boards.h, is made from the device packages that are there now)
-@@ -83,13 +99,22 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework Cor
+@@ -69,6 +85,9 @@ $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-fairplay.dylib -fr
+ # program that is not SpringBoard does only that (root26-darwin.sh LAYERS="NAME ...")
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios-layers.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios-layers.dylib" "$O/src/inject_sb.c"
+ $DYN -dynamiclib -install_name /hakios/lib/libhakios-statusbar.dylib -framework CoreFoundation -framework IOKit -lobjc -F"$SDK/System/Library/PrivateFrameworks" -weak_framework CMPhoto -o "$O/libhakios-statusbar.dylib" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/uncaught.c" "$RN/userland/heic_vt.c"
++# UIKit's feedback on the kernel's motor, where iPadOS would play none (components/haptics/inject_haptics.c): in SpringBoard and
++# every application (etc/inject.conf)
++$DYN -dynamiclib -install_name /hakios/lib/libhakios-haptics.dylib -framework CoreFoundation -framework AudioToolbox -lobjc -o "$O/libhakios-haptics.dylib" "$RN/../components/haptics/inject_haptics.c"
+ # the audio server's output device (AudioServerPlugIn, arm64e: the audio server is): the speaker route and its
+ # volume, Control Center's slider included; the samples go to /dev/hakios-audio when the kernel has it
+ $DYN -DHAKIOS_IOS27 -bundle -framework CoreFoundation -o "$O/HakiosAudio" "$RN/../components/audio/audio_plugin.c"
+@@ -83,13 +102,22 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework Cor
  $DYN -dynamiclib -install_name /hakios/lib/libhakios-wallpaper.dylib -framework Foundation -framework QuartzCore -framework CoreGraphics -lobjc -o "$O/libhakios-wallpaper.dylib" "$RN/../components/wallpaper/inject_wallpaper.m"
  # BlueTool: bluetoothd's "boot" and "init" answered by what the kernel did with the WCN6750's Bluetooth
  # (darwin/userland/inject_bluetool.c)
@@ -1252,7 +1262,7 @@ index e16c8d8811efcb046192c8118073e33e606c89c6..4242f65f3d22c8d183df37e25783e945
  	"$RN/../components/camera/src/inject_capture.c" "$RN/../components/camera/src/camera_device.c" "$RN/../components/camera/src/camera_isp.c"
  # locationd's Mescal signer given up before it waits on fairplayd for good (components/location/inject_locationd.c)
  $DYN -dynamiclib -install_name /hakios/lib/liblocationd-silo.dylib -lobjc -o "$O/liblocationd-silo.dylib" "$RN/../components/location/inject_locationd.c"
-@@ -109,6 +134,15 @@ ${DYN/xnu-clang/xnu-clang++} -std=c++17 -fvisibility=hidden -dynamiclib -install
+@@ -109,6 +137,15 @@ ${DYN/xnu-clang/xnu-clang++} -std=c++17 -fvisibility=hidden -dynamiclib -install
  # (components/location/inject_locationd_gnss.c; linked two-level to CoreGPS for the one Swift function it replaces)
  $DYN -dynamiclib -install_name /hakios/lib/libhakios-locationd.dylib -framework CoreFoundation -o "$O/libhakios-locationd.dylib" \
  	"$RN/../components/location/inject_locationd_gnss.c" "$RN/../components/location/tbd/CoreGPS.tbd"
@@ -1422,7 +1432,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..3bb1d95a15e558b6264bcf17b34d0aabeb20f873 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee803a3d18ac 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1459,7 +1469,15 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..3bb1d95a15e558b6264bcf17b34d0aab
  cp "$OBJ/child" "$T/bin/child"           # (init execs it and collects its exit status: one of its checks)
  # /private/var between boots (init/var_store.c): init unpacks the last one with boot-arg var_store=1, and the
  # job list's first line saves it when the run ends (ufs_write=1 lets it write darwin past the system's volumes)
-@@ -600,6 +611,11 @@ fi
+@@ -201,6 +212,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
+ /hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system
+ /hakios/lib/libhakios-sb.dylib SpringBoard
+ /hakios/lib/libhakios-statusbar.dylib @apps
++/hakios/lib/libhakios-haptics.dylib SpringBoard @apps
+ /hakios/lib/libhakios-tweaks.dylib Preferences
+ /hakios/lib/libhakios-app.dylib Sileo
+ CONF
+@@ -600,6 +612,11 @@ fi
  # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
  # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
  # an image of megabytes: said here, and the image is then readable by its owner alone.
