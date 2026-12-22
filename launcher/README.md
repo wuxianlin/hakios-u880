@@ -38,10 +38,8 @@ first `run.sh` is the long one.  An image proved is trusted until it changes -- 
 of it is wanted --, and a boot is some twenty seconds from Android to the kernel's start, SECS of the system, and about a
 minute back to Android.
 
-What you see: the lock screen unlocks by itself; about two and a half minutes in the screen goes dark for a moment and the home
-screen comes back with all its icons -- SpringBoard is begun again once by the small image's job list, because the one the boot
-begun is not given the icons it asks for while the system is still busy, and keeps a placeholder for each (`tools/rc.jobs`).
-On the first boot of a new image the first minute is LaunchServices' database made again.
+What you see: the lock screen unlocks by itself, and the home screen comes with all its icons -- on a first boot a minute or
+so in, while LaunchServices' database is made again, on the boots after it at once.
 
 ## What it does on the tablet
 

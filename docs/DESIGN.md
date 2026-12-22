@@ -120,12 +120,14 @@ its publisher signs one, by its hash; what is the port's own in it is a patch be
 port's own (`drivers/board/adreno7.c`).  The device is hidden from iconservicesagent (`metal_hide=`): with it, in the port's
 runs, every icon of the home screen stayed a placeholder; on the processor it composes them.
 
-**The home screen's icons** are a defect with a way around, not a cure.  SpringBoard begun by the boot asks for them while the
-system is still at its start's work and keeps a placeholder for every one it is not given in time: all of them on a first
-boot, nine of eighteen on the boots after it -- and the icons are there (iconservicesagent composes them in two seconds; a
-SpringBoard begun again on a system at rest is given every one).  So the small image's job list begins it again once, 150 s
-in (`tools/rc.jobs`): the screen goes dark for a moment and the home screen comes back whole.  What would be the cure:
-SpringBoard at the boot given its icons.
+**The home screen's icons**: with 26.6.2's system volume SpringBoard begun by the boot asked for them while the system was
+still at its start's work and kept a placeholder for every one it was not given in time -- all of them on a first boot, nine
+of eighteen on the boots after it --, though the icons were there (iconservicesagent composes them in two seconds; a
+SpringBoard begun again on a system at rest was given every one); so the small image's job list began SpringBoard again once,
+150 s in.  With 27.2's volume it is given every one at the boot, on a first boot as on the one after it (runs 855 and 856), and
+that job is gone.  Why 26.6.2's SpringBoard at the boot was not given them is not known -- LaunchServices' database made
+again, the icon service cold, or the system's Metal libraries, which 26.6.2's volume has not (27.2's has them:
+`mkimage26.py --shaders`) --: 26.6.2 with them in its volume is not tried.
 
 **iPadOS 27.2** is what the repository builds (its IPSW pinned in the workflow), and 26.6.2 is built the same way from its
 own (`IPSW=FILE`): the tree's tools are named for 26 and take 27 as they take it, and the directory of the unpacked IPSW

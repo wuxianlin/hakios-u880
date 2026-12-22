@@ -8,8 +8,7 @@ storage ([docs/DESIGN.md](../docs/DESIGN.md), "The place of the system image").
 | --- | --- |
 | `ios-build.sh` | The steps of the images, in the container (`docker/build.sh image [STEP...]`), for 27.2 as for 26.6.2 (`IPSW=FILE`; the unpacked IPSW under `build/ios27`, `build/ios26`: `--dir` says where): the IPSW unpacked, the loader, the libraries, the GPU's user space, the small image, the system image, the camera resources, the boot image |
 | `gpu/build.sh` | The user space of the GPU: Mesa's Turnip for the Adreno 732, and the tree's Metal plug-in over Metal on Vulkan (AdrenoMetal, metal2vulkan), each source at a named version with the port's patches beside it (`docker/build.sh gpu [STEP...]`) |
-| `rc.jobs` | What `/hakios/sbin/init` runs on the tablet after the small image's first lines: the lock screen's unlock, the home screen begun again once (its icons: the file says why), and the tree's own list |
-| `jobs/killall.c` | A job list's `killall`: the system volume has no kill, no killall and no shell of its own (the tree's `later` is the other program of the list) |
+| `rc.jobs` | What `/hakios/sbin/init` runs on the tablet after the small image's first lines: the lock screen's unlock, and the tree's own list |
 | `camera-resources.py` | The identity's camera resources off the system image (CMCapture.framework/J410: what needs an iPhone's ISP turned off), staged for the small image's /cmcapture |
 | `boot-image.py` | `boot.img` and `u880.payload` from the kernel, the loader, the firmware's three files, the small image and the device package: what `fastboot boot` starts and what the launcher sends before `oem run` |t boot` starts, and what the launcher sends over USB before `oem run` |
 | `lpmeta.py` | The liblp metadata that names the system image's and the data volume's pinned files in userdata, from their maps: what the loader's `oem dsu` and the kernel look for in the `/metadata` partition.  The launcher writes the file through this one |
