@@ -2,7 +2,7 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 86.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 87.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (28 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
@@ -20791,7 +20791,7 @@ index ba4cf04f4e4be70a67b876a4c223a42613578f92..2388606a7895b35d753e374d78ea984a
  | `phone-scmi` | A phone on a made-up chip without EPSS, whose cores' speeds are the firmware's, asked over SCMI (as on an SM8845): the temperature driver's other path. |
  | `phone-i2c` | A phone on a made-up chip with pins and RPMh only, whose touch controller is a FocalTech chip of the FT5x06 family on I2C, its two supplies RPMh's (`phone-keys` has the same part wired otherwise, without a feature: the driver's test reads it). |
 diff --git a/workbench/adsp_driver_test.c b/workbench/adsp_driver_test.c
-index 5fac658b0489a25dcf31978b3b9888b89834d3de..9ba56d019933dde71878ebf1b2cf8a14c7a87468 100644
+index 5fac658b0489a25dcf31978b3b9888b89834d3de..154b85ed4d6fea25b9ea36cfbc3a3e56d2fefb5e 100644
 --- a/workbench/adsp_driver_test.c
 +++ b/workbench/adsp_driver_test.c
 @@ -86,6 +86,11 @@ uint64_t kvtophys(vm_offset_t va) { return va; }
@@ -20806,16 +20806,18 @@ index 5fac658b0489a25dcf31978b3b9888b89834d3de..9ba56d019933dde71878ebf1b2cf8a14
  void hakios_rpmh_unlock(void) { }
  const uint8_t *hakios_image_file(const char *dir __unused, const char *name __unused, uint64_t *size __unused, int *disk __unused)
  {
-@@ -105,6 +110,8 @@ void hakios_ssc_dsp_down(void) { }
+@@ -105,6 +110,10 @@ void hakios_ssc_dsp_down(void) { }
  void hakios_fastrpc_dsp_up(void) { }
  void hakios_fastrpc_dsp_down(void) { }
  void hakios_fastrpc_input(const uint8_t *data __unused, uint32_t length __unused) { }
++/* the black box (board/blackbox.c): not under test here */
++void hakios_blackbox_mark(unsigned where __unused, unsigned step __unused) { }
 +/* the tablet's own files for /fw (board/tablet_fw.c: tablet_fw_test): none here */
 +const uint8_t *hakios_tablet_fw_file(const char *name __unused, uint64_t *size __unused) { return NULL; }
  void loader_return(void) { }
  
  #pragma GCC diagnostic ignored "-Wformat"
-@@ -572,6 +579,32 @@ intent_told_again(void)
+@@ -572,6 +581,32 @@ intent_told_again(void)
  	CHECK(sending.error == ENOBUFS, "and not sent when the DSP refuses it: %d", sending.error);
  }
  
@@ -20848,7 +20850,7 @@ index 5fac658b0489a25dcf31978b3b9888b89834d3de..9ba56d019933dde71878ebf1b2cf8a14
  static const struct {
  	const char *name;
  	void (*run)(void);
-@@ -581,6 +614,7 @@ static const struct {
+@@ -581,6 +616,7 @@ static const struct {
  	{ "dsp_gives_up", dsp_gives_up },
  	{ "dsp_text_filtered", dsp_text_filtered },
  	{ "qrtr_hello_again", qrtr_hello_again },
@@ -22241,6 +22243,48 @@ index 5d74be38dfddc2290c7cb194abe822d356076854..93497e87d0399fed6e045e09df3aac1f
  	CHECK(sensors_from_board(), "the board's sensors");
  	select_sensor(2);
  	before = accesses;
+diff --git a/workbench/darwin_tools_test.py b/workbench/darwin_tools_test.py
+index 5636fb22ab13d4c7f9d9c5548147736a20225d2e..8cbea41a928bdbfde15e36abb5ed3d170dcf46d9 100644
+--- a/workbench/darwin_tools_test.py
++++ b/workbench/darwin_tools_test.py
+@@ -153,6 +153,8 @@ class Fips26(unittest.TestCase):
+         self.pacstrip.write_text(f'#!/bin/sh\necho "$@" >> "{self.calls}"\n')
+         self.pacstrip.chmod(0o755)
+         self.fips26 = load('fips26')
++        # (the pairs fips26.py knows: each a dyld cache's; the first is the iPhone's of 26.6.2, the one these cases are of)
++        self.stored, self.computed = self.fips26.PAIRS[0]
+ 
+     def run_fips26(self, pacstrip):
+         return subprocess.run([sys.executable, str(ROOT / 'darwin/tools/fips26.py'), str(self.cache)],
+@@ -160,16 +162,16 @@ class Fips26(unittest.TestCase):
+ 
+     def test_the_stored_value_is_replaced_and_the_file_resigned(self):
+         part = self.cache / 'dyld_shared_cache_arm64e.01'
+-        part.write_bytes(bytes(100) + self.fips26.STORED + bytes(100))
++        part.write_bytes(bytes(100) + self.stored + bytes(100))
+         r = self.run_fips26(self.pacstrip)
+         self.assertEqual(r.returncode, 0, r.stderr)
+-        self.assertEqual(part.read_bytes(), bytes(100) + self.fips26.COMPUTED + bytes(100))
++        self.assertEqual(part.read_bytes(), bytes(100) + self.computed + bytes(100))
+         self.assertEqual(self.calls.read_text().split(), ['resign', str(part)])
+ 
+     def test_run_again_it_resigns_what_has_the_computed_value(self):
+         # (an earlier run that replaced the value and stopped before its resign: the pages' hashes are still the old)
+         part = self.cache / 'dyld_shared_cache_arm64e.01'
+-        part.write_bytes(bytes(100) + self.fips26.COMPUTED + bytes(100))
++        part.write_bytes(bytes(100) + self.computed + bytes(100))
+         (self.cache / 'dyld_shared_cache_arm64e.02').write_bytes(bytes(300))
+         r = self.run_fips26(self.pacstrip)
+         self.assertEqual(r.returncode, 0, r.stderr)
+@@ -178,7 +180,7 @@ class Fips26(unittest.TestCase):
+ 
+     def test_without_pacstrip_nothing_is_written(self):
+         part = self.cache / 'dyld_shared_cache_arm64e.01'
+-        before = bytes(100) + self.fips26.STORED + bytes(100)
++        before = bytes(100) + self.stored + bytes(100)
+         part.write_bytes(before)
+         r = self.run_fips26(self.dir / 'no-pacstrip')
+         self.assertNotEqual(r.returncode, 0)
 diff --git a/workbench/ddr_driver_test.c b/workbench/ddr_driver_test.c
 index 15da418a9760274b2b73bdc8a685f2d3cb4acac0..5f9760211c95f527f0fa5ff7d507b33e12492af9 100644
 --- a/workbench/ddr_driver_test.c
