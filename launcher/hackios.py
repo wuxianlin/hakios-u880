@@ -26,9 +26,10 @@ metadata in /metadata/hakios as Android's Dynamic System Updates name theirs: `p
 the first `boot` of an image has the loader write it into those blocks and nowhere else (`oem dsu patch`, 32 MB at a
 time), then read it back and prove it (`oem dsu load`, `oem ramdisk crc`: a CRC-32 of every 256 MB against the image's).
 An image proved is trusted until it changes: the kernel reads it from the storage as a page of it is wanted. The data
-volume is a second pinned file (/data/hakios/var), kept by the kernel. Each run: u880.payload (the kernel, the small
-image, the arguments) over USB, `oem run`, the kernel hands control back when its time is up and gives its log to USB,
-`fastboot reboot`.
+volume is a second pinned file (/data/hakios/var), kept by the kernel; made by `put` empty, zeros on its blocks (f2fs would
+hand a new file the blocks of what was deleted before, and the kernel would find the data volume that was in them).
+Each run: u880.payload (the kernel, the small image, the arguments) over USB, `oem run`, the kernel hands control back
+when its time is up and gives its log to USB, `fastboot reboot`.
 
 The rules of a run, as the port's own scripts keep them: nothing is flashed -- the launcher's fastboot is boot, stage,
 get_staged, getvar, reboot and five oem commands, and no partition is written but the image's own blocks by the loader
@@ -465,7 +466,9 @@ $PIN map $DIR/system $RAW $FIRST > $T/system.map 2> $T/system.err || { echo "SYS
 pinned $T/system.map || { echo "SYSTEM: $DIR/system is not pinned any more"; exit 3; }
 echo "== system"; sed 's/^/S /' $T/system.map
 # The data volume's file: kept if it is of this size -- what it holds stays --, pinned again if f2fs let it go, made if there
-# is none; a file of another size is unpinned and removed first.
+# is none, and zeros on its blocks (hakios-pin zeroraw): f2fs gives a new file the blocks of what was deleted before it --
+# the data volume replaced --, and var_store takes a slot it finds whole in them for the volume's own; a file of another
+# size is unpinned and removed first.
 FILE=$DIR/var; state=kept
 if [ -e $FILE ] && [ "$(stat -c %s $FILE)" != "$VARSIZE" ]; then
 	echo "VAR: replaced: $FILE was of $(stat -c %s $FILE) bytes, not $VARSIZE"
@@ -484,6 +487,7 @@ if [ ! -e $FILE ]; then
 	$PIN create $FILE
 	$PIN pin $FILE
 	$PIN alloc $FILE $VARSIZE
+	$PIN zeroraw $FILE $RAW
 	state=made
 fi
 $PIN map $FILE $RAW $FIRST > $T/var.map 2> $T/var.err || { echo "VAR: not mapped: $(tail -2 $T/var.err | tr '\\n' ' ')"; exit 4; }
@@ -603,11 +607,13 @@ def place(work, tag, system_bytes, var_bytes, always):
     extents carry a flag but "last" and "merged" (encrypted, shared, unwritten), checks every extent against FIBMAP and the
     device, and pins only an empty file.  /data/hakios/system, a pinned file of the image's size: kept when it is that,
     pinned and whole, made else.  /data/hakios/var, a pinned file of VAR_BYTES -- the data volume's: two slots of var_store
-    and the marker's block --, kept whatever it holds when it is of its size.  The marker (HAKIVAR1) in its last block,
-    written whether the file was made or kept.  The liblp metadata of both files in /metadata/hakios: written when a map is
-    not what the state kept, or always (ALWAYS, for `put`).  The room in /data for both files is judged before either is
-    made.  Nothing of the image is written here, and nothing outside /data/hakios and /metadata/hakios: the maps and the
-    generation become the state's."""
+    and the marker's block --, kept whatever it holds when it is of its size; made else, with zeros on its blocks (hakios-pin
+    zeroraw: f2fs gives a new file the blocks of what was deleted before it, and var_store takes a slot it finds whole in
+    them for the volume's own -- seen on the tablet: a volume made anew began where the one before had ended).  The marker
+    (HAKIVAR1) in its last block, written whether the file was made or kept.  The liblp metadata of both files in
+    /metadata/hakios: written when a map is not what the state kept, or always (ALWAYS, for `put`).  The room in /data for
+    both files is judged before either is made.  Nothing of the image is written here, and nothing outside /data/hakios and
+    /metadata/hakios: the maps and the generation become the state's."""
     push(port_tool('hakios-pin', 'hakios-pin/hakios-pin'), 'hakios-pin')
     as_root(f'chmod 755 {REMOTE}/hakios-pin')[1] or die('hakios-pin could not be made runnable on the tablet')
     try:
