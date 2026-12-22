@@ -19,11 +19,13 @@
 #   the rest      the touch screen (its bus at 400 kHz, a lift latched: drivers/board/nvt.c), the buttons, the sound through
 #                 the audio DSP and the two amplifiers (sound=4: what the HAL plug-in writes), the sensors' hub, both cameras
 #                 and the flashlight, Wi-Fi (the SoC's own Wi-Fi DSP) and Bluetooth (the controller asked for its version
-#                 first, as Linux's btqca does)
+#                 first, as Linux's btqca does), and the vibration motor (haptic=3: the PMIC's vibrator-LDO behind
+#                 /dev/hakios-haptic, which libhakios-haptics.dylib plays UIKit's feedback on: no iPad has a motor, so
+#                 iPadOS's own haptics would stay off)
 #   the system    the data volume kept between boots (var_store=1); the notification permission's prompt answered "Don't
 #                 Allow" by SpringBoard's library (auto_deny=1), Reduce Transparency and Reduce Motion on (ui_lite=1)
 ddr=0
-haptic=0
+haptic=3
 battery=0
 cpus=8
 systrace=0

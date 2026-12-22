@@ -3,6 +3,35 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **UIKit's feedback on the kernel's motor, where iPadOS would play none (2026-12-23, the Alldocube U880, runs 874 and 879 to
+  882).**  The tablet has a vibration motor -- a PMIC's vibrator-LDO (`drivers/board/haptic_ldo.c`; boot-arg `haptic=3`, the
+  defconfig's now, makes `/dev/hakios-haptic`, which every process may write) -- and is an iPad to Darwin (iPad16,1): no iPad has a
+  motor, so UIKit plays no haptic of its own.  What makes it play them is the device tree's `/product/haptics`, and with that node in
+  an iPad's tree Apple's VirtualAudio plug-in gives up its routes and the speaker is silent (Documentation/drivers.md, the haptics: no
+  answering of its four questions gives both).  So the node is left out, and the feedback is taken one step above its engines:
+  `libhakios-haptics.dylib` (components/haptics/inject_haptics.c; `darwin/userland/inj26.sh`), in SpringBoard and every
+  application (etc/inject.conf), replaces -[UIFeedbackGenerator
+  _playFeedback:withMinimumIntervalPassed:since:prefersRegularPace:atLocation:], to which the generators' feedbacks come: a
+  pattern of times on and off is chosen, and a thread of ours writes it to the motor (loud writes every 10 ms for a time on; the
+  kernel's shortest play is the stock's 50 ms).  The engines are not asked -- they would ask CoreHaptics for haptics the device has
+  not --; AudioServicesPlaySystemSoundWithVibration is interposed (the sound as it was, the vibration's pattern the motor's).
+  **What is asked.**  On this iPad the feedback object says nothing of haptics (874: no name, no category of haptics, no
+  duration), and of an impact, a selection and a notification of the public API there is none at all: the last two come to
+  _playFeedback: with nil, an impact stops before it (879, 881).  So what is played is chosen by what was asked of the generator,
+  kept on it where it is asked and played from the hook where UIKit plays nothing: the type a notification was given
+  (-[UINotificationFeedbackGenerator _playEventType:atLocation:]: 0 success, 1 warning, 2 error; UIKit's own 1000 to 1003 are the
+  lock's and the unlock's, a tap), the keyboard's action (-[_UIKeyboardFeedbackGenerator _playFeedbackForActionType:withCustomization:]:
+  a tick), an impact's style (impactOccurred and its five siblings; the generator's `_style`: light and rigid 50 ms, soft 55,
+  medium 65, heavy 90), a selection (selectionChanged and its two: a tick); a continuous feedback is on until _stopFeedback: ends
+  it.  Where the feedback object does say something -- a name or a category as "3DTouch" (the long press's), a duration -- that is
+  taken.  Every method is found by its name and replaced only where its encoding is 27.2's (the start's line says which were
+  taken); every getter of an object of a class not known is asked for first (878: a notification configuration has no
+  hidFeedbackPatternName, and the unknown selector ended SpringBoard four times).  Seen: 874, the motor started 11 to 30 us after
+  the first write, three plays in SpringBoard (a notification's at 60 s, two of the long press's), no new crash; 881, of
+  hapticscheck's asks (the public API's every one) the notification's three rhythms, the tick of a selection and of the
+  keyboard's twelve action types, each once in the log with its pattern; 882, the five impact styles (light 50, soft 55,
+  medium 65, heavy 90, rigid 50 ms) -- and the end of hapticscheck by a recursion: two hooked selectors shared one original
+  (each has its own now); 883, all of it in one run and no crash but the two daemons' of every boot.
 - **A live send right is a use of its surface: the first picture of every film was the second's (2026-12-23, the Alldocube U880,
   runs 821, 875 and 878).**  The account was taken on 2026-12-21 (Documentation/drivers.md, "the first picture by the decode way"):
   mediaplaybackd made a surface for picture 0, raised its use count, made a port of it (the sample on its way to the reader) and
