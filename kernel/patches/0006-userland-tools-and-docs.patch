@@ -2,10 +2,11 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 20.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 21.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (24 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
+
 
 diff --git a/Documentation/backlight.md b/Documentation/backlight.md
 index 9ea5efe49b41b9cea55fdd2077146b006bf76e9f..5c611eb20d3998da7fa9e40045f8d71aaf26e137 100644
@@ -747,7 +748,7 @@ index b973818c66ca8d9c78a956abad1ca5c0fd1eb3a0..8cc6111e0d231a0355577b1c53b7b04d
  | **Inserted library** | A small library of this project that the kernel puts into a named Darwin process when it starts (`kern.exec_inject`); also called injected. Sources are `darwin/userland/inject_*.c`; the small image's `etc/inject.conf` says which process gets which. |
  | **Loader** | `arch/arm64/boot/`: a UEFI application that plays iBoot's part. It finds the payload in RAM, builds the Apple-format device tree and `boot_args`, names the board and jumps to the kernel; afterwards it receives the kernel's log. |
 diff --git a/Documentation/metal-plugin.md b/Documentation/metal-plugin.md
-index febede283d40634b34a5b81733be21f0a4bc1e8f..f9834fe363ecb49941bf78e8c81f969cee2b08c1 100644
+index febede283d40634b34a5b81733be21f0a4bc1e8f..3a0a58c093f396b9e66cc299ded484638c1deb47 100644
 --- a/Documentation/metal-plugin.md
 +++ b/Documentation/metal-plugin.md
 @@ -50,7 +50,9 @@ week before these were 20 frames a second everywhere and 31–36 ms for the home
@@ -761,7 +762,26 @@ index febede283d40634b34a5b81733be21f0a4bc1e8f..f9834fe363ecb49941bf78e8c81f969c
  
  ## Building and booting
  
-@@ -160,7 +162,8 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
+@@ -143,6 +145,18 @@ To measure: `metal_fps=1` (every two seconds), `metal_fps=timeline` (a heavy fra
+ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `sweep -a MODULE.air -k 0=HEX -c ...`
+ (`HAKIOS_METAL_PHASES=1` times each phase).
+ 
++## The software renderer's snapshot (the Alldocube U880, 2026-12-23)
++
++Where the window server draws with its software renderer (a boot with `gpu=0`, or an image without the Metal plug-in: a clean
++`$IOS/obj` makes one unless `tools/gpu/build.sh`'s step `metal` ran before the small image), opening a second application after
++backboardd's start ended backboardd by an assertion of QuartzCore's own, `CA::Context::push_surface`: the window server renders
++the display's context by the software renderer into a snapshot, and a layer of it more than thirty deep is drawn into a surface
++of its own that nothing adds to a list. With the Metal renderer the snapshot is the Metal road's (runs 927 and 929). `push_surface_as_found`
++in `userland/userland/src/inject.c` makes the not-found path of `push_surface` take such a surface as found (said once a
++process); the account is in the changelog's entry of 2026-12-23, with the way a page of QuartzCore's text is replaced in
++backboardd (a copy of the task's own over the page's place: the text cannot be made writable, and the 16.5 SDK's
++`mach_vm_remap` is not the kernel of 27.2's).
++
+ ## What is next
+ 
+ - **Opening and closing an app.** The rasterized wallpaper is drawn again into its 896x1856 texture, by the path
+@@ -160,7 +174,8 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
  - **Compiled stages across boots.** `/private/var` starts empty at every boot of iOS 27 here. The stages a run
    compiled are taken off the phone over SSH (`darwin/tools/metal-cache-pull.sh`) into the next small image, where
    the plug-in reads them after its own cache (`/hakios/share/hakios-metal-cache`).
@@ -771,7 +791,7 @@ index febede283d40634b34a5b81733be21f0a4bc1e8f..f9834fe363ecb49941bf78e8c81f969c
    shows it to others). Weather draws its skies with VFX on Metal and, without a device, ends at launch.
    iconservicesagent draws iOS 26's icons with RenderBox, SwiftUI's renderer, and downsamples them with CoreImage.
    With `metal_procs=iconservicesagent` every pipeline it asks for now compiles: its custom effects link the visible
-@@ -174,6 +177,13 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
+@@ -174,6 +189,13 @@ this machine: `metal_air_dump=1`, `components/metal/plugin/tools/airdump.py`, `s
    pixel with any alpha at all -- measured inside Preferences, on the `_image` of each row's `_SwiftUIProxyImage`;
    the same rows on every opening, with the icon cache moved aside or the agent restarted. With the device all ten
    rows of the first screen have their icons and the home screen's are whole.
@@ -1613,6 +1633,174 @@ index 4d97dd6d893f7be8a18c8d12d042e88db6c38672..4f4074f420bf37d9ce1a167b7ff3aa3f
  }
  
  static void
+diff --git a/userland/userland/src/inject.c b/userland/userland/src/inject.c
+index 341b7d267ec97f9b30d05b1963b6f1a36cdc1b09..b91131d466c623d520e18550e26674a2efd1633e 100644
+--- a/userland/userland/src/inject.c
++++ b/userland/userland/src/inject.c
+@@ -33,6 +33,7 @@
+ #include <limits.h>
+ #include <math.h>
+ #include <fcntl.h>
++#include <libkern/OSCacheControl.h>
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
+ #include <notify.h>
+@@ -3067,6 +3068,147 @@ warmup_off_the_main_thread(uintptr_t cache, size_t cache_length)
+ 	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+ }
+ 
++/*
++ * QuartzCore's CA::Context::push_surface in the window server: a surface of the software renderer's is taken as found.
++ * (the Alldocube U880, 2026-12-23, runs 913 to 927)
++ *
++ * Where the window server draws with its software renderer -- a boot with gpu=0, or an image without the Metal plug-in (the
++ * local builds of runs 913 to 926 had lost it; 835: the GPU's bring-up wrong) --, when a second application is opened after
++ * backboardd's start -- never the first, whichever it is --, it renders a context of its own (the display's, the first made) by
++ * the software renderer into a new IOSurface, a snapshot:
++ * a layer of it more than thirty deep is drawn into a surface of its own before it is drawn into the snapshot's
++ * (QuartzCore+0x17d228: an IOSurface made and locked, and a CA::Surface of its memory made by the context's own
++ * QuartzCore+0x2e539c -- base address, bytes per row, width, height; add_surface is never called on it --, and pushed).
++ * CA::Context::push_surface (QuartzCore+0x7b83c) asserts that the surface is in one of the context's two lists, and this
++ * one is in neither: "Assertion failed: (found != slist->end ()), function push_surface, file ogl-context.cpp, line 1309",
++ * backboardd by signal 6, and RunningBoard ends SpringBoard, its extensions and the applications in front: the owner sees
++ * the screen go black and the home screen come back. Seen in 835 with the home screen's own animation while the GPU's
++ * bring-up was wrong. Run 925, a probe in that path: the surface has flags 0xf, a base address and 0x1740 bytes per row
++ * (1488 pixels of four bytes), no texture, no next; the context's transient list holds the two surfaces of the frame
++ * around it. The renderer that made the surface lets it go itself: nothing of it waits in a list.  Runs 927 and 929, the Metal
++ * renderer in the image again (929 with the GPU's user space behind the plug-in: HakiosMetal's device is Turnip's Adreno 735
++ * under metal2vulkan): the second application's window shown, and this path not taken once: the Metal road draws the snapshot.
++ *
++ * The not-found path calls a debug function of the context's lists before its assert (QuartzCore+0x7b8f0); here the
++ * first 16 bytes of that function are made `ldr x16, #8; br x16; the way to a stub', and the stub still has push_surface's
++ * registers: x20 the surface, x30 the way back. A surface of the kind above answers 1, and the stub returns to where
++ * push_surface goes on once it has found the surface (the way back and two instructions); anything else is as it was,
++ * the assert included.
++ *
++ * A page of the text cannot be made writable here: vm_protect's copy answers success and the page is gone (run 921), and
++ * the 16.5 SDK's mach_vm_remap has not the inheritance argument the kernel of 27.2 asks (runs 922 and 923). So the page
++ * is read into memory of this task's own, patched there, and its place is taken by an allocation with VM_FLAGS_OVERWRITE
++ * and filled back at once -- in backboardd's initializers, before its other threads are started.
++ */
++#define QC_PUSH_SURFACE         0x18434f83cUL  /* CA::Context::push_surface: pacibsp; sub sp, sp, #0x70 */
++#define QC_CALL_DEBUG           0x18434f8f0UL  /* its call of the debug function: the not-found path's, before its assert */
++#define QC_DEBUG_LISTS          0x18456242cUL  /* that function: pacibsp; sub sp, sp, #0x90 */
++#define CA_SURFACE_FLAGS        100            /* CA::Surface: 0x400 has it in the persistent list's; 0xf is the software renderer's */
++#define CA_SURFACE_NEXT         16             /* the next of the list it is in: 0 at the end, and of none */
++#define CA_SURFACE_BASE         168            /* of memory the renderer draws in by the processor */
++#define CA_SURFACE_TEXTURE      176            /* of the Metal texture a renderer on the GPU draws in */
++#define PACIBSP                 0xd503237fu
++#define SUB_SP_70               0xd101c3ffu
++#define SUB_SP_90               0xd10243ffu
++
++static unsigned push_surface_taken;
++
++/* The stub's (below): push_surface's surface.  1: the stub returns to where push_surface has found the surface.
++ * (kept and named: only the stub's assembler names it) */
++__attribute__((used)) static uint64_t
++push_surface_not_found(uint64_t surface)
++{
++	const uint32_t *words = (const uint32_t *)surface;
++
++	if ((surface & 7) != 0 || surface < 0x100000000ULL || surface >= 0x800000000ULL) {
++		return 0;
++	}
++	if ((words[CA_SURFACE_FLAGS / 4] & ~0xfu) != 0 || words[CA_SURFACE_NEXT / 4] != 0 || words[CA_SURFACE_NEXT / 4 + 1] != 0 ||
++	    words[CA_SURFACE_BASE / 4] == 0 || words[CA_SURFACE_TEXTURE / 4] != 0) {
++		return 0;
++	}
++	if (push_surface_taken++ == 0) {
++		say("hakios: CoreAnimation's push_surface: a surface of the software renderer's, in none of the context's lists, "
++		    "taken as found (said once: each later one the same)\n");
++	}
++	return 1;
++}
++
++/* Entered by `br x16' from QuartzCore's debug function of a context's lists, with push_surface's registers */
++__attribute__((naked)) static void
++push_surface_stub(void)
++{
++	__asm__ volatile(
++	    "stp x29, x30, [sp, #-16]!\n"
++	    "mov x29, sp\n"
++	    "mov x0, x20\n"
++	    "bl _push_surface_not_found\n"
++	    "ldr x16, [x29, #8]\n"          /* the way back into push_surface */
++	    "ldp x29, x30, [sp], #16\n"
++	    "cbz x0, 1f\n"
++	    "add x30, x16, #8\n"            /* ... and two instructions on: where push_surface has found the surface */
++	    "1:\n"
++	    "ret\n");
++}
++
++static void
++push_surface_as_found(uintptr_t cache, size_t cache_length)
++{
++	uint32_t *call = (uint32_t *)(QC_CALL_DEBUG + slide), *push = (uint32_t *)(QC_PUSH_SURFACE + slide);
++	uint32_t *debug = (uint32_t *)(QC_DEBUG_LISTS + slide), *mine;
++	vm_address_t page = (vm_address_t)debug & ~(vm_address_t)(vm_page_size - 1), copy = 0, place;
++	kern_return_t kr;
++
++	if ((uintptr_t)debug < cache || (uintptr_t)debug + 16 > cache + cache_length) {
++		say("hakios: CoreAnimation's push_surface: QuartzCore's debug function is not in this cache; left alone\n");
++		return;
++	}
++	if (call[0] != (0x94000000u | ((QC_DEBUG_LISTS - QC_CALL_DEBUG) >> 2)) || push[0] != PACIBSP || push[1] != SUB_SP_70 ||
++	    debug[0] != PACIBSP || debug[1] != SUB_SP_90) {
++		say("hakios: CoreAnimation's push_surface: QuartzCore's words are not where 27.2 has them (%#x %#x %#x %#x %#x); "
++		    "left alone\n", call[0], push[0], push[1], debug[0], debug[1]);
++		return;
++	}
++	/* asked of a page that is nothing's first: a place that cannot be made executable would be left without its execute */
++	kr = vm_allocate(mach_task_self(), &copy, vm_page_size, VM_FLAGS_ANYWHERE);
++	if (kr == KERN_SUCCESS) {
++		kr = vm_protect(mach_task_self(), copy, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
++		vm_deallocate(mach_task_self(), copy, vm_page_size);
++	}
++	if (kr != KERN_SUCCESS) {
++		say("hakios: CoreAnimation's push_surface: memory of this task's own cannot be made executable (%d); left alone\n", kr);
++		return;
++	}
++	kr = vm_allocate(mach_task_self(), &copy, vm_page_size, VM_FLAGS_ANYWHERE);
++	if (kr != KERN_SUCCESS) {
++		return;
++	}
++	memcpy((void *)(uintptr_t)copy, (const void *)(uintptr_t)page, vm_page_size);
++	mine = (uint32_t *)(copy + ((vm_address_t)debug - page));
++	/* ldr x16, #8; br x16; the stub's address */
++	mine[0] = 0x58000050u;
++	mine[1] = 0xd61f0200u;
++	*(uint64_t *)(mine + 2) = (uint64_t)(void *)push_surface_stub;
++	place = page;
++	kr = vm_allocate(mach_task_self(), &place, vm_page_size, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
++	if (kr != KERN_SUCCESS) {
++		say("hakios: CoreAnimation's push_surface: QuartzCore's page cannot be taken over (%d); left alone\n", kr);
++		vm_deallocate(mach_task_self(), copy, vm_page_size);
++		return;
++	}
++	memcpy((void *)(uintptr_t)page, (const void *)(uintptr_t)copy, vm_page_size);
++	vm_deallocate(mach_task_self(), copy, vm_page_size);
++	kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
++	if (kr != KERN_SUCCESS || debug[0] != 0x58000050u) {
++		say("hakios: CoreAnimation's push_surface: the page over QuartzCore's cannot be made executable (%d; read back %#x)\n",
++		    kr, debug[0]);
++		return;
++	}
++	sys_icache_invalidate(debug, 16);
++	say("hakios: CoreAnimation's push_surface: a surface the context's lists have not is looked at by hakios "
++	    "(the software renderer's are taken as found)\n");
++}
++
+ __attribute__((constructor))
+ static void
+ hakios_init(void)
+@@ -3124,6 +3266,7 @@ hakios_init(void)
+ 		wait_stack_start(arguments);
+ 		edr_server_start();
+ 		warmup_off_the_main_thread((uintptr_t)cache, length);
++		push_surface_as_found((uintptr_t)cache, length);
+ 		/*
+ 		 * No layer detached to the display: the window server hands an app's full-screen Metal layer (Maps' map) to the
+ 		 * display as a plane of its own under its frame, and this display has no planes -- MiniIOMobileFramebuffer puts
 diff --git a/userland/userland/src/inject_sb.c b/userland/userland/src/inject_sb.c
 index 92f975509b40fe273cb7032c7208c96b8e01e9ab..2201b3cb25da8a46ccdaf3cd60e041b4419450a0 100644
 --- a/userland/userland/src/inject_sb.c

@@ -3,6 +3,42 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The second application no longer ends backboardd where CoreAnimation draws with its software renderer (2026-12-23, the
+  Alldocube U880, runs 913 to 927).**  Where the window server has no Metal renderer -- a boot with gpu=0, or an image without
+  the Metal plug-in: the local builds of runs 913 to 926 had lost it, which was not seen until 927 --, a second application
+  opened after backboardd's start ended backboardd -- never the first, whichever it was -- by an assertion of QuartzCore's own: "Assertion failed: (found != slist->end ()), function push_surface, file ogl-context.cpp, line 1309", backboardd
+  by signal 6, and RunningBoard ends SpringBoard, its extensions and the applications in front: the owner saw the screen go black
+  and the home screen come back.  Seen in 835 with the home screen's own animation while the GPU's bring-up was wrong.
+  What it is (runs 924 and 925, a probe in the not-found path, a page of QuartzCore's text replaced in backboardd): the window
+  server renders the display's context -- the first made, of QuartzCore's client class -- by the software renderer into a new
+  IOSurface, a snapshot; a layer of it more than thirty deep is drawn into a surface of its own first (QuartzCore+0x17d228: an
+  IOSurface made and locked, and a CA::Surface of its memory made by the context's QuartzCore+0x2e539c: base address, bytes per
+  row, width, height, flags 0xf -- add_surface is never called on it --), and that surface is pushed: CA::Context::push_surface
+  (QuartzCore+0x7b83c) asserts that a pushed surface is in one of the context's two lists (its transient one held the two
+  surfaces of the frame around it), and this one is in neither.  The renderer that made it lets it go itself: nothing of it
+  waits in a list.
+  Found by halving the window's elements first (914 to 916: a tab bar alone, a PSListController in a tab, a toolbar at the
+  bottom ended it; the iPad's own layout, a navigation controller alone and a blur anywhere did not), which was the order of
+  opening in disguise (917 to 920: each that "ended it" was the second application of its backboardd, each that "did not" the
+  first, or the first after a restart).
+  What is done: libhakios.dylib in backboardd (userland/userland/src/inject.c, push_surface_as_found) makes the debug function
+  the not-found path calls before its assert (QuartzCore+0x7b8f0's, +0x29642c) go into a stub with push_surface's registers; a
+  surface of the kind above (flags 0xf, a base address, no texture, no next) is taken as found -- the stub returns to where
+  push_surface goes on once it has found the surface --; anything else is as it was, the assert included.  The page of the text
+  cannot be made writable here (921: vm_protect's copy answers success and the page is gone), and the 16.5 SDK's mach_vm_remap
+  has not the inheritance argument the kernel of 27.2 asks (922, 923: MigTypeCheck's 0x1000000a): the page is read into memory
+  of the task's own, patched there, its place taken by vm_allocate(VM_FLAGS_OVERWRITE) and filled back at once, in backboardd's
+  initializers, before its other threads are started (924 on; 924's two deaths of backboardd were the probe's own, a function
+  of IOSurface called on a field that was not a pointer).
+  Seen: run 925 (the probe linking the surface): backboardd lived through the second, third and fourth applications; run 926
+  (the fix itself, no probe): "hakios: CoreAnimation's push_surface: a surface of the software renderer's, in none of the
+  context's lists, taken as found" once, at the second application's window, and TrollStore, TabTestI, TrollStore, TabTestI
+  opened one over another with backboardd's one life.  Run 927, the plug-in's bundle in the small image again but with no
+  GPU's user space behind it (no device: Turnip's library was missing with it), and run 929 with all of it (tools/gpu/build.sh's
+  every step: HakiosMetal's device Turnip's Adreno 735 under metal2vulkan, the plug-in's 372 lines of backboardd and
+  SpringBoard): TrollStore then TabTestI, the second's window shown, and this path not taken once.  So this was never the
+  release's: its images are made with those steps.  A clean $IOS/obj without them makes an image whose window server draws with
+  the software renderer, which is how 913 to 926 went, unseen until 927 said the plug-in had made no device.
 - **The user's applications, taken into the system at every boot (2026-12-23, the Alldocube U880, runs 887 to 912).**  The launcher
   of the hakios-u880 repository puts the applications its user gives it (`hackios.py install`: an .ipa or a .app) with the tablet's
   own files for /fw, under `apps/` of the archive of `/data/hakios/fw` -- no image carries one, and the system volume is read
@@ -35,12 +71,10 @@ changelog is no feature), newest last as they were.
   44 MB executable, bundles and storyboards in directories of its own), and an application installer --, 125 files taken out and
   each taken in, on the home screen with its own icon; MAME4iOS opened by FrontBoard: dyld loads it, our libraries are in it, its
   UIKit is up and its surfaces are made (MiniIOSurface: opened by MAME4iOS).
-  Not yet: the SECOND application opened after backboardd's start ends backboardd by an assertion of QuartzCore's own --
-  CA::Context::push_surface (ogl-context.cpp: a surface pushed that is in neither of the context's lists) --, and with backboardd
-  RunningBoard ends SpringBoard, its extensions and the applications in front; the first application opened after each start of
-  backboardd never raises it, whichever it is (913 to 920: the installer's window as the third application, TabTest2 as the
-  second, TabTestI as the second; the installer's as the first and TabTestI as the first are fine): what is done to the first when
-  the second comes.  Seen in 835 with the home screen's own animation while the GPU's bring-up was wrong.  The installer's helper
+  The second application opened after backboardd's start ended backboardd by an assertion of QuartzCore's own, CA::Context::
+  push_surface (a surface pushed that is in neither of the context's lists), in 913 to 920 -- in images that had no Metal
+  plug-in, as was found in 927 --: the account, and what was done, are in the entry above this one (926: four applications
+  opened one over another, backboardd's one life).  The installer's helper
   from a job, as root, does its work (913: it installed an .ipa).
   The account of the taking out (913 to 919), for whoever meets the like: nothing was ever taken out, for the list was never
   written -- ours_write had make_directories() make every directory of the list's path, its own name among them, so
