@@ -203,8 +203,8 @@ jobs:
             'build/hakios-xnu-kernel/kernel/**', 'build/hakios-xnu-kernel/build.config.*',
             'build/hakios-xnu-kernel/arch/arm64/tools/**', 'build/hakios-xnu-kernel/darwin/userland/env.sh') }}
           SYSTEM: >-
-            system-${{ env.IPSW_SHA256 }}-${{ hashFiles('tools/rc.jobs', 'tools/ios-build.sh', 'docker/Dockerfile', 'docker/env.sh',
-            'build/hakios-xnu-kernel/darwin/tools/**', 'build/hakios-xnu-kernel/tools/apfs/**',
+            system-${{ env.IPSW_SHA256 }}-${{ hashFiles('tools/rc.jobs', 'tools/ios-build.sh', 'tools/trollstore/**',
+            'docker/Dockerfile', 'docker/env.sh', 'build/hakios-xnu-kernel/darwin/tools/**', 'build/hakios-xnu-kernel/tools/apfs/**',
             'build/hakios-xnu-kernel/darwin/userland/root26-darwin.sh', 'build/hakios-xnu-kernel/darwin/userland/env.sh',
             'build/hakios-xnu-kernel/userland/userland/mkjobs.py', 'build/hakios-xnu-kernel/userland/userland/jobinfo.py',
             'build/hakios-xnu-kernel/userland/userland/launchd/**', 'build/hakios-xnu-kernel/userland/userland/var/**',
@@ -317,7 +317,7 @@ jobs:
       # of (the corpus of metal2vulkan's validation crate, 1.5 GB of observations that none of the four steps reads, is left
       # out).  A tree put back is verified and not rebuilt: the stamps of tools/gpu/build.sh and ninja's and cargo's own
       # times, which hold because the toolchain is dated to the epoch (the kernel's cache, above; on the runner the four
-      # steps were 19 minutes, the bridge's LTO alone 9.5).  The key is the part of the tree the GPU's user space is made
+      # steps were 13 to 19 minutes, the bridge's LTO most of them).  The key is the part of the tree the GPU's user space is made
       # of, not all of kernel/**: a change of a driver's does not touch it.  Restored only here, the unpack done and the
       # IPSW gone: as much again would not fit at the unpack's fullest.
       - name: the GPU's user space (cache)
@@ -379,9 +379,10 @@ jobs:
       # The system image, 5 GB: the IPSW's system volume pruned, our jobs on it -- 12.8 minutes on the runner, most of them
       # tools/apfs/mkapfs.py compressing 5 GB in Python.  Cached by everything it is made of; the same inputs give the same
       # bytes on any machine (a build on a workstation and the CI's: one sha256), so the cache gives what the build would.
-      # The key names what mkimage26.py reads: the IPSW (by its hash), our jobs (tools/rc.jobs and the tree's lists), its own
-      # sources and the writer's, stage0's (init/, lib/libmini) with the cross compiler's, the container.  A file that comes
-      # to be read by it is to be named here with it; a change of any other file of the tree does not touch the image.
+      # The key names what mkimage26.py reads: the IPSW (by its hash), our jobs (tools/rc.jobs and the tree's lists), TrollStore
+      # (tools/trollstore: its application goes into /Applications), its own sources and the writer's, stage0's (init/,
+      # lib/libmini) with the cross compiler's, the container.  A file that comes to be read by it is to be named here with
+      # it; a change of any other file of the tree does not touch the image.
       # (actions/cache keeps 10 GB a repository: this is half, and the entry of the image before goes first when space is
       # wanted.)
       - name: the system image (is it cached?)
