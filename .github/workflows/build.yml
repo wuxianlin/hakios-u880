@@ -345,12 +345,16 @@ jobs:
       - name: what the images carry (an image a disk-full cut short would boot nowhere)
         run: |
           D=$(tools/ios-build.sh --dir); S=$D/system.apfs; R=$D/root26-darwin.apfs; P=build/image/u880.payload
-          strings -a "$S" | grep -q launchd.darwin || { echo "--- system.apfs has no launchd.darwin: the system volume is incomplete"; exit 1; }
+          A=build/hakios-xnu-kernel/tools/apfs/apfs.py
+          # (the tree's reader finds the file in the volume's tree in a tenth of a second: strings over the 5 GB took 40 s,
+          # and found the name whether or not the file's blocks were in the image)
+          python3 "$A" stat "$S" /sbin/launchd.darwin || { echo "--- system.apfs has no /sbin/launchd.darwin: the system volume is incomplete"; exit 1; }
+          strings -a "$R" > /tmp/small.strings     # (once, for every word)
           for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib libvulkan_freedreno HakiosMetal adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
-            strings -a "$R" | grep -q "$word" || { echo "--- the small image has not $word"; exit 1; }
+            grep -q "$word" /tmp/small.strings || { echo "--- the small image has not $word"; exit 1; }
           done
           # (the image's files are compressed in it: what only a program of it carries is read out with the tree's reader)
-          python3 build/hakios-xnu-kernel/tools/apfs/apfs.py cat "$R" /bin/apps | strings -a | grep -q hakios-tablet-fw || { echo "--- the small image's apps has not the archive's device"; exit 1; }
+          python3 "$A" cat "$R" /bin/apps | strings -a | grep -q hakios-tablet-fw || { echo "--- the small image's apps has not the archive's device"; exit 1; }
           strings -a "$P" | grep -q iPad16,1 || { echo "--- the payload's loader has not the identity (the loader step wants the IPSW's device tree)"; exit 1; }
           # TrollStore: the application in the system volume's /Applications, the helper in the small image's /hakios/bin (the files
           # are compressed in the images: read with the tree's reader)
@@ -360,14 +364,20 @@ jobs:
           python3 $A ls "$R" /bin | grep -q trollstorehelper || { echo "--- the small image has not /hakios/bin/trollstorehelper"; exit 1; }
           test -f build/image/small-usb || { echo "--- no small-usb: the kernel and the small image would not be sent"; exit 1; }
           echo "the images carry what a boot is made of"
+          # (that one run be compared with another: the same tree gives the same bytes, the kernel excepted, which carries
+          # the date of its build)
+          sha256sum build/image/boot.img "$P" "$S" "$R" build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 \
+            "$D/obj/HakiosMetal" "$D/obj/libvulkan_freedreno.dylib"
 
       - name: the launcher's program, the package
         run: |
-          D=$(tools/ios-build.sh --dir); rm -rf $D/rootfs $D/cryptex $D/dyld-strip $D/image-tree-prune $D/unpack.tmp
-          df -h /
+          D=$(tools/ios-build.sh --dir)
+          # (the IPSW's 25 GB, unpacked, are wanted by nothing more: dropped in the background while the package is made)
+          .github/background.sh start clean "rm -rf $D/rootfs $D/cryptex $D/dyld-strip $D/image-tree-prune $D/unpack.tmp; df -h /"
           tools/hakios-pin/build.sh
           ./package.sh
           ls -la dist/
+          .github/background.sh wait clean
       - name: the release in parts (GitHub takes 2 GB a file)
         run: |
           cd dist
