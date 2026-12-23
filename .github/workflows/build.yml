@@ -147,11 +147,12 @@ jobs:
       # What needs nothing of the build is begun here and goes on in the background while the steps after it run: the
       # runner's disk freed -- 32 GB of software nothing here uses, two minutes and a quarter of deleting; 48 GB are free
       # once they are gone, and the build wants 38 at its fullest (the comments by the unpack say where) -- and the IPSW
-      # fetched from Apple's own CDN (12 GB, two minutes) and proved by its hash.  A runner comes with 16 GB free (measured
-      # on one, the freeing's log has it): the IPSW alone fits beside the deleting, whose first work is the largest of what
-      # goes (the Android SDK and GHC: 10 GB), and the image's building, 5 GB, waits only for that; the first run of this
-      # workflow put it beside the two before a byte was freed and lost the disk.  (docker image prune, which freed the disk
-      # with them: nothing to prune on a fresh runner, and a prune while the image is built would take its base from under it.)
+      # fetched from Apple's own CDN (12 GB, two minutes) and proved by its hash.  A runner comes with 13 to 16 GB free
+      # (the freeing's log says how many: 13 on one of Azure's, 16 on one of AWS's): the IPSW alone fits beside the deleting,
+      # whose first work is the largest of what goes (the Android SDK and GHC: 10 GB), and the image's building, 5 GB, waits
+      # only for that; the first run of this workflow put it beside the two before a byte was freed and lost the disk.
+      # (docker image prune, which freed the disk with them: nothing to prune on a fresh runner, and a prune while the image
+      # is built would take its base from under it.)
       - name: in the background, the disk freed and the IPSW fetched
         run: |
           mkdir -p build/ipsw
@@ -232,9 +233,10 @@ jobs:
       # (9 min) -- and the dyld cache through pacstrip (2 min): in the background from here, under the UEFI and the kernel.
       # It waits for what it needs: the disk freed whole, the IPSW whole (its hash checked as it came), the kernel's tools,
       # which darwin/userland/env.sh wants and the kernel's build makes in its first half minute (the cache gives them back
-      # at once).  The disk: at the unpack's fullest (the IPSW, a disk image decrypted out of it, the root's 17 GB of files
-      # and the cryptex's beside each other) about 6 GB are free: nothing big may be added before it is done, and the UEFI's
-      # tree, 3 GB, is dropped before it begins.
+      # at once).  The disk: at the unpack's fullest (the IPSW beside the root volume's disk image as it is decrypted, then
+      # the root's 17 GB of files beside the image) 1 GB is free on the runner that came with 13, 4 on the other; the IPSW
+      # goes the moment it is unpacked, and the 5.7 GB of the dyld cache's copy fit after it.  Nothing big may be added
+      # before the unpack is done, and the UEFI's tree, 3 GB, is dropped before it begins.
       - name: in the background, the IPSW unpacked
         run: |
           .github/background.sh start unpack '
@@ -243,7 +245,20 @@ jobs:
             tools=build/xnu-12377-hakios-deps
             for i in $(seq 900); do [ -d $tools/sdk/iPhoneOS16.5.xnu.sdk/usr/include ] && break; sleep 1; done
             [ -d $tools/sdk/iPhoneOS16.5.xnu.sdk/usr/include ] || { echo "--- the kernel'"'"'s tools never came"; exit 1; }
-            docker/build.sh image unpack
+            # The IPSW, 12 GB, goes the moment it is unpacked -- unpack.sh'"'"'s last act is the link to the dyld cache --,
+            # and not when the step that goes on to pacstrip the cache has ended: on a runner that came with 13 GB free
+            # (one of Azure'"'"'s did) there is no room for the file beside the cache and the copy pacstrip makes of it.
+            ( for i in $(seq 900); do [ -L "${SYSTEM_IMAGE%/*}/dyld" ] && break; sleep 1; done
+              [ -L "${SYSTEM_IMAGE%/*}/dyld" ] && rm -f build/ipsw/*.ipsw ) &
+            # (to three tries, as docker/lx-until.sh takes the archives of the Wi-Fi driver: the root volume is decrypted
+            # with a key from the server of Apple, and a line that fails once fails not twice; what unpack.sh finished,
+            # it leaves finished)
+            ok=
+            for try in 1 2 3; do
+              docker/build.sh image unpack && { ok=1; break; }
+              echo "--- the unpack'"'"'s try $try failed; again in 15 s"; sleep 15
+            done
+            [ -n "$ok" ] || exit 1
             rm -f build/ipsw/*.ipsw            # unpacked, it is 30 GB here: the file itself is not needed any more
           '
 
@@ -283,33 +298,26 @@ jobs:
       - name: the loader, the libraries (while the dyld cache is pacstripped)
         run: |
           .github/background.sh wait ipsw       # (the IPSW whole: its log has the hash's OK)
-          D=$(tools/ios-build.sh --dir)
+          D=${SYSTEM_IMAGE%/*}                 # (not tools/ios-build.sh --dir: that reads the IPSW, which may just have gone)
           for i in $(seq 1200); do { [ -L "$D/dyld" ] || [ -f build/unpack.end ]; } && break; sleep 2; done
           [ -L "$D/dyld" ] || .github/background.sh wait unpack     # (it ended without making the link: its log says why)
           docker/build.sh image loader libraries
       - name: the IPSW unpacked (waited for)
         run: |
           .github/background.sh wait unpack
-          # The runner of a private repository has 8 GB of memory and 2 cores (GitHub's runner reference; 16 GB and 4 in a
-          # public one), and it is lost -- with "a shutdown signal" and no word of why -- when a job wants more memory than
-          # it has: twice this job ended so under the bridge's link-time optimisation, which holds 5 GB.  So the disk stands
-          # in for memory from here to the system image's making (which holds a file whole, a core at a time), 17 GB of
-          # it free now the IPSW is gone: 6 GB of swap, and what the unpack left in the page cache let go first.  (Nothing
-          # of it is in what comes out, and a public repository's runner wants none.)
-          if { sudo fallocate -l 6G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=6144 status=none; } &&
-             sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then :; else
-            echo "--- no swap: the memory is the runner's own"; sudo rm -f /swapfile
-          fi
-          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null 2>&1 || true
-          free -m
+          # the dyld cache as Apple packed it (7 GB): wanted by nothing now that the libraries are made and pacstrip has its
+          # copy of it -- the system image takes that one (dyld-strip) --, and the room is wanted before the GPU's tree
+          rm -rf "${SYSTEM_IMAGE%/*}/cryptex/os/System/Library/Caches/com.apple.dyld"
+          df -h / | tail -1
 
-      # The GPU's user space: build/gpu (Mesa's sources and Turnip's build, AdrenoMetal, metal2vulkan with its 1.7 GB of
-      # validation data, cargo's 1.3 GB of intermediates) and the Mesa compiler under the kernel's dependencies -- 4.4 GB,
-      # cached by what they are made of.  A tree put back is verified and not rebuilt: the stamps of tools/gpu/build.sh and
-      # ninja's and cargo's own times, which hold because the toolchain is dated to the epoch (the kernel's cache, above; on
-      # the runner the four steps were 19 minutes, the bridge's LTO alone 9.5).  The key is
-      # the part of the tree the GPU's user space is made of, not all of kernel/**: a change of a driver's does not touch it.
-      # Restored only here, the unpack done and the IPSW gone: 4.4 GB more would not fit at the unpack's fullest.
+      # The GPU's user space: build/gpu (Mesa's sources and Turnip's build, AdrenoMetal, metal2vulkan, cargo's 1.3 GB of
+      # intermediates) and the Mesa compiler under the kernel's dependencies, 2.9 GB in all, cached by what they are made
+      # of (the corpus of metal2vulkan's validation crate, 1.5 GB of observations that none of the four steps reads, is left
+      # out).  A tree put back is verified and not rebuilt: the stamps of tools/gpu/build.sh and ninja's and cargo's own
+      # times, which hold because the toolchain is dated to the epoch (the kernel's cache, above; on the runner the four
+      # steps were 19 minutes, the bridge's LTO alone 9.5).  The key is the part of the tree the GPU's user space is made
+      # of, not all of kernel/**: a change of a driver's does not touch it.  Restored only here, the unpack done and the
+      # IPSW gone: as much again would not fit at the unpack's fullest.
       - name: the GPU's user space (cache)
         id: gpu-cache
         uses: actions/cache/restore@v4
@@ -317,10 +325,26 @@ jobs:
           path: |
             build/gpu
             build/xnu-12377-hakios-deps/build/mesa
+            !build/gpu/m2v/metal2vulkan/crates/metal2vulkan-validation/corpus
           key: ${{ steps.keys.outputs.gpu }}
       - name: the GPU's user space
         run: |
           D=$(tools/ios-build.sh --dir)
+          # Where it is built from nothing: the runner of a private repository has 8 GB of memory and 2 cores (GitHub's
+          # runner reference; 16 GB and 4 in a public one) and 3 GB of swap, and it is lost -- with "a shutdown signal" and
+          # no word of why -- when a job wants more: twice this job ended so under the bridge's link-time optimisation,
+          # which took 7.6 GB of the memory and 2.1 GB of the swap (the lines this step prints every 15 s, run
+          # 51250581499).  So 4 GB of the disk are swap until the build is done, and what the unpack left in the page
+          # cache is let go first.  (The runner's own swap file is /swapfile, in use: another name.)
+          # Nothing of it is in what comes out, and a public repository's runner wants none of it.
+          if [ "${{ steps.gpu-cache.outputs.cache-hit }}" != 'true' ]; then
+            if { sudo fallocate -l 4G /swapfile.hakios 2>/dev/null || sudo dd if=/dev/zero of=/swapfile.hakios bs=1M count=4096 status=none; } &&
+               sudo chmod 600 /swapfile.hakios && sudo mkswap /swapfile.hakios >/dev/null && sudo swapon /swapfile.hakios; then :; else
+              echo "--- no swap: the memory is the runner's own"; sudo rm -f /swapfile.hakios || true
+            fi
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null 2>&1 || true
+            free -m
+          fi
           # (the memory as the build goes on, into this step's log as it is written: a runner lost was lost without a word)
           ( while sleep 15; do free -m | awk 'NR == 2 { printf "   %d MB of memory in use, %d MB at hand", $3, $7 }
             NR == 3 { printf "; swap %d MB in use\n", $3; fflush() }'; done ) & sampler=$!
@@ -335,6 +359,7 @@ jobs:
           path: |
             build/gpu
             build/xnu-12377-hakios-deps/build/mesa
+            !build/gpu/m2v/metal2vulkan/crates/metal2vulkan-validation/corpus
           key: ${{ steps.keys.outputs.gpu }}
       # TrollStore and its helper: the tree's step, where the workflow had it (after the GPU's, before the small image's) --
       # it needs neither the GPU's tree nor the unpacked IPSW, only the kernel's tools and the libraries' directory
@@ -344,9 +369,10 @@ jobs:
         run: |
           D=$(tools/ios-build.sh --dir)
           rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under $D/obj
+          rm -rf build/xnu-12377-hakios-deps/build/mesa                  # and the compiler's: the plug-in is linked
+          { sudo swapoff /swapfile.hakios && sudo rm -f /swapfile.hakios; } 2>/dev/null || true   # (the disk again: the
+          df -h / | tail -1                                                       #  system image wants 11 GB of it)
           docker/build.sh image small
-          rm -rf "$D/cryptex/os/System/Library/Caches/com.apple.dyld"   # the dyld cache as Apple packed it (7 GB): the
-                                                                          # system image takes pacstrip's of it (dyld-strip)
 
       # The system image, 5 GB: the IPSW's system volume pruned, our jobs on it -- 12.8 minutes on the runner, most of them
       # tools/apfs/mkapfs.py compressing 5 GB in Python.  Cached by everything it is made of; the same inputs give the same
@@ -356,6 +382,18 @@ jobs:
       # to be read by it is to be named here with it; a change of any other file of the tree does not touch the image.
       # (actions/cache keeps 10 GB a repository: this is half, and the entry of the image before goes first when space is
       # wanted.)
+      - name: the system image (is it cached?)
+        id: system-lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SYSTEM_IMAGE }}
+          key: ${{ steps.keys.outputs.system }}
+          lookup-only: true             # (the question only: on a yes, room is made for the answer first)
+      # Where the image is cached, the dyld cache as pacstrip made it (5.7 GB) is read by nothing more -- the system image
+      # took it --, and the image's 5 GB want the room: on a runner that came with 13 GB free there is not the room for both.
+      - name: the dyld cache as pacstrip made it dropped (the system image is cached)
+        if: steps.system-lookup.outputs.cache-hit == 'true'
+        run: rm -rf "${SYSTEM_IMAGE%/*}/dyld-strip"
       - name: the system image (cache)
         id: system-cache
         uses: actions/cache/restore@v4
@@ -368,7 +406,6 @@ jobs:
           [ -s "$SYSTEM_IMAGE" ] || steps="system $steps"
           docker/build.sh image $steps
           ls -la build/image/ "$SYSTEM_IMAGE"
-          { sudo swapoff /swapfile && sudo rm -f /swapfile; } 2>/dev/null || true    # (the 6 GB again for the image's cache)
       - name: the system image (cache, saved)
         if: steps.system-cache.outputs.cache-hit != 'true'
         continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
