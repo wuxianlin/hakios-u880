@@ -140,17 +140,19 @@ jobs:
         with:
           fetch-depth: 0            # the version of the package is the tag git describe finds
       # What needs nothing of the build is begun here and goes on in the background while the steps after it run: the
-      # runner's disk freed -- about 20 GB of software nothing here uses, a minute and a half of deleting; 41 GB are free
-      # once they are gone, and the build wants 38 at its fullest (the comments by the unpack say where) -- and the IPSW
-      # fetched from Apple's own CDN (12 GB, two minutes) and proved by its hash.  (docker image prune, which freed the disk
-      # with them: nothing to prune on a fresh runner, and a prune while the image is built would take its base from under it.)
+      # runner's disk freed -- about 25 GB of software nothing here uses, a minute and a half of deleting; about 45 GB are
+      # free once they are gone, and the build wants 38 at its fullest (the comments by the unpack say where) -- and the
+      # IPSW fetched from Apple's own CDN (12 GB, two minutes) and proved by its hash.  The runner comes with about 13 GB
+      # free: the two fit beside each other (the largest of what goes is deleted first), and nothing more is put on the
+      # disk until the freeing is done.  (docker image prune, which freed the disk with them: nothing to prune on a fresh
+      # runner, and a prune while the image is built would take its base from under it.)
       - name: in the background, the disk freed and the IPSW fetched
         run: |
           mkdir -p build/ipsw
-          .github/background.sh start free 'sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules \
-            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell \
-            /usr/local/share/powershell /usr/local/share/boost /usr/share/az_* /usr/share/miniconda /opt/pipx \
-            /home/linuxbrew/.linuxbrew /usr/share/doc /usr/share/man 2>/dev/null || true; df -h /'
+          .github/background.sh start free 'df -h / | tail -1; sudo rm -rf /usr/local/lib/android /opt/ghc 2>/dev/null; df -h / | tail -1;
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift \
+            /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/powershell /usr/local/share/boost \
+            /usr/share/az_* /usr/share/miniconda /opt/pipx /home/linuxbrew/.linuxbrew /usr/share/doc /usr/share/man 2>/dev/null; df -h /'
           .github/background.sh start ipsw 'curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad.ipsw.part "$IPSW_URL" &&
             echo "$IPSW_SHA256  build/ipsw/ipad.ipsw.part" | sha256sum -c - && mv build/ipsw/ipad.ipsw.part build/ipsw/ipad.ipsw'
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
@@ -167,12 +169,13 @@ jobs:
       - name: the tree, the container (the image built once)
         run: |
           kernel/apply.sh
+          # the disk freed first: its log has the sizes; the image's building wants some 5 GB beside the IPSW's 12
+          .github/background.sh wait free 600
           docker/run.sh
           # what the image's building left, and the stage the Rust toolchain was copied from (2.4 GB): gone before the
           # IPSW is unpacked beside them
           sudo docker builder prune -af 2>/dev/null || true
           docker image rm -f rust:1.100.1 >/dev/null 2>&1 || true
-          .github/background.sh wait free 600   # (done by now, as a rule: its log has the disk's sizes)
           df -h /
 
       # What the two caches below are keyed by, said once here, on the tree as kernel/apply.sh just made it: the steps that
