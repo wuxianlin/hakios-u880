@@ -5,7 +5,7 @@
 # (uefi/build.sh).  The steps are the common repository's own, in the order of its Documentation/darwin26-boot.md; what is the
 # tablet's is its device package (board.dts: the board of the kernel, the loader and the small image), its firmware
 # (firmware/u880: the small image's /fw), the plug-in of its video decoder (darwin/userland/vt26.sh), its jobs (tools/rc.jobs),
-# the boot image of its firmware and its loader (tools/boot-image.py).
+# the application installer (TrollStore, tools/trollstore), the boot image of its firmware and its loader (tools/boot-image.py).
 #
 #   IPSW=FILE      the IPSW (default: the one file under build/ipsw/)
 #   IOS=DIR        where it is unpacked and what is made of it (default: build/iosNN, NN the IPSW's major version -- build/ios27
@@ -26,6 +26,9 @@
 #                  VideoToolbox plug-in of the Iris decoder, AV1 by dav1d
 #   gpu            tools/gpu/build.sh: the user space of the GPU -- Mesa's Turnip for the Adreno 732 and the Metal plug-in
 #                  over Metal on Vulkan -- into IOS/obj, for the default's gpu=1 metal=1 metal_m2v=1 (build/gpu: its work)
+#   trollstore      tools/trollstore/build.sh: TrollStore, the application installer, and its root helper -- TrollStore.app, which
+#                  the system image puts in /Applications, trollstorehelper, which the small image puts in /hakios/bin -- into
+#                  IOS/obj (build/trollstore: its work)
 #   small          the tablet's firmware as /fw, and darwin/userland/root26-darwin.sh: IOS/root26-darwin.apfs (/hakios),
 #                  with jobs26 and stage0 for the system image; once more where IOS/extra has the camera resources
 #   system         darwin/tools/mkimage26.py --prune, and --shaders where the small image carries the Metal plug-in (the
@@ -34,7 +37,7 @@
 #                  IOS/extra/cmcapture for the small image (then `small' once more)
 #   boot           tools/boot-image.py: build/image/boot.img and build/image/u880.payload (SECS, BOOT_ARGS)
 #
-#   tools/ios-build.sh                 every step: unpack loader libraries gpu small system camera small boot
+#   tools/ios-build.sh                 every step: unpack loader libraries gpu trollstore small system camera small boot
 set -eo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BOARD=u880
@@ -66,7 +69,7 @@ if [ -z "${IOS:-}" ]; then
 fi
 export IOS HAKIOS_BOARD=$BOARD
 [ "${1:-}" != --dir ] || { echo "$IOS"; exit 0; }
-for step in ${*:-unpack loader libraries gpu small system camera small boot}; do
+for step in ${*:-unpack loader libraries gpu trollstore small system camera small boot}; do
 	case $step in
 	unpack)
 		[ -f "${IPSW:-}" ] || { echo "ios-build.sh: no IPSW (IPSW=FILE, or one under build/ipsw/)" >&2; exit 1; }
@@ -105,6 +108,10 @@ PY
 	gpu)
 		echo "== the GPU's user space"
 		bash "$REPO/tools/gpu/build.sh"
+		;;
+	trollstore)
+		echo "== TrollStore and its helper"
+		bash "$REPO/tools/trollstore/build.sh"
 		;;
 	small)
 		echo "== the small image"
@@ -146,6 +153,6 @@ PY
 		python3 "$REPO/tools/boot-image.py" --root "$IOS/root26-darwin.apfs" --uefi "$REPO/build/uefi" \
 			--defconfig phone_u880 --secs "${SECS:-900}" ${BOOT_ARGS:-}
 		;;
-	*) echo "ios-build.sh: no such step: $step (unpack | loader | libraries | gpu | small | system | camera | boot)" >&2; exit 2 ;;
+	*) echo "ios-build.sh: no such step: $step (unpack | loader | libraries | gpu | trollstore | small | system | camera | boot)" >&2; exit 2 ;;
 	esac
 done

@@ -6,8 +6,9 @@ storage ([docs/DESIGN.md](../docs/DESIGN.md), "The place of the system image").
 
 | File | What it is |
 | --- | --- |
-| `ios-build.sh` | The steps of the images, in the container (`docker/build.sh image [STEP...]`), for 27.2 as for 26.6.2 (`IPSW=FILE`; the unpacked IPSW under `build/ios27`, `build/ios26`: `--dir` says where): the IPSW unpacked, the loader, the libraries, the GPU's user space, the small image, the system image, the camera resources, the boot image |
+| `ios-build.sh` | The steps of the images, in the container (`docker/build.sh image [STEP...]`), for 27.2 as for 26.6.2 (`IPSW=FILE`; the unpacked IPSW under `build/ios27`, `build/ios26`: `--dir` says where): the IPSW unpacked, the loader, the libraries, the GPU's user space, TrollStore and its helper, the small image, the system image, the camera resources, the boot image |
 | `gpu/build.sh` | The user space of the GPU: Mesa's Turnip for the Adreno 732, and the tree's Metal plug-in over Metal on Vulkan (AdrenoMetal, metal2vulkan), each source at a named version with the port's patches beside it (`docker/build.sh gpu [STEP...]`) |
+| `trollstore/build.sh` | TrollStore, the application installer, and its root helper: iola1999's branch of TrollStore at the commit the script names, with the port's two patches beside it (`patches/`), built as the port's own programs are -- `TrollStore.app`, which the system image puts in `/Applications`, and `trollstorehelper`, which the small image puts in `/hakios/bin` -- into `build/ios27/obj` (`docker/build.sh image trollstore`, the step of `ios-build.sh`; its work under `build/trollstore/`) |
 | `rc.jobs` | What `/hakios/sbin/init` runs on the tablet after the small image's first lines: the lock screen's unlock, the tree's own list, and whether the network joined works end to end (the tree's `net_test fetch` of Apple's test page) |
 | `camera-resources.py` | The identity's camera resources off the system image (CMCapture.framework/J410: what needs an iPhone's ISP turned off), staged for the small image's /cmcapture |
 | `boot-image.py` | `boot.img` and `u880.payload` from the kernel, the loader, the firmware's three files, the small image and the device package: what `fastboot boot` starts and what the launcher sends before `oem run` |t boot` starts, and what the launcher sends over USB before `oem run` |
@@ -56,6 +57,36 @@ What a boot with `gpu=1 metal=1 metal_m2v=1` needs beside the kernel's driver, e
 
 The small image takes both from `build/ios27/obj/` (`root26-darwin.sh`: every library of it into `/hakios/lib`, `HakiosMetal` as
 `/hakios/lib/HakiosMetal.bundle`), and the system image links the bundle into `/System/Library/Extensions`, where Metal opens it.
+
+## trollstore/build.sh: TrollStore and its helper
+
+    docker/build.sh image trollstore        # every step: fetch helper app sign (tools/ios-build.sh's step `trollstore')
+    docker/build.sh run 'tools/trollstore/build.sh sign'     # one step alone, after a change to a patch or to the script
+
+TrollStore ([opa334/TrollStore](https://github.com/opa334/TrollStore), MIT; here [iola1999's branch](https://github.com/iola1999/TrollStore),
+which follows iPadOS 26 and keeps the first generation's interface, at the commit the script names) installs applications on the
+tablet itself from `.ipa` files: one opened in Files, shared to it, or given as `apple-magnifier://install?url=...`.  What it installs
+is a decrypted bundle -- an application as the App Store delivers it is encrypted for FairPlay, which is not here
+([docs/DESIGN.md](../docs/DESIGN.md), "Applications installed on the tablet itself").  Nothing of its source is kept here: the step
+`fetch` takes the commit alone from GitHub (`TS_URL=` names another place, a mirror or a checkout on the build machine, for a network
+that does not reach GitHub) and lays the port's two patches on it by `git apply` -- one makes it compile with the container's clang,
+the other has an installed application registered with 27.2's LaunchServices, whose `registerApplicationDictionary:` answers NO: its
+databases are built anew instead.  Each step is made again only when what it is made of changed.
+
+| Step | What comes out |
+| --- | --- |
+| `fetch` | `build/trollstore/TrollStore`: the source at the commit, with the patches |
+| `helper` | `build/trollstore/out/trollstorehelper`: the root helper, as the compiler made it |
+| `app` | `build/trollstore/out/TrollStore.app`: the application with its resources, as the compiler made it |
+| `sign` | `build/ios27/obj/trollstorehelper` and `build/ios27/obj/TrollStore.app`, a copy of the helper in it: both through `pac_strip`, then `ldid` with TrollStore's own entitlements -- the two binaries the tablet ran on 2026-12-23, byte for byte |
+
+The images take them from there: the system image puts `TrollStore.app` in `/Applications`, a system application (the tree's
+`darwin/tools/mkimage26.py`), where LaunchServices finds the system's applications when it builds its databases; the small image puts
+the helper in `/hakios/bin`, signed ad hoc as every Mach-O of it (the tree's `darwin/userland/root26-darwin.sh`), for a job list or a
+shell as root -- 49152 bytes more in the small image, and so in the payload, which has 1.2 MB to spare.  TrollStore starts the helper itself when it has work
+for it: the copy in its own bundle, as root through a persona spawn (`Shared/TSUtil.m`: `spawnRoot`; its entitlement
+`com.apple.private.persona-mgmt`, which the kernel reads from the signature).  It has no launchd job of its own, and none is made for
+it: the reference port has one for a bundle in a directory LaunchServices does not scan, and its command reads paths of that port's.
 
 ## boot-image.py
 

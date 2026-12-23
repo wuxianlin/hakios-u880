@@ -171,6 +171,7 @@ jobs:
           df -h /repo 2>/dev/null || df -h /
           docker/build.sh image loader libraries gpu
           rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under build/ios27/obj
+          docker/build.sh image trollstore  # TrollStore and its helper (2.6 MB of source under build/trollstore)
           docker/build.sh image small
           D=$(tools/ios-build.sh --dir)
           rm -rf "$D/cryptex/os/System/Library/Caches/com.apple.dyld"   # the dyld cache as Apple packed it (7 GB): the
@@ -187,6 +188,12 @@ jobs:
           # (the image's files are compressed in it: what only a program of it carries is read out with the tree's reader)
           python3 build/hakios-xnu-kernel/tools/apfs/apfs.py cat "$R" /bin/apps | strings -a | grep -q hakios-tablet-fw || { echo "--- the small image's apps has not the archive's device"; exit 1; }
           strings -a "$P" | grep -q iPad16,1 || { echo "--- the payload's loader has not the identity (the loader step wants the IPSW's device tree)"; exit 1; }
+          # TrollStore: the application in the system volume's /Applications, the helper in the small image's /hakios/bin (the files
+          # are compressed in the images: read with the tree's reader)
+          A=build/hakios-xnu-kernel/tools/apfs/apfs.py
+          python3 $A ls "$S" /Applications | grep -q TrollStore.app || { echo "--- the system image has not /Applications/TrollStore.app"; exit 1; }
+          python3 $A cat "$S" /Applications/TrollStore.app/Info.plist | grep -q com.opa334.TrollStore || { echo "--- /Applications/TrollStore.app is not TrollStore's"; exit 1; }
+          python3 $A ls "$R" /bin | grep -q trollstorehelper || { echo "--- the small image has not /hakios/bin/trollstorehelper"; exit 1; }
           test -f build/image/small-usb || { echo "--- no small-usb: the kernel and the small image would not be sent"; exit 1; }
           echo "the images carry what a boot is made of"
 

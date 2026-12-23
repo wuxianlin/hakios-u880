@@ -1,0 +1,84 @@
+diff --git a/RootHelper/uicache.h b/RootHelper/uicache.h
+index 9c53206..3b7f22c 100644
+--- a/RootHelper/uicache.h
++++ b/RootHelper/uicache.h
+@@ -3,5 +3,6 @@
+ 
+ extern void fixPermissionsOfAppBundle(NSString *appBundlePath);
+ extern bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem);
++bool rebuildApplicationDatabases(void);
+ extern int ensureTrollStoreInstalled(void);
+ extern void listInstalledApps(void);
+diff --git a/RootHelper/uicache.m b/RootHelper/uicache.m
+index b0b30ea..fd801b9 100644
+--- a/RootHelper/uicache.m
++++ b/RootHelper/uicache.m
+@@ -1,4 +1,5 @@
+ #import <Foundation/Foundation.h>
++#import <objc/message.h>
+ #import <CoreServices/CoreServices.h>
+ #import "CoreServices.h"
+ #import <objc/runtime.h>
+@@ -86,6 +87,20 @@ NSDictionary *constructEnvironmentVariablesForContainerPath(NSString *containerP
+ 	};
+ }
+ 
++// iPadOS 27.2 (hakios-u880, 2026-12-23, runs 887 to 897): -[LSApplicationWorkspace registerApplicationDictionary:] answers NO of
++// every shape and unregisterApplication: knows no application; what makes LaunchServices see a bundle is the building of its
++// databases anew -- what uicache -u asks for --, which looks at every bundle where the system keeps applications
++bool rebuildApplicationDatabases(void)
++{
++	LSApplicationWorkspace *workspace = [LSApplicationWorkspace defaultWorkspace];
++	SEL selector = NSSelectorFromString(@"_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:");
++
++	if (![workspace respondsToSelector:selector]) {
++		return false;
++	}
++	return ((BOOL (*)(id, SEL, BOOL, BOOL, BOOL))objc_msgSend)(workspace, selector, YES, YES, YES);
++}
++
+ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
+ 	if (!path) return false;
+ 
+@@ -246,7 +261,7 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
+ 		}
+ 		[dictToRegister setObject:bundlePlugins forKey:@"_LSBundlePlugins"];
+ 
+-		if (![workspace registerApplicationDictionary:dictToRegister]) {
++		if (![workspace registerApplicationDictionary:dictToRegister] && !rebuildApplicationDatabases()) {
+ 			NSLog(@"Error: Unable to register %@", path);
+ 			NSLog(@"Used dictionary: {");
+ 			[dictToRegister enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSObject *obj, BOOL *stop) {
+@@ -258,8 +273,8 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
+ 	} else {
+ 		NSURL *url = [NSURL fileURLWithPath:path];
+ 		if (![workspace unregisterApplication:url]) {
+-			NSLog(@"Error: Unable to unregister %@", path);
+-			return false;
++			// (the databases are built anew by whoever takes the bundle away, once it is gone: uninstallApp)
++			NSLog(@"LaunchServices does not unregister %@ itself: its databases are built anew once the bundle is gone", path);
+ 		}
+ 	}
+ 	notify_post("com.apple.LaunchServices.ApplicationsChanged");
+diff --git a/RootHelper/uninstall.m b/RootHelper/uninstall.m
+index 0460631..0779a74 100644
+--- a/RootHelper/uninstall.m
++++ b/RootHelper/uninstall.m
+@@ -108,6 +108,7 @@ int uninstallApp(NSString *appPath, NSString *appId, BOOL useCustomMethod)
+ 		if (!tsRemoveItemIfPresent(fm, bundleContainerURL, &rmErr)) {
+ 			return 1;
+ 		}
++		rebuildApplicationDatabases();
+ 		cleanRestrictions();
+ 		notify_post("com.apple.LaunchServices.ApplicationsChanged");
+ 		notify_post("com.annibale.var_save");
+@@ -158,6 +159,9 @@ int uninstallApp(NSString *appPath, NSString *appId, BOOL useCustomMethod)
+ 		}
+ 		NSURL *bundleContainerURL = [NSURL fileURLWithPath:[resolvedAppPath stringByDeletingLastPathComponent]];
+ 		appUninstalled = tsRemoveItemIfPresent(fm, bundleContainerURL, &rmErr);
++		if (appUninstalled) {
++			rebuildApplicationDatabases();
++		}
+ 	}
+ 
+ 	if (!appUninstalled) {

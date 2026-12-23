@@ -8,7 +8,7 @@
 #   docker/build.sh check       make check: the tree's own checks and host tests
 #   docker/build.sh image [STEP...]
 #                                the images of a boot (tools/ios-build.sh, in the container): unpack loader libraries gpu
-#                                small system camera small boot, or the steps named
+#                                trollstore small system camera small boot, or the steps named
 #   docker/build.sh gpu [STEP...] the user space of the GPU (tools/gpu/build.sh, in the container): compiler turnip m2v metal
 #   docker/build.sh run CMD...  anything else, at /repo with the environment set
 set -e

@@ -3,6 +3,43 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **TrollStore, the application installer, in the images (2026-12-23, the Alldocube U880, runs 932 to 940).**  An application of the
+  user's comes in by the launcher ("The user's applications, taken into the system at every boot", below): with the
+  computer, before the boot.  To install one on the tablet itself, from
+  its own screen, the images carry TrollStore ([opa334/TrollStore](https://github.com/opa334/TrollStore), MIT -- here
+  [iola1999's branch](https://github.com/iola1999/TrollStore), which follows iPadOS 26 and keeps the first generation's interface, at
+  the commit `tools/trollstore/build.sh` names, with two patches of the port's beside it: one makes it compile with the container's
+  clang, "initializer element is not a compile-time constant" on a dictionary literal; the other has an installed application registered
+  with 27.2's LaunchServices, whose `registerApplicationDictionary:` answers NO, so its databases are built anew instead, as
+  `/hakios/bin/apps` has it).  It is built of this repository as the port's own programs are (`tools/trollstore/build.sh`: fetch,
+  helper, app, sign; `tools/ios-build.sh`'s step `trollstore`, after `gpu`): `TrollStore.app` goes into the system volume's
+  `/Applications` (`darwin/tools/mkimage26.py`), where LaunchServices finds the system's applications when it builds its databases, and
+  its root helper `trollstorehelper` into the small image's `/hakios/bin` (`darwin/userland/root26-darwin.sh`: 49152 bytes more, of
+  the 1.2 MB the payload has to spare), for a job or a shell as root.  A copy of the helper is in TrollStore's own bundle, and that is
+  the one it starts when it has work for it -- as root by a persona spawn (`Shared/TSUtil.m`: `spawnRoot`, with the entitlement
+  `com.apple.private.persona-mgmt`, which the kernel's patch asks no persona of and allows to a task whose signature says it).  It has
+  no launchd job of its own, and none is made for it: the reference port's is for a bundle in a directory LaunchServices does not scan,
+  and its command reads two paths of that port's.  What it installs is a decrypted bundle: an `.ipa` opened in Files and shared to it,
+  or given as `apple-magnifier://install?url=...`.  An application as the App Store delivers it is encrypted for FairPlay, which runs
+  only where Apple's FairPlay kexts are, and the reference port's conclusion stands: neither Apple's FairPlay nor the App Store's own
+  login is to be reproduced.  The licences of what a release carries that is not its own are in NOTICE.md.
+  Seen.  Run 932: the helper from a job as root, `/hakios/bin/trollstorehelper install`, "[installApp] replacing existing app with new
+  version", returning 0 after 21 s.  Run 933: the kernel's answer to the persona spawn, asked by a program of ours -- mobile, with that
+  entitlement: its child uid 0.  Those runs and 935 to 938 opened a copy the launcher's archive had taken in as a user's application
+  (a build of the morning, the same bundle identifier, at a container's path), not the system's own: LaunchServices answered the
+  identifier with it.  That was seen in 939, where the archive no longer carried it: `apps` took it out at the boot, and the list said
+  `com.opa334.TrollStore  TrollStore  System  /Applications/TrollStore.app`; `apps open` started it from there (`ps`:
+  /Applications/TrollStore.app/TrollStore).  Launched by the URL, TrollStore fetches the `.ipa` (the host's server saw it every time)
+  and asks first -- an alert with the application's name, identifier, version, size and capabilities, "Cancel" and "Install" (its
+  setting "Show Install Confirmation Alert", 0 by default: always).  A job's touch did not answer that alert in 938 to 940 -- a tap of
+  60 ms at 12 s; taps at 20, 30 and 40 s; presses of 300 ms and of 1200 ms; a touch still for 150 ms with its samples --, where the
+  same touches work on a button of an application (run 912); whether a finger's does was not seen: the owner's to try.  The setting
+  answers it for a job: with `installAlertConfiguration` 2 in TrollStore's defaults -- the suite named by a path under its home
+  (main.m: `trollStoreUserDefaults`), the data container MobileContainerManager made for it as a system application's, under
+  /private/var/mobile/Containers/Data/Application --, written as mobile through cfprefsd, the same URL again in 940 installed without a
+  question: TrollStore started the helper in its own bundle as root, and 45 s later the helper's list had `org.hakios.tabtest2
+  /private/var/containers/Bundle/Application/.../TabTest2.app`, `apps list` had it as User, and `apps open` started it (FrontBoard:
+  1; the picture at the end of the run: its window on the panel).
 - **The second application no longer ends backboardd where CoreAnimation draws with its software renderer (2026-12-23, the
   Alldocube U880, runs 913 to 927).**  Where the window server has no Metal renderer -- a boot with gpu=0, or an image without
   the Metal plug-in: the local builds of runs 913 to 926 had lost it, which was not seen until 927 --, a second application
