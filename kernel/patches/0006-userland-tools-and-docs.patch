@@ -887,7 +887,7 @@ index cc12c1f397f7abc0044398ac63647fe79e22c299..faa512f6c1099dd4c85872d667cf390c
      if not os.access(PACSTRIP, os.X_OK):
          sys.exit(f'fips26: no pacstrip at {PACSTRIP} (darwin/userland/env.sh builds it; or PACSTRIP=FILE)')
 diff --git a/darwin/tools/mkimage26.py b/darwin/tools/mkimage26.py
-index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..fc7332585dc9fb363304ba18fe4cefe844351a35 100644
+index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..2a09f1b97e1bdc617f8e3de39b8d70e24b887bd9 100644
 --- a/darwin/tools/mkimage26.py
 +++ b/darwin/tools/mkimage26.py
 @@ -3,7 +3,7 @@
@@ -1104,7 +1104,22 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..fc7332585dc9fb363304ba18fe4cefe8
      # launchd: ours first (stage0), Apple's as launchd.darwin
      os.replace(os.path.join(WORK, 'sbin/launchd'), os.path.join(WORK, 'sbin/launchd.darwin'))
      shutil.copy2(STAGE0, os.path.join(WORK, 'sbin/launchd'))
-@@ -586,6 +673,7 @@ def main():
+@@ -550,6 +637,14 @@ def main():
+     if not os.path.lexists(plugin):
+         os.makedirs(os.path.dirname(plugin), exist_ok=True)
+         os.symlink('/hakios/lib/HakiosMetal.bundle', plugin)
++    # ... and the port's other one (tools/gpu/native-metal in the port's repository), on the system volume itself where it
++    # was built ($OBJ/NativeAdrenoMetal.bundle): the small image has no room for both of them -- with it its payload was
++    # 68760840 bytes, and the loader takes 66060288 over USB --.  The kernel's boot-arg metal_plugin= names the one Metal
++    # is sent to
++    plugin = os.path.join(WORK, 'System/Library/Extensions/NativeAdrenoMetal.bundle')
++    built = os.path.join(OBJ, 'NativeAdrenoMetal.bundle')
++    if not os.path.lexists(plugin) and os.path.isdir(built):
++        shutil.copytree(built, plugin)
+     # the jobs are ours (/hakios/LaunchDaemons, from mkjobs.py), as on 16.5: Apple's own lists go
+     for rel in ('System/Library/NanoLaunchDaemons', 'System/Library/LaunchAngels', 'System/Library/xpc/launchd.plist'):
+         path = os.path.join(WORK, rel)
+@@ -586,6 +681,7 @@ def main():
      if not minimal:
          package_prefix()
          modem_firmware()
@@ -1112,7 +1127,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..fc7332585dc9fb363304ba18fe4cefe8
      for name in sorted(os.listdir(CACHE)):
          if name.endswith(('.symbols', '.atlas')):
              continue
-@@ -609,15 +697,23 @@ def main():
+@@ -609,15 +705,23 @@ def main():
              print(f'mkimage26: sapd + SAP cache placed at /usr/local/sapd (from {sapd_dir})')
          else:
              print(f'mkimage26: SAPD_DIR={sapd_dir} has no sapd-ios/sap-cache; sapd left out', file=sys.stderr)
@@ -1493,7 +1508,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..abd9c5e7631317bea7833ed534e55eb528c88108 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..773e1e6a4a9f1b9eb51c34737605fc089f683445 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1563,7 +1578,19 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..abd9c5e7631317bea7833ed534e55eb5
  /hakios/lib/libhakios-tweaks.dylib Preferences
  /hakios/lib/libhakios-app.dylib Sileo
  CONF
-@@ -508,7 +532,9 @@ fi
+@@ -245,6 +269,11 @@ if [ -f "$OBJ/HakiosMetal" ]; then
+ 	cp "$IOS_REPO/components/metal/plugin/plugin/HakiosMetal.plist" "$T/lib/HakiosMetal.bundle/Info.plist"
+ 	echo "  the Metal plug-in: lib/HakiosMetal.bundle"
+ fi
++# NativeMetal, the port's other Metal plug-in (the port's repository, tools/gpu/native-metal: UniXNU's native Metal driver
++# for the Adreno), is not carried here: with both plug-ins the small image's payload is more than the loader takes over USB
++# (68760840 bytes against 66060288).  mkimage26.py puts $OBJ/NativeAdrenoMetal.bundle, when it was built, onto the system
++# volume itself, as /System/Library/Extensions/NativeAdrenoMetal.bundle, where Metal opens it when the kernel names it
++# (boot-arg metal=1 metal_plugin=NativeAdrenoMetal)
+ 
+ # mkjobs.py looks for the cryptexes beside the root filesystem, as ios165/ has them
+ S=$IOS/jobsrc
+@@ -508,7 +537,9 @@ fi
  if [ -n "${SIGNIN:-}" ]; then
  	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
  fi
@@ -1574,7 +1601,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..abd9c5e7631317bea7833ed534e55eb5
  python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
  import pathlib, plistlib, sys
  conf, root = map(pathlib.Path, sys.argv[1:])
-@@ -523,16 +549,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
+@@ -523,16 +554,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
  # (none found is a root file system that is not there: an image without the status bar in any application)
  if not names:
      raise SystemExit(f'root26-darwin.sh: no applications in {root}/Applications: @apps would name none')
@@ -1592,7 +1619,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..abd9c5e7631317bea7833ed534e55eb5
  PY
  # SETTINGS_NUDE=1: Preferences gets none of our injected libraries, to tell a white Settings screen that is
  # our doing from one that is the system's. Done after @apps is expanded, so it strips the explicit name too.
-@@ -600,6 +619,11 @@ fi
+@@ -600,6 +624,11 @@ fi
  # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
  # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
  # an image of megabytes: said here, and the image is then readable by its owner alone.

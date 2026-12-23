@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.blu-sharky.NativeAdrenoMetal</string>
+	<key>CFBundleName</key>
+	<string>NativeAdrenoMetal</string>
+	<key>CFBundleExecutable</key>
+	<string>NativeAdrenoMetal</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>iPhoneOS</string>
+	</array>
+	<!-- the identifier and the class name are UniXNU/NativeMetal's own (its build-native-metal-plugin.py writes the same) -->
+	<key>NSPrincipalClass</key>
+	<string>NativeAdrenoMetalDevice</string>
+	<!-- the kernel names this class to Metal with boot-arg metal=1 metal_plugin=NativeAdrenoMetal (IOAcceleratorES) -->
+</dict>
+</plist>
