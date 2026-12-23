@@ -168,10 +168,10 @@ what is taken from elsewhere is at a pin and proven as it is taken (NativeMetal'
 git's tree of the commit it is of, since its mirror writes it anew each time).  Its bundle lives on the system volume
 itself, `/System/Library/Extensions/NativeAdrenoMetal.bundle` (the tree's `darwin/tools/mkimage26.py`), not in the
 small image with HakiosMetal's: the payload over USB has no room for both.  It is in an image, and in a release, only
-where `gpu native` was asked for before the system image was made.  Seen on the tablet, 2026-12-23: a device through
-Metal's own discovery, the GPU's copy of a buffer as the first submission, a render pass's clear read back right, a
-compute library compiled from source at run time and run, a frame at the panel's size cleared and put on the panel.  Not
-seen: a draw's pixels, the system's own drawing on it.
+where `gpu native` was asked for before the system image was made.  Seen on the tablet, 2026-12-23 and 24: a device
+through Metal's own discovery, the GPU's copy of a buffer as the first submission, a render pass's clear read back right, a
+compute library compiled from source at run time and run, a triangle drawn from source where the geometry puts it, a frame at
+the panel's size cleared and put on the panel.  Not seen: the system's own drawing on it.
 
 **The home screen's icons**: with 26.6.2's system volume SpringBoard begun by the boot asked for them while the system was
 still at its start's work and kept a placeholder for every one it was not given in time -- all of them on a first boot, nine

@@ -3,7 +3,7 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
-- **NativeMetal, the other Metal driver, asked for by name (2026-12-23 and 24, the Alldocube U880, runs 927 to 934, 941, 942, 944).**
+- **NativeMetal, the other Metal driver, asked for by name (2026-12-23 and 24, the Alldocube U880, runs 927 to 946).**  A
   Metal driver written for the Adreno itself, UniXNU's ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal),
   BSD-2-Clause-Patent, at the commit `tools/gpu/native-metal/build.sh` names, with four patches of the port's beside it and its
   files over them): Apple's AIR, made of the shader source by Apple's own compiler service, to the Adreno's shaders by Mesa's
@@ -51,7 +51,19 @@ changelog is no feature), newest last as they were.
   by signal 11 in Metal's own code (a load from a second argument that was no pointer: 0x30), under two frames of nmtest's: not
   read yet.  `nmtest --only=6`, a frame at the panel's size: an IOSurface-backed texture of 1488x2266 (the kernel given the
   IOSurface by its ID), cleared to green in 17.7 ms, the pixel right by getBytes: and in the IOSurface's own memory, and the
-  picture put on the panel by the kernel's copy.  Not yet: a draw's pixels, the system's own drawing on NativeMetal.
+  picture put on the panel by the kernel's copy.
+  Both faults of step 5 in 944 were the test's own: the centre pixel of its first triangle lay exactly on the triangle's edge (a
+  rasterizer leaves a pixel-centre on the line to the clear: not a fair pixel to ask for), and the line after gave TEX - 1, 63, to
+  a %s of printf, which ended the process in libc's strlen -- under frames that read as the cache's, and so were taken for
+  Metal's.  Mended: a triangle of a third of the square, the count of its pixels said first, say() declared printf's so that
+  the compiler checks every call, and --vs=1 (the vertex function holds the positions itself: a vertex fetch from a vertex
+  shader apart).  Run 945: "768 pixels the triangle's red, 3328 the clear's blue, 0 other; the red from (8, 17) to (55, 47)" --
+  as the geometry puts them --, with the positions read from a buffer and with linear textures alike; its eight pixels of
+  orientation were asked on the axis, where the triangle is the triangle's at both ends: mended to be asked left of it.  Run
+  946: every step PASS -- the device, the copy (10.3 ms), the clear (1.7 ms), the compute (the library in 5018 ms, its 4096 values
+  right), the draw (the library in 15 ms, the pipeline in 4 ms, the triangle in 0.7 ms: 768 pixels, "drawn as Metal has it up:
+  its base below its apex"), and, asked again by name, the positions held by the vertex function (the library in 93 ms, the
+  same 768 pixels), linear textures (the same), and the frame on the panel.  Not yet: the system's own drawing on NativeMetal.
 - **TrollStore, the application installer, in the images (2026-12-23, the Alldocube U880, runs 932 to 940).**  An application of the
   user's comes in by the launcher ("The user's applications, taken into the system at every boot", below): with the
   computer, before the boot.  To install one on the tablet itself, from

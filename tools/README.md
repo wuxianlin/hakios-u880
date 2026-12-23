@@ -134,8 +134,9 @@ Seen on the tablet, 2026-12-23 and 24 (docs/CHANGELOG.md has it run by run): a d
 runs 927 to 931 had been answered nil, for the transport looked for the GPU's service through a port of nobody's where IOKit takes its
 default); the GPU's copy of a buffer as the first submission, and a render pass's clear read back right (941, 942); a library from source
 refused by the compiler for the `-std` that the compat header's guess of a language version made, mended (944: a compute library
-compiled in 6 s, 4096 threads run, their values right; a frame at the panel's size cleared and put on the panel).  Not yet: a draw's
-pixels (the triangle of the test drew nothing in 944), the system's own drawing on it.
+compiled in 6 s, 4096 threads run, their values right; a frame at the panel's size cleared and put on the panel; 945 and 946: a
+triangle drawn from source, its 768 pixels where the geometry puts them and the right way up -- the positions read from a buffer or
+held by the vertex function, either texture layout: every step of `nmtest` passes).  Not yet: the system's own drawing on it.
 
 ## boot-image.py
 

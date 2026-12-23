@@ -1,5 +1,5 @@
 /*
- * nmtest [--frame] [--only=N] [--linear] [--timeout=S] [--hold=S]
+ * nmtest [--frame] [--only=N] [--linear] [--vs=N] [--timeout=S] [--hold=S]
  *
  * The Adreno 732 of the Alldocube U880 drawing through NativeMetal (the port's tools/gpu/native-metal), step by step,
  * each step said on stderr as it ends: "nmtest: PASS <step>: ..." or "nmtest: FAIL <step>: <what Metal answered>", and a
@@ -26,9 +26,9 @@
  *   4  a compute pipeline from source: newLibraryWithSource: (the first use of the compiler at run time on the tablet:
  *      Apple's Metal front end makes AIR of the source, the bundle's Mesa makes ir3 of the AIR: seconds, or minutes on
  *      the first run), the pipeline state, a dispatch that writes one value a thread, and the values read back.
- *   5  a render pipeline from source: a vertex and a fragment function, a triangle in the middle of the 64x64 texture
- *      in a constant colour over a clear of another, and the picture read back: the centre is the colour, the corners
- *      the clear, and how many pixels are each.
+ *   5  a render pipeline from source: a vertex and a fragment function, a triangle -- a third of the 64x64 texture --
+ *      in a constant colour over a clear of another, and the picture read back: how many pixels are each and where the
+ *      triangle's are (said first), the corners the clear, and four pixels on the triangle's axis its colour.
  *   6  (--frame) a frame at the panel's size: an IOSurface-backed texture 1488x2266 BGRA8 (IOSurfaceCreate, then
  *      newTextureWithDescriptor:iosurface:plane:: the plug-in's BO_IMPORT, which gives the kernel the
  *      IOSurface by its ID -- HAKIOS_SURFACE -- and keeps its "drawn" mark), a clear of a whole colour, the pixel read
@@ -52,6 +52,7 @@
  *                and said PASS: a step asked for and not run is a FAIL now)
  *   --linear     textures with allowGPUOptimizedContents = NO (linear, as an IOSurface's): the steps 3 and 5 against
  *                another layout of a render target
+ *   --vs=1       step 5's vertex function holds the three positions itself, instead of reading them from a buffer
  *   --timeout=S  a GPU wait's bound (60)
  *   --hold=S     how long the picture of --frame stays before nmtest ends (10)
  */
@@ -82,6 +83,7 @@ struct hakios_show {
 };
 
 static BOOL opt_frame = NO, opt_linear = NO;
+static int opt_vs = 0;		/* --vs: the vertex function's kind (step 5) */
 static int opt_only = 0;
 static double opt_timeout = 60.0, opt_hold = 10.0;
 static const double compile_timeout = 900.0;
@@ -90,6 +92,9 @@ static const char *failedName;
 static BOOL shown = NO;		/* --frame: the panel has the picture */
 static id<MTLCommandQueue> g_queue;	/* made in step 2: the steps after draw through it */
 
+/* printf's conversions alone (an object as its UTF-8 string), and the compiler holds every call's arguments to its
+ * format: a misordered list gave an integer to a %s in 944 (__platform_strlen(0x3f): signal 11). */
+__attribute__((format(printf, 1, 2)))
 static void
 say(const char *fmt, ...)
 {
@@ -554,24 +559,60 @@ step4(id<MTLDevice> device, id<MTLCommandQueue> queue)
 	return ok(4, "compute", nil);
 }
 
-/* Step 5: a render pipeline from source, a triangle, and the picture. */
+/* Step 5: a render pipeline from source, a triangle, and the picture.
+ *
+ * The triangle is (-0.75, -0.5), (0.75, -0.5), (0, 0.5): a third of the square, about 768 of the 4096 pixels -- the edges'
+ * own pixels are the rasterizer's to take or leave (a half-pixel's band along 128 pixels of edge) --, and it has the same
+ * rows either way up (NDC -0.5 to 0.5: rows 16 to 48). The pixels asked for are left of its axis (x = 22 and 23: NDC -0.30
+ * and -0.27), a fourth of the way from its base (rows 39, 40) and from its apex (rows 23, 24): there the triangle is 35
+ * pixels wide at the base's rows and 6 at the apex's, so as Metal has it up (row 0 at the top, NDC y = +1) the lower four are
+ * the triangle's and the upper four the clear's, and the other way about if it were drawn the other way up. (Run 945 asked
+ * for the axis itself, x = 0: the triangle's at both ends, whichever way up: 4 and 4. The first nmtest asked for the
+ * centre pixel of a triangle whose hypotenuse went exactly through that pixel's centre -- not a fair pixel: run 944 found
+ * it the clear's, and the process died before it said how many pixels were the triangle's: the line after gave an integer,
+ * TEX - 1 = 0x3f, to a %s of printf.) The count is said first now, and where the triangle's pixels are.
+ *
+ * --vs=1: the vertex function holds the three positions itself (a constant array), instead of reading them from the
+ * buffer at buffer(0): tells a vertex fetch from a vertex shader apart, if nothing is drawn.
+ */
 static BOOL
 step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 {
-	static NSString *const source = @"#include <metal_stdlib>\n"
-	    "using namespace metal;\n"
-	    "vertex float4 nm_vertex(uint vid [[vertex_id]], constant float2 *positions [[buffer(0)]])\n"
-	    "{\n"
-	    "    return float4(positions[vid], 0.0, 1.0);\n"
-	    "}\n"
-	    "fragment float4 nm_fragment()\n"
-	    "{\n"
-	    "    return float4(1.0, 0.0, 0.0, 1.0);\n"
-	    "}\n";
-	/* a triangle of the lower-left half of the square round the centre: the centre pixel is in it, the corners are not */
-	const float positions[3][2] = { { -0.5f, -0.5f }, { 0.5f, -0.5f }, { -0.5f, 0.5f } };
+	static NSString *const sourceOf[] = {
+		/* 0: the positions in a buffer, as an app's vertex function usually reads them */
+		@"#include <metal_stdlib>\n"
+		"using namespace metal;\n"
+		"vertex float4 nm_vertex(uint vid [[vertex_id]], constant float2 *positions [[buffer(0)]])\n"
+		"{\n"
+		"    return float4(positions[vid], 0.0, 1.0);\n"
+		"}\n"
+		"fragment float4 nm_fragment()\n"
+		"{\n"
+		"    return float4(1.0, 0.0, 0.0, 1.0);\n"
+		"}\n",
+		/* 1: the positions in the shader */
+		@"#include <metal_stdlib>\n"
+		"using namespace metal;\n"
+		"constant float2 nm_positions[3] = { float2(-0.75, -0.5), float2(0.75, -0.5), float2(0.0, 0.5) };\n"
+		"vertex float4 nm_vertex(uint vid [[vertex_id]])\n"
+		"{\n"
+		"    return float4(nm_positions[vid], 0.0, 1.0);\n"
+		"}\n"
+		"fragment float4 nm_fragment()\n"
+		"{\n"
+		"    return float4(1.0, 0.0, 0.0, 1.0);\n"
+		"}\n",
+	};
+	/* in NDC, for the buffer: A, B, C */
+	const float positions[3][2] = { { -0.75f, -0.5f }, { 0.75f, -0.5f }, { 0.0f, 0.5f } };
 	const MTLClearColor colour = MTLClearColorMake(0.0, 0.0, 1.0, 1.0);
 	const uint8_t clearBgra[4] = { 255, 0, 0, 255 }, redBgra[4] = { 0, 0, 255, 255 };
+	const NSUInteger wantRed = 768;		/* the triangle's area, 0.75 of NDC's 4, in pixels of 1/32 a side */
+	/* the columns a third of the way in from the left edge (NDC x = -0.3 and -0.27: 22, 23) and the rows a fourth of the way
+	 * from the base as Metal has it up (NDC y = -0.25: rows 39, 40) and from the apex (NDC y = +0.25: rows 23, 24): there the
+	 * triangle is 35 pixels wide at the base's rows and 6 at the apex's, so these are the triangle's below and the clear's above
+	 * (run 945: on the axis itself both ends are the triangle's) */
+	const NSUInteger side[2] = { 22, 23 }, low[2] = { 39, 40 }, high[2] = { 23, 24 };
 	id<MTLLibrary> library;
 	MTLRenderPipelineDescriptor *descriptor;
 	id<MTLRenderPipelineState> pso;
@@ -581,16 +622,19 @@ step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 	id<MTLCommandBuffer> cb;
 	id<MTLRenderCommandEncoder> enc;
 	uint8_t *picture;
-	uint8_t bgra[4];
-	NSUInteger x, y, red = 0, blue = 0, other = 0;
+	NSUInteger x, y, red = 0, blue = 0, other = 0, redLow = 0, redHigh = 0;
+	NSUInteger minX = TEX, minY = TEX, maxX = 0, maxY = 0;
 	double ms, psoMs;
 	NSString *why = nil;
 
-	library = compile(device, source, @"a vertex and a fragment function", &ms, &why);
+#define AT(px, py) bgraText(picture + ((py) * TEX + (px)) * 4).UTF8String
+#define ISRED(px, py) (memcmp(picture + ((py) * TEX + (px)) * 4, redBgra, 4) == 0)
+#define ISBLUE(px, py) (memcmp(picture + ((py) * TEX + (px)) * 4, clearBgra, 4) == 0)
+	library = compile(device, sourceOf[opt_vs], @"a vertex and a fragment function", &ms, &why);
 	if (library == nil) {
 		return ok(5, "a draw", why);
 	}
-	say("  the library compiled from source in %.0f ms", ms);
+	say("  the library compiled from source in %.0f ms%s", ms, opt_vs ? " (the vertex function holds the positions)" : "");
 	descriptor = [[MTLRenderPipelineDescriptor alloc] init];
 	descriptor.vertexFunction = [library newFunctionWithName:@"nm_vertex"];
 	descriptor.fragmentFunction = [library newFunctionWithName:@"nm_fragment"];
@@ -621,7 +665,9 @@ step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 		return ok(5, "a draw", @"no render command encoder");
 	}
 	[enc setRenderPipelineState:pso];
-	[enc setVertexBuffer:vertices offset:0 atIndex:0];
+	if (opt_vs == 0) {
+		[enc setVertexBuffer:vertices offset:0 atIndex:0];
+	}
 	[enc setViewport:(MTLViewport) { 0, 0, TEX, TEX, 0, 1 }];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[enc endEncoding];
@@ -632,7 +678,8 @@ step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 	}
 	say("  a triangle of three vertices drawn over a clear of blue: %.1f ms from commit to done", ms);
 
-	/* the picture, all of it: every pixel either the triangle's red, the clear's blue, or other */
+	/* the picture, all of it: every pixel either the triangle's red, the clear's blue, or other; and where the red is
+	 * (said first: it is what tells a triangle drawn from one that is not) */
 	picture = malloc(TEX * TEX * 4);
 	if (picture == NULL) {
 		return ok(5, "a draw", @"no memory for the picture");
@@ -645,6 +692,10 @@ step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 
 			if (memcmp(p, redBgra, 4) == 0) {
 				red++;
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
 			} else if (memcmp(p, clearBgra, 4) == 0) {
 				blue++;
 			} else {
@@ -652,23 +703,59 @@ step5(id<MTLDevice> device, id<MTLCommandQueue> queue)
 			}
 		}
 	}
-	memcpy(bgra, picture + (32 * TEX + 32) * 4, 4);
-	say("  the pixel (32, 32): %s (want B 0 G 0 R 255 A 255)", bgraText(bgra).UTF8String);
-	say("  the corners: (0, 0) %s   (%d, 0) %s   (0, %d) %s   (%d, %d) %s (want B 255 G 0 R 0 A 255)",
-	    bgraText(picture).UTF8String, bgraText(picture + (TEX - 1) * 4).UTF8String, TEX - 1,
-	    bgraText(picture + ((TEX - 1) * TEX) * 4).UTF8String, TEX - 1, TEX - 1,
-	    bgraText(picture + ((TEX - 1) * TEX + TEX - 1) * 4).UTF8String);
-	say("  the picture: %lu pixels the triangle's red, %lu the clear's blue, %lu other (about 904 red and 3192 blue, "
-	    "none other)", (unsigned long)red, (unsigned long)blue, (unsigned long)other);
-	free(picture);
-	if (memcmp(bgra, redBgra, 4) != 0) {
-		return ok(5, "a draw", [NSString stringWithFormat:@"the pixel (32, 32) is %@, not the triangle's colour", bgraText(bgra)]);
+	if (red != 0) {
+		say("  the picture: %lu pixels the triangle's red, %lu the clear's blue, %lu other; the red from (%lu, %lu) to "
+		    "(%lu, %lu) (about %lu red and %lu blue, none other; x 8 to 55, y 16 to 48)", (unsigned long)red,
+		    (unsigned long)blue, (unsigned long)other, (unsigned long)minX, (unsigned long)minY, (unsigned long)maxX,
+		    (unsigned long)maxY, (unsigned long)wantRed, (unsigned long)(TEX * TEX - wantRed));
+	} else {
+		say("  the picture: no pixel the triangle's red; %lu the clear's blue, %lu other", (unsigned long)blue,
+		    (unsigned long)other);
 	}
-	if (other != 0 || blue == 0) {
-		return ok(5, "a draw", [NSString stringWithFormat:@"%lu pixels are neither the triangle's nor the clear's colour",
-		    (unsigned long)other]);
+	say("  the corners: (0, 0) %s   (%d, 0) %s   (0, %d) %s   (%d, %d) %s (want B 255 G 0 R 0 A 255)",
+	    AT(0, 0), TEX - 1, AT(TEX - 1, 0), TEX - 1, AT(0, TEX - 1), TEX - 1, TEX - 1, AT(TEX - 1, TEX - 1));
+	say("  left of the axis, a fourth of the way up as Metal has it (NDC y = -0.25): (22, 39) %s, (23, 39) %s, (22, 40) %s, "
+	    "(23, 40) %s", AT(side[0], low[0]), AT(side[1], low[0]), AT(side[0], low[1]), AT(side[1], low[1]));
+	say("  left of the axis, a fourth of the way from the other end (NDC y = +0.25): (22, 23) %s, (23, 23) %s, (22, 24) %s, "
+	    "(23, 24) %s", AT(side[0], high[0]), AT(side[1], high[0]), AT(side[0], high[1]), AT(side[1], high[1]));
+	for (x = side[0]; x <= side[1]; x++) {
+		redLow += ISRED(x, low[0]) + ISRED(x, low[1]);
+		redHigh += ISRED(x, high[0]) + ISRED(x, high[1]);
+	}
+	/* the four of one end the triangle's and the four of the other the clear's: the picture is looked at no further
+	 * once it is let go */
+	{
+		const BOOL cornersBlue = ISBLUE(0, 0) && ISBLUE(TEX - 1, 0) && ISBLUE(0, TEX - 1) && ISBLUE(TEX - 1, TEX - 1);
+
+		free(picture);
+		if (other != 0) {
+			return ok(5, "a draw", [NSString stringWithFormat:@"%lu pixels are neither the triangle's nor the clear's "
+			    "colour", (unsigned long)other]);
+		}
+		if (!cornersBlue) {
+			return ok(5, "a draw", @"a corner is not the clear's colour: the triangle is drawn past where it should be, "
+			    "or the clear is not kept");
+		}
+		if (redLow == 4 && redHigh == 0) {
+			say("  drawn as Metal has it up: its base (NDC y = -0.5, row 48) below its apex (row 16)");
+		} else if (redHigh == 4 && redLow == 0) {
+			say("  drawn the other way up: its base at row 16 and its apex at row 48 -- Metal's framebuffer has its origin at "
+			    "the top left, and the plug-in's viewport is to look at (not a failure of the draw)");
+		} else {
+			return ok(5, "a draw", [NSString stringWithFormat:@"of the eight pixels left of the triangle's axis, %lu below and "
+			    "%lu above are its colour: not the four of one end alone (%lu red pixels in all, the count above)",
+			    (unsigned long)redLow, (unsigned long)redHigh, (unsigned long)red]);
+		}
+	}
+	if (red < wantRed - 64 || red > wantRed + 64) {
+		return ok(5, "a draw", [NSString stringWithFormat:@"the triangle is there, but %lu pixels are its colour: about "
+		    "%lu (the edges' own pixels aside, %lu to %lu)", (unsigned long)red, (unsigned long)wantRed,
+		    (unsigned long)(wantRed - 64), (unsigned long)(wantRed + 64)]);
 	}
 	return ok(5, "a draw", nil);
+#undef AT
+#undef ISRED
+#undef ISBLUE
 }
 
 /* Step 6 (--frame): an IOSurface-backed texture at the panel's size, a clear, the pixel, and the panel. */
@@ -698,7 +785,7 @@ step6(id<MTLDevice> device, id<MTLCommandQueue> queue)
 	if (surface == NULL) {
 		return ok(6, "a frame", @"IOSurfaceCreate (1488x2266 BGRA8) answered NULL");
 	}
-	say("  an IOSurface of %dx%d BGRA8: ID %u, %u bytes a row, %llu bytes", PANEL_W, PANEL_H, IOSurfaceGetID(surface),
+	say("  an IOSurface of %dx%d BGRA8: ID %u, %zu bytes a row, %llu bytes", PANEL_W, PANEL_H, IOSurfaceGetID(surface),
 	    IOSurfaceGetBytesPerRow(surface), (unsigned long long)IOSurfaceGetAllocSize(surface));
 	descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:PANEL_W height:PANEL_H mipmapped:NO];
 	descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -809,12 +896,14 @@ main(int argc, char **argv)
 			opt_only = atoi(argv[i] + 7);
 		} else if (strcmp(argv[i], "--linear") == 0) {
 			opt_linear = YES;
+		} else if (strncmp(argv[i], "--vs=", 5) == 0) {
+			opt_vs = atoi(argv[i] + 5);
 		} else if (strncmp(argv[i], "--timeout=", 10) == 0) {
 			opt_timeout = atof(argv[i] + 10);
 		} else if (strncmp(argv[i], "--hold=", 7) == 0) {
 			opt_hold = atof(argv[i] + 7);
 		} else {
-			say("no such argument: %s (nmtest [--frame] [--only=N] [--linear] [--timeout=S] [--hold=S])", argv[i]);
+			say("no such argument: %s (nmtest [--frame] [--only=N] [--linear] [--vs=N] [--timeout=S] [--hold=S])", argv[i]);
 			return 2;
 		}
 	}
@@ -827,6 +916,10 @@ main(int argc, char **argv)
 	}
 	if (opt_hold < 0) {
 		opt_hold = 0;
+	}
+	if (opt_vs < 0 || opt_vs > 1) {
+		say("--vs=N: N is 0 (the positions in a buffer) or 1 (in the shader)");
+		return 2;
 	}
 	if (opt_timeout < 1.0) {
 		opt_timeout = 1.0;
