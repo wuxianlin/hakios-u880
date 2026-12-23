@@ -64,7 +64,7 @@ jobs:
         run: |
           git clone -q https://github.com/theos/theos.git "$HOME/theos"
           mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
             | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
           "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
@@ -162,13 +162,22 @@ jobs:
             sudo rm -rf /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift \
             /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/powershell /usr/local/share/boost \
             /usr/share/az_* /usr/share/miniconda /opt/pipx /home/linuxbrew/.linuxbrew /usr/share/doc /usr/share/man 2>/dev/null; df -h /'
-          .github/background.sh start ipsw 'curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad.ipsw.part "$IPSW_URL" &&
-            echo "$IPSW_SHA256  build/ipsw/ipad.ipsw.part" | sha256sum -c - && mv build/ipsw/ipad.ipsw.part build/ipsw/ipad.ipsw'
+          .github/background.sh start ipsw '
+            # (to six tries, each from where the one before ended: the line was reset under the first run of this workflow on
+            # the tree of main, 50 s in, and curl --retry by its own does not take a reset for an error to retry on)
+            ok=
+            for try in 1 2 3 4 5 6; do
+              if echo "$IPSW_SHA256  build/ipsw/ipad.ipsw.part" | sha256sum -c --quiet > /dev/null 2>&1; then ok=1; break; fi
+              curl -fsSL -C - --retry 5 --retry-delay 10 --retry-all-errors -o build/ipsw/ipad.ipsw.part "$IPSW_URL" && continue
+              echo "--- the IPSW: try $try failed; again in 15 s"; sleep 15
+            done
+            [ -n "$ok" ] || { echo "--- the IPSW did not come whole from $IPSW_URL"; exit 1; }
+            echo "build/ipsw/ipad.ipsw.part: OK"; mv build/ipsw/ipad.ipsw.part build/ipsw/ipad.ipsw'
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
         run: |
           git clone -q https://github.com/theos/theos.git "$HOME/theos"
           mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
             | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
           "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
