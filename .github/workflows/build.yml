@@ -298,10 +298,12 @@ jobs:
       - name: the loader, the libraries (while the dyld cache is pacstripped)
         run: |
           .github/background.sh wait ipsw       # (the IPSW whole: its log has the hash's OK)
-          D=${SYSTEM_IMAGE%/*}                 # (not tools/ios-build.sh --dir: that reads the IPSW, which may just have gone)
+          D=${SYSTEM_IMAGE%/*}
           for i in $(seq 1200); do { [ -L "$D/dyld" ] || [ -f build/unpack.end ]; } && break; sleep 2; done
           [ -L "$D/dyld" ] || .github/background.sh wait unpack     # (it ended without making the link: its log says why)
-          docker/build.sh image loader libraries
+          # (IOS is named here: tools/ios-build.sh would look for the IPSW to name its directory, and the IPSW goes at the
+          # very moment this step wakes -- unpack.sh's last act is the link to the dyld cache)
+          IOS=/repo"${SYSTEM_IMAGE%/*}" docker/build.sh image loader libraries
       - name: the IPSW unpacked (waited for)
         run: |
           .github/background.sh wait unpack
