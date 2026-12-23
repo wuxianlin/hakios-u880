@@ -24,7 +24,7 @@ downloaded by the build from Apple's own CDN by its hash.
 | `docker/` | The build container and `build.sh`, the entry to every build step |
 | `build.sh`, `package.sh` | Everything in one go here, as the CI does it; and the release (`dist/hakios-u880-<version>/` and its zip) |
 | `docs/` | `DESIGN.md` (the ways taken, and why, with the projects they were learned from), `CHANGELOG.md` (the port's changelog) |
-| `.github/workflows/` | The CI: what is kept here makes what it says, and the kernel, on every push; the release (with the system volume made of the IPSW) on a tag or by hand |
+| `.github/workflows/` | The CI: what is kept here makes what it says, and the kernel, on every push; the release (with the system volume made of the IPSW) on a tag or by hand, with what is slow cached by what it is made of (`background.sh`, beside the workflow: the work it leaves to go on apart from its steps) |
 
 ## Building, running
 

@@ -39,6 +39,12 @@ Release, and by a dispatch, whose build is the pre-release `ci-latest` (and the 
 artifacts still takes a release of 5 GB).  A release is the zip in parts of 1900 MB, as its HOW-TO-JOIN.txt says:
 `cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip`.
 
+What is slow the CI keeps in `actions/cache`, each by what it is made of: the kernel's tree and build, the UEFI's tree, the
+GPU's user space, the system image (the same inputs give the same bytes, so a cache gives what the build would); and it
+fetches and unpacks the IPSW while the kernel is built (`.github/background.sh`).  A dispatch takes about half an hour
+where all are cached, about an hour where one of them changed -- the kernel, the GPU's user space, the system image's
+inputs.  The caches are a branch's own: the first run after a merge to `main` builds from nothing.
+
 ## 3. The kernel
 
 ```sh
