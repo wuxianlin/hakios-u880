@@ -303,7 +303,7 @@ jobs:
           [ -L "$D/dyld" ] || .github/background.sh wait unpack     # (it ended without making the link: its log says why)
           # (IOS is named here: tools/ios-build.sh would look for the IPSW to name its directory, and the IPSW goes at the
           # very moment this step wakes -- unpack.sh's last act is the link to the dyld cache)
-          IOS=/repo"${SYSTEM_IMAGE%/*}" docker/build.sh image loader libraries
+          IOS=/repo/"${SYSTEM_IMAGE%/*}" docker/build.sh image loader libraries
       - name: the IPSW unpacked (waited for)
         run: |
           .github/background.sh wait unpack
