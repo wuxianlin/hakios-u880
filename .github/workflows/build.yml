@@ -80,9 +80,9 @@ jobs:
           # words only the tablet's own drivers have, and the Wi-Fi driver's, each looked for in the kernel's strings (the list
           # read off the kernel that ran on the tablet on 2026-12-19 and one built from this repository: each as often in both)
           strings -a "$K" > /tmp/kernel.strings
-          for word in hakios-iris adreno7 hakios_nvt ufs_var hakios_tl ath11k; do
+          for word in hakios-iris adreno7 hakios_nvt ufs_var hakios_tl ath11k hakios-tablet-fw; do
             n=$(grep -c -a "$word" /tmp/kernel.strings || true)
-            [ "$n" -gt 0 ] && printf '   %-11s in, %d times\n' "$word" "$n" || { echo "--- $word is NOT in the kernel"; exit 1; }
+            [ "$n" -gt 0 ] && printf '   %-16s in, %d times\n' "$word" "$n" || { echo "--- $word is NOT in the kernel"; exit 1; }
           done
           sha256sum "$K"
       # (not fatal: the artifacts' storage is the account's, and the kernel is in the image job's ci-latest as kernel.bin too)
@@ -188,6 +188,8 @@ jobs:
           for word in libhakios.dylib libhakios-sb.dylib libhakios-vt.dylib libhakios-files.dylib libvulkan_freedreno HakiosMetal adsp2.mdt wpss.mdt vpu30_2v.mbn camera-ov13b10.tab; do
             strings -a "$R" | grep -q "$word" || { echo "--- the small image has not $word"; exit 1; }
           done
+          # (the image's files are compressed in it: what only a program of it carries is read out with the tree's reader)
+          python3 build/hakios-xnu-kernel/tools/apfs/apfs.py cat "$R" /bin/apps | strings -a | grep -q hakios-tablet-fw || { echo "--- the small image's apps has not the archive's device"; exit 1; }
           strings -a "$P" | grep -q iPad16,1 || { echo "--- the payload's loader has not the identity (the loader step wants the IPSW's device tree)"; exit 1; }
           test -f build/image/small-usb || { echo "--- no small-usb: the kernel and the small image would not be sent"; exit 1; }
           echo "the images carry what a boot is made of"

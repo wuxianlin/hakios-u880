@@ -2,6 +2,12 @@
 # volume's watch, the package manager's prefix): RC_JOBS=tools/rc.jobs when the small image is made (tools/ios-build.sh).
 # A line is words and an optional final "&": the job runner is not a shell (init/init.c: run_command).
 
+# The user's applications (launcher/hackios.py install: each a bundle under apps/ beside the launcher, put with the tablet's own
+# files for /fw, /data/hakios/fw): at the boot each is given a container of its own by MobileContainerManager, its bundle copied
+# into it, and LaunchServices' databases are built anew, which finds it there (darwin/userland/userland/src/apps.m of the kernel's
+# repository; 2026-12-23).  In the background: it waits for LaunchServices, and may ask again for two minutes.
+/hakios/bin/apps restore &
+
 # The iPad's lock screen: the unlock that SpringBoard's library asks for ten seconds after SpringBoard began was refused
 # ("answer 0"), so it is asked again when the lock screen has had a minute, and if it is still there, swiped up as a finger
 # does (the same swipe as darwin/userland/rc.jobs.unlock)

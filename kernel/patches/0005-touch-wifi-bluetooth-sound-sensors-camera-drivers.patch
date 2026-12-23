@@ -14386,20 +14386,21 @@ index 503fd161ba7212de332505e2630e2094fe1db8fa..9de658d7b6c82aabab10d4820ca6e3ba
  		ddr_raise();
  	}
 diff --git a/drivers/board/drivers.c b/drivers/board/drivers.c
-index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58e500c8e7 100644
+index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..d1711aa90508ddfcb7a52f364e3b762d58f0883f 100644
 --- a/drivers/board/drivers.c
 +++ b/drivers/board/drivers.c
-@@ -32,7 +32,9 @@ extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
+@@ -32,7 +32,10 @@ extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
  extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
  extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
  extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
 +extern void hakios_haptic_ldo_init(void);        /* bsd/dev/board/haptic_ldo.c */
++extern void hakios_tablet_fw_serve(void);        /* bsd/dev/board/tablet_fw.c: /dev/hakios-tablet-fw */
  extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
 +extern void hakios_iris_init(void);             /* bsd/dev/board/iris.c: the video decoder's device */
  
  /* The touch screen: the driver of the controller this board has, if it lists one. */
  static void
-@@ -52,6 +54,12 @@ touch_controller_init(void)
+@@ -52,6 +55,12 @@ touch_controller_init(void)
  		} else {
  			hakios_say("touch: this board's FocalTech FT5x06-family touch screen has no driver in this kernel (CONFIG_TOUCH_FT5X06)\n");
  		}
@@ -14412,7 +14413,7 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	} else if (hakios_board_has(HAKIOS_HAS_TOUCH_GOODIX)) {
  		if (CONFIG_TOUCH_GOODIX) {
  			hakios_goodix_init();
-@@ -78,6 +86,16 @@ hakios_drivers_init(void)
+@@ -78,6 +87,16 @@ hakios_drivers_init(void)
  	}
  	hakios_board_init();            /* which board this is and what it has, in the log (board/board.c) */
  
@@ -14429,7 +14430,7 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	/* the processor */
  	if (CONFIG_QCOM_SCMI_PERF) {
  		hakios_scmi_perf_init();  /* firmware performance levels and limits */
-@@ -97,9 +115,6 @@ hakios_drivers_init(void)
+@@ -97,9 +116,6 @@ hakios_drivers_init(void)
  	if (CONFIG_QCOM_BUTTONS) {
  		hakios_buttons_init();  /* boot-arg buttons=1: the power and volume keys */
  	}
@@ -14439,7 +14440,7 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	if (CONFIG_BATTERY_FROM_LOADER) {
  		hakios_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */
  	}
-@@ -110,6 +125,9 @@ hakios_drivers_init(void)
+@@ -110,6 +126,9 @@ hakios_drivers_init(void)
  	if (CONFIG_ADRENO_A6XX) {
  		hakios_adreno_init();  /* boot-arg adreno=N: the GPU */
  	}
@@ -14449,7 +14450,7 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	if (CONFIG_BACKLIGHT) {
  		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
  	}
-@@ -124,6 +142,9 @@ hakios_drivers_init(void)
+@@ -124,12 +143,16 @@ hakios_drivers_init(void)
  	if (CONFIG_AUDIO_DSP) {
  		hakios_adsp_init();  /* boot-arg adsp=1: the audio DSP; sound, the microphones and the battery's details follow it */
  	}
@@ -14459,7 +14460,14 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	if (CONFIG_MODEM_SM7325) {
  		hakios_mpss_init();  /* boot-arg modem=1: the modem started and linked (board feature "modem-sm7325") */
  	}
-@@ -138,6 +159,7 @@ hakios_drivers_init(void)
+ 
+ 	/* sound, and the parts that are looked at or switched by hand */
+ 	hakios_audio_init();           /* /dev/hakios-audio: what Darwin plays, to a sink */
++	hakios_tablet_fw_serve();      /* /dev/hakios-tablet-fw: the tablet's own files as the launcher put them, to read */
+ 	if (CONFIG_VIRTIO_SOUND) {
+ 		hakios_virtio_sound_init();  /* boot-arg virtio_sound=1: QEMU's sound device */
+ 	}
+@@ -138,6 +161,7 @@ hakios_drivers_init(void)
  	}
  	if (CONFIG_HAPTIC) {
  		hakios_haptic_init();  /* boot-arg haptic=N: the vibration motor */
@@ -14467,7 +14475,7 @@ index 742dbe46725f75fbf1eb01a01e1d86cd5fc0439c..c8a1df82ad20c2d469fc9232365bea58
  	}
  	if (CONFIG_IMU_LSM6DSO) {
  		hakios_imu_init();  /* boot-arg sensors=N: the motion sensor, the phone's orientation */
-@@ -148,9 +170,7 @@ hakios_drivers_init(void)
+@@ -148,9 +172,7 @@ hakios_drivers_init(void)
  	if (CONFIG_CAMERA_SM7325) {
  		hakios_camera_init();  /* boot-arg cam=N: the cameras */
  	}

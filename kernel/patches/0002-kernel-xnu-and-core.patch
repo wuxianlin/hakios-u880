@@ -1778,22 +1778,23 @@ index 728a577697d82c9119e60dfc90d22b0c3fdc6463..fc6d52822ba29ff71d444067d4194aaf
  			}
  			(void)cpu_xcall(cpu, prof_sample_cpu, &prof_param);
 diff --git a/include/board/audio.h b/include/board/audio.h
-index f6c68140038f6035d0c741a7e198c45d5af68e9c..a2918276a0e508e3c9481fe28574dee60d7c6f44 100644
+index f6c68140038f6035d0c741a7e198c45d5af68e9c..3a94719c18d5ab3f0d303446c1c8326237e205f4 100644
 --- a/include/board/audio.h
 +++ b/include/board/audio.h
-@@ -23,6 +23,11 @@
+@@ -23,6 +23,12 @@
  #define HAKIOS_AUDIO_CHANNELS  2
  #define HAKIOS_AUDIO_FRAME     4       /* bytes */
  
 +/* The tablet's own files for /fw (board/tablet_fw.c): what no image has of the tablet it runs on -- its sensors' registry
 + * --, read off it by the launcher into a pinned file the metadata names hakios_fw, as a tar archive.  No such file longer
 + * than this is read (the registry is 1.3 MB) */
-+#define TABLET_FW_MAX   (64u << 20)
++/* (the user's applications ride in the archive too since 2026-12-23: a few of them are hundreds of MB) */
++#define TABLET_FW_MAX   (1024u << 20)
 +
  /*
   * ioctl(HAKIOS_AUDIO_SET_VOLUME): the speakers' volume, as Darwin sets it on the plug-in's volume
   * control -- how many eighths of a dB under the loudest they may play, and whether they are
-@@ -70,6 +75,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
+@@ -70,6 +76,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
  bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
  bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
  bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */
@@ -1801,7 +1802,7 @@ index f6c68140038f6035d0c741a7e198c45d5af68e9c..a2918276a0e508e3c9481fe28574dee6
  void hakios_speaker_stop(void);        /* faded out, muted, powered down, in Android's order; after a power-down at once
                                           * that did not read back, that tried again */
  void hakios_speaker_quiesce(void);     /* powered down at once, without sleeping: on a panic's way out */
-@@ -134,6 +140,11 @@ void hakios_adsp_apr_events(hakios_apr_events_t handler);
+@@ -134,6 +141,11 @@ void hakios_adsp_apr_events(hakios_apr_events_t handler);
  const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);        /* /fw/name, read whole; give back with: */
  void hakios_adsp_fw_free(const uint8_t *data, uint64_t size);
  
@@ -2547,7 +2548,7 @@ index c16ad271c7b541a32f540e98bdcb1897e55dc31c..8c5823c6615b804f03793fc7ecca9074
 + 
 + __enum_closed_decl(zm_len_t, uint16_t, {
 diff --git a/kernel/patches/0006-bsd-process.patch b/kernel/patches/0006-bsd-process.patch
-index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a3054699f447b0f 100644
+index 4c666c815671f87921ab8c88280bd9d92b731b0e..3c5019dbd4c7c8bbf4fb28b9eaacb2c21f0fc067 100644
 --- a/kernel/patches/0006-bsd-process.patch
 +++ b/kernel/patches/0006-bsd-process.patch
 @@ -122,7 +122,7 @@ diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
@@ -2606,7 +2607,176 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
  +
   #if CONFIG_MACF
   skip_syscall:
-@@ -1474,41 +1498,90 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
+@@ -1012,7 +1036,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+  	return error;
+  }
+  
+-@@ -6724,16 +7016,145 @@ bad:
++@@ -6724,16 +7016,178 @@ bad:
+   * Note:	The argument and environment vectors are user space pointers
+   *		to arrays of user space pointers.
+   */
+@@ -1027,17 +1051,44 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+ + * etc/inject.conf) before it hands over to launchd. 4 KB, as init reads it: at 512 bytes a longer
+ + * file was refused whole (EINVAL), no library went into any program, and without the backlight one
+ + * SpringBoard died over and over.
+++ *
+++ * A NAME may be the one word @apps: every program started from inside an application's bundle that
+++ * stands in /Applications or under /private/var -- the system's and one the user installs after the
+++ * image was made alike --, without being named here (2026-12-23).  (Not /System's: SpringBoard is an
+++ * application bundle too, and is named where it is meant.)
+ + */
+ +static char exec_inject_conf[4096];
+ +SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, exec_inject_conf, sizeof(exec_inject_conf),
+ +    "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
+ +
+++/* Whether the program is started from inside an application's bundle in /Applications or under /private/var: by its file's
+++ * path */
+++static bool
+++exec_inject_in_app(struct image_params *imgp)
+++{
+++	static const char places[][14] = { "/Applications/", "/private/var/" };
+++	char path[MAXPATHLEN];
+++	int len = (int)sizeof(path);
+++	bool in_app = false;
+++
+++	if (imgp->ip_vp == NULL || vn_getpath(imgp->ip_vp, path, &len) != 0) {
+++		return false;
+++	}
+++	for (unsigned i = 0; !in_app && i < sizeof(places) / sizeof(places[0]); i++) {
+++		size_t place = strlen(places[i]);
+++
+++		in_app = (size_t)len > place && strncmp(path, places[i], place) == 0 &&
+++		    strnstr(path + place, ".app/", (size_t)len - place) != NULL;
+++	}
+++	return in_app;
+++}
+++
+ +static bool
+ +exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ +{
+ +	const char *name, *p = exec_inject_conf;
+ +	size_t namelen, used;
+-+	bool any = false;
+++	bool any = false, in_app = false, in_app_known = false;
+ +
+ +	if (*p == 0 || imgp->ip_ndp == NULL) {
+ +		return false;
+@@ -1064,7 +1115,13 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+ +			while (*p != 0 && *p != ' ' && *p != ';') {
+ +				p++;
+ +			}
+-+			if (!matched && (size_t)(p - word) == namelen && namelen != 0 && liblen != 0 &&
+++			if (!matched && (size_t)(p - word) == 5 && strncmp(word, "@apps", 5) == 0) {
+++				if (!in_app_known) {
+++					in_app_known = true;
+++					in_app = exec_inject_in_app(imgp);
+++				}
+++				matched = in_app;       /* this group names every application's program */
+++			} else if (!matched && (size_t)(p - word) == namelen && namelen != 0 && liblen != 0 &&
+ +			    strncmp(word, name, namelen) == 0) {
+ +				matched = true;         /* this group names this program; its library is added once */
+ +			}
+@@ -1158,7 +1215,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+  	/*
+  	 * Adjust space reserved for the path name by however much padding it
+  	 * needs. Doing this here since we didn't know if this would be a 32-
+-@@ -6897,6 +7318,114 @@ exec_extract_strings(struct image_params *imgp)
++@@ -6897,6 +7351,114 @@ exec_extract_strings(struct image_params *imgp)
+  		imgp->ip_envc++;
+  	}
+  
+@@ -1273,7 +1330,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+  	/* Save space for envv[] NULL terminator */
+  	if (imgp->ip_argspace < new_ptr_size) {
+  		error = E2BIG;
+-@@ -7789,11 +8318,33 @@ handle_mac_transition:
++@@ -7789,11 +8351,33 @@ handle_mac_transition:
+  	 * Also, ensure we always see a modified identity version (rdar://129775819).
+  	 */
+  	int previous_pid_version = proc_get_ro(p)->p_idversion;
+@@ -1312,7 +1369,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+  	task_set_uniqueid(proc_task(p));
+  
+  	/*
+-@@ -8767,6 +9318,11 @@ process_signature(proc_t p, struct image_params *imgp)
++@@ -8767,6 +9351,11 @@ process_signature(proc_t p, struct image_params *imgp)
+  	}
+  
+  done:
+@@ -1327,7 +1384,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+ --- a/bsd/kern/kern_exit.c
+ +++ b/bsd/kern/kern_exit.c
+-@@ -1524,6 +1524,21 @@ abort_with_payload_internal(proc_t p,
++@@ -1524,6 +1557,21 @@ abort_with_payload_internal(proc_t p,
+  	if (abort_should_be_throttled(p, reason_namespace, internal_flags)) {
+  		return EQFULL;
+  	}
+@@ -1349,7 +1406,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+  
+  	KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+  	    proc_getpid(p), reason_namespace,
+-@@ -1647,6 +1662,17 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
++@@ -1647,6 +1695,17 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+  	int error = 0;
+  	bool proc_exiting = false;
+  
+@@ -1370,7 +1427,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+ --- a/bsd/kern/kern_memorystatus.c
+ +++ b/bsd/kern/kern_memorystatus.c
+-@@ -1043,7 +1043,7 @@ __options_closed_decl(memorystatus_policy_t, uint8_t, {
++@@ -1043,7 +1076,7 @@ __options_closed_decl(memorystatus_policy_t, uint8_t, {
+  
+  static memorystatus_policy_t memstat_policy_config = kPolicyDefault;
+  
+@@ -1382,7 +1439,7 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+ diff --git a/bsd/kern/kern_memorystatus_internal.h b/bsd/kern/kern_memorystatus_internal.h
+ --- a/bsd/kern/kern_memorystatus_internal.h
+ +++ b/bsd/kern/kern_memorystatus_internal.h
+-@@ -277,7 +277,15 @@ memorystatus_action_t memorystatus_pick_action(jetsam_state_t state,
++@@ -277,7 +310,15 @@ memorystatus_action_t memorystatus_pick_action(jetsam_state_t state,
+      bool suspended_swappable_apps_remaining,
+      bool swappable_apps_remaining, int *jld_idle_kills);
+  
+@@ -1402,7 +1459,7 @@ diff --git a/bsd/kern/kern_memorystatus_internal.h b/bsd/kern/kern_memorystatus_
+ diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+ --- a/bsd/kern/kern_newsysctl.c
+ +++ b/bsd/kern/kern_newsysctl.c
+-@@ -1159,6 +1159,27 @@ name2oid(char *name, int *oid, size_t *len)
++@@ -1159,6 +1192,27 @@ name2oid(char *name, int *oid, size_t *len)
+  	return ENOENT;
+  }
+  
+@@ -1430,7 +1487,7 @@ diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+  /*
+   * sysctl_sysctl_name2oid
+   *
+-@@ -1234,6 +1255,9 @@ sysctl_sysctl_name2oid(__unused struct sysctl_oid *oidp, __unused void *arg1,
++@@ -1234,6 +1288,9 @@ sysctl_sysctl_name2oid(__unused struct sysctl_oid *oidp, __unused void *arg1,
+  	error = name2oid(p, oid, &len);
+  	lck_rw_done(&sysctl_geometry_lock);
+  
+@@ -1440,7 +1497,7 @@ diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+  	kfree_data(p, req->newlen + 1);
+  
+  	if (error) {
+-@@ -1753,6 +1777,7 @@ sysctl_root(boolean_t from_kernel, boolean_t string_is_canonical,
++@@ -1753,6 +1810,7 @@ sysctl_root(boolean_t from_kernel, boolean_t string_is_canonical,
+  		/* namestring is actually canonical, name/namelen needs to be populated */
+  		error = name2oid(namestring, name, &namelen);
+  		if (error) {
+@@ -1451,7 +1508,7 @@ diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
+ --- a/bsd/kern/kern_priv.c
+ +++ b/bsd/kern/kern_priv.c
+-@@ -82,6 +82,19 @@ priv_check_cred(kauth_cred_t cred, int priv, int flags)
++@@ -82,6 +115,19 @@ priv_check_cred(kauth_cred_t cred, int priv, int flags)
+  #endif
+  	int error;
+  
+@@ -1474,41 +1531,90 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
  diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
  --- a/bsd/kern/kern_sig.c
  +++ b/bsd/kern/kern_sig.c
@@ -2614,7 +2784,7 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 - 	thread_t target_act;
 - 	int error = 0;
 - 	int signum = uap->sig;
-+@@ -2031,6 +2031,43 @@ build_signal_reason(int signum, const char *procname)
++@@ -2031,6 +2064,43 @@ build_signal_reason(int signum, const char *procname)
 + 	return signal_reason;
 + }
 + 
@@ -2667,7 +2837,7 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 + /*
 +  * Send the signal to the process.  If the signal has an action, the action
 +  * is usually performed by the target process rather than the caller; we add
-+@@ -2063,6 +2100,38 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
++@@ -2063,6 +2133,38 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
 + 	kauth_cred_t            my_cred;
   	char                    *launchd_exit_reason_desc = NULL;
   	boolean_t               update_thread_policy = FALSE;
@@ -2694,7 +2864,7 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 ++		if (__atomic_add_fetch(&said, 1, __ATOMIC_RELAXED) <= 60) {
 ++			hakios_say_a_signal(p, signum, signal_reason, __builtin_return_address(0));
 ++		}
- +	}
+++	}
 ++	/*
 ++	 * hakios: a SIGTERM or a SIGKILL to one thread alone (BSD's thread_signal trap, which is pthread_kill's: the only
 ++	 * way to psignal_uthread()) comes here with no process (PROC_NULL), and so was never said: on the Alldocube U880 the
@@ -2703,31 +2873,49 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 ++	 */
 ++	if ((signum == SIGTERM || signum == SIGKILL) && p == PROC_NULL && thread != THREAD_NULL) {
 ++		extern void hakios_say_a_thread_signal(thread_t thread, int signum, void *from);
- +
+++
 ++		static unsigned said_thread;
 ++
 ++		if (__atomic_add_fetch(&said_thread, 1, __ATOMIC_RELAXED) <= 60) {
 ++			hakios_say_a_thread_signal(thread, signum, __builtin_return_address(0));
 ++		}
-++	}
-++
+ +	}
+ +
 + 
   	if ((u_int)signum >= NSIG || signum == 0) {
   		panic("psignal: bad signal number %d", signum);
 - 	}
 -@@ -3111,6 +3131,14 @@ postsig_locked(int signum)
-+@@ -3111,6 +3180,14 @@ postsig_locked(int signum)
++@@ -3111,6 +3213,14 @@ postsig_locked(int signum)
   			p->p_sigacts.ps_sig = signum;
   			proc_signalend(p, 1);
   			proc_unlock(p);
-@@ -1574,6 +1647,81 @@ diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
+@@ -1526,7 +1632,7 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+ diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+ --- a/bsd/kern/kern_sysctl.c
+ +++ b/bsd/kern/kern_sysctl.c
+-@@ -2361,6 +2361,21 @@ sysctl_sysctl_bootargs
++@@ -2361,6 +2394,21 @@ sysctl_sysctl_bootargs
+  	char buf[BOOT_LINE_LENGTH];
+  
+  	strlcpy(buf, PE_boot_args(), BOOT_LINE_LENGTH);
+@@ -1551,7 +1657,7 @@ diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+ diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
+ --- a/bsd/kern/lockdown_mode.c
+ +++ b/bsd/kern/lockdown_mode.c
+-@@ -40,6 +40,22 @@ int lockdown_mode_state = 0;
++@@ -40,6 +73,22 @@ int lockdown_mode_state = 0;
+  SYSCTL_DECL(_security_mac);
+  SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
+  
+@@ -1574,10 +1680,85 @@ diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
   __startup_func
   void
   lockdown_mode_init(void)
 +diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
 +--- a/bsd/kern/sys_ulock.c
 ++++ b/bsd/kern/sys_ulock.c
-+@@ -501,6 +501,47 @@ ulock_resolve_owner(uint32_t value, thread_t *owner)
++@@ -501,6 +534,47 @@ ulock_resolve_owner(uint32_t value, thread_t *owner)
 + 	return 0;
 + }
 + 
@@ -2775,7 +2963,7 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 + int
 + sys_ulock_wait(struct proc *p, struct ulock_wait_args *args, int32_t *retval)
 + {
-+@@ -631,6 +672,10 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
++@@ -631,6 +705,10 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
 + 		}
 + 	}
 + 
@@ -2786,7 +2974,7 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
 + 	ull_t *ull = ull_get(&key, 0, &unused_ull);
 + 	if (ull == NULL) {
 + 		ret = ENOMEM;
-+@@ -695,8 +740,11 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
++@@ -695,8 +773,11 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
 + 				/*
 + 				 * Translation failed - even though the lock value is up to date,
 + 				 * whatever was stored in the lock wasn't actually a thread port.
@@ -2802,6 +2990,47 @@ index 4c666c815671f87921ab8c88280bd9d92b731b0e..7074393368acffdb3d9740bb9a305469
  diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
  --- a/bsd/kern/ubc_subr.c
  +++ b/bsd/kern/ubc_subr.c
+-@@ -3157,8 +3157,7 @@ ubc_cs_blob_allocate(
++@@ -3157,8 +3190,7 @@ ubc_cs_blob_allocate(
+  			Z_WAITOK | Z_ZERO,
+  			VM_KERN_MEMORY_SECURITY);
+  
+@@ -1587,7 +1768,7 @@ diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+  	}
+  
+  	if (kr == KERN_SUCCESS) {
+-@@ -3954,6 +3953,28 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
++@@ -3954,6 +3986,28 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
+  static void
+  cs_blob_cleanup(struct cs_blob *blob)
+  {
+@@ -1619,7 +1800,7 @@ diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+ diff --git a/bsd/sys/event_private.h b/bsd/sys/event_private.h
+ --- a/bsd/sys/event_private.h
+ +++ b/bsd/sys/event_private.h
+-@@ -269,7 +269,16 @@ typedef uint64_t kqueue_id_t;
++@@ -269,7 +302,16 @@ typedef uint64_t kqueue_id_t;
+  #define NOTE_WL_END_OWNERSHIP    0x00000020
+  #define NOTE_WL_DISCOVER_OWNER   0x00000080
+  #define NOTE_WL_IGNORE_ESTALE    0x00000100
+@@ -1640,7 +1821,7 @@ diff --git a/bsd/sys/event_private.h b/bsd/sys/event_private.h
+ diff --git a/bsd/sys/eventvar.h b/bsd/sys/eventvar.h
+ --- a/bsd/sys/eventvar.h
+ +++ b/bsd/sys/eventvar.h
+-@@ -356,6 +356,7 @@ struct kqworkloop {
++@@ -356,6 +389,7 @@ struct kqworkloop {
+  	os_ref_atomic_t     kqwl_retains;                 /* retain references */
+  	thread_qos_t        kqwl_wakeup_qos;              /* QoS/override woke */
+  	_Atomic uint8_t     kqwl_iotier_override;         /* iotier override */
+@@ -1651,7 +1832,7 @@ diff --git a/bsd/sys/eventvar.h b/bsd/sys/eventvar.h
+ diff --git a/bsd/sys/spawn_internal.h b/bsd/sys/spawn_internal.h
+ --- a/bsd/sys/spawn_internal.h
+ +++ b/bsd/sys/spawn_internal.h
+-@@ -275,6 +275,15 @@ typedef struct _posix_spawnattr {
++@@ -275,6 +308,15 @@ typedef struct _posix_spawnattr {
+  	char                                *psa_conclave_id;         /* conclave string */
+  } *_posix_spawnattr_t;
+  
 diff --git a/kernel/patches/README.md b/kernel/patches/README.md
 index c9e67a6ac05a30f3a2438d4efeddefd3f191434e..401f8e3ee0e9fa4af0437aca44cb65bb56f8703e 100644
 --- a/kernel/patches/README.md

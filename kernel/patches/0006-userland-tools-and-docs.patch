@@ -3,7 +3,7 @@
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
 change in the repository's own files: 20.  The feature's files that are the port's own -- its drivers among them -- are not
-in a patch: they are kernel/overlay/, laid over the tree as they are (22 of them here).
+in a patch: they are kernel/overlay/, laid over the tree as they are (24 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
@@ -1432,7 +1432,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee803a3d18ac 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30becf5c52 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1444,7 +1444,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee80
  # SHARE=1: an image that is going to somebody else, without the Wi-Fi network and this machine's ssh keys.
  # (pipefail: mkapfs.py's output goes through tail, which would otherwise hide a failed image)
  set -eo pipefail
-@@ -46,7 +48,7 @@ CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protec
+@@ -46,12 +48,17 @@ CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protec
  LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
  $CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
  $CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
@@ -1453,7 +1453,17 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee80
  	$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
  done
  # what the default job list asks the network (net_test waitaddr), as the libraries are: arm64e, pacstrip
-@@ -87,6 +89,15 @@ pac_strip "$OBJ/oslog"
+ $DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
+ pac_strip "$OBJ/net_test"
++# the user's applications at the boot: taken out of the tablet's own files (/dev/hakios-tablet-fw) where LaunchServices sees them,
++# and registered (userland/userland/src/apps.m; launcher/hackios.py install puts them there)
++$DYN -fobjc-arc -Wall -framework Foundation -o "$OBJ/apps" "$US/src/apps.m"
++pac_strip "$OBJ/apps"
++"$LDID" -S"$US/src/apps.entitlements" "$OBJ/apps"
+ # touches, buttons and notifications for job lists (RC_JOBS=...; usage in its source): a swipe up unlocks, as a finger does
+ $DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
+ pac_strip "$OBJ/rwtouch"
+@@ -87,11 +94,21 @@ pac_strip "$OBJ/oslog"
  rm -rf "$T"
  mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
  cp "$OBJ/init" "$T/sbin/init"
@@ -1469,7 +1479,13 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee80
  cp "$OBJ/child" "$T/bin/child"           # (init execs it and collects its exit status: one of its checks)
  # /private/var between boots (init/var_store.c): init unpacks the last one with boot-arg var_store=1, and the
  # job list's first line saves it when the run ends (ufs_write=1 lets it write darwin past the system's volumes)
-@@ -201,6 +212,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
+ cp "$OBJ/var_store" "$T/bin/var_store"
+ cp "$OBJ/net_test" "$T/bin/net_test"
++cp "$OBJ/apps" "$T/bin/apps"
+ cp "$OBJ/devname_test" "$T/bin/devname_test"
+ cp "$OBJ/oslog" "$T/bin/oslog"
+ cp "$OBJ/blue_test" "$T/bin/blue_test"
+@@ -201,6 +218,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
  /hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system
  /hakios/lib/libhakios-sb.dylib SpringBoard
  /hakios/lib/libhakios-statusbar.dylib @apps
@@ -1477,7 +1493,36 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..cd43e8cad1ebe28a2e4317a9beb9ee80
  /hakios/lib/libhakios-tweaks.dylib Preferences
  /hakios/lib/libhakios-app.dylib Sileo
  CONF
-@@ -600,6 +612,11 @@ fi
+@@ -508,7 +526,9 @@ fi
+ if [ -n "${SIGNIN:-}" ]; then
+ 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
+ fi
+-# The kernel matches executable names, not the build template's @apps token.
++# @apps stays as it is: the kernel's kern.exec_inject takes it for every program started from an application's bundle (2026-12-23: an
++# application the user installs after the image was made is one too, and the file need not name two hundred).  What is looked for
++# here is that there are applications at all to speak of.
+ python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
+ import pathlib, plistlib, sys
+ conf, root = map(pathlib.Path, sys.argv[1:])
+@@ -523,16 +543,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
+ # (none found is a root file system that is not there: an image without the status bar in any application)
+ if not names:
+     raise SystemExit(f'root26-darwin.sh: no applications in {root}/Applications: @apps would name none')
+-lines = []
+-for line in conf.read_text().splitlines():
+-    words = line.split()
+-    if '@apps' in words:
+-        words = [word for word in words if word != '@apps'] + sorted(names)
+-    lines.append(' '.join(words))
+-text = '\n'.join(lines) + '\n'
++text = conf.read_text()
+ if len(text.encode()) >= 4096:
+     raise SystemExit('inject.conf exceeds kern.exec_inject capacity')
+-conf.write_text(text)
+ PY
+ # SETTINGS_NUDE=1: Preferences gets none of our injected libraries, to tell a white Settings screen that is
+ # our doing from one that is the system's. Done after @apps is expanded, so it strips the explicit name too.
+@@ -600,6 +613,11 @@ fi
  # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
  # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
  # an image of megabytes: said here, and the image is then readable by its owner alone.
