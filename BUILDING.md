@@ -40,10 +40,15 @@ artifacts still takes a release of 5 GB).  A release is the zip in parts of 1900
 `cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip`.
 
 What is slow the CI keeps in `actions/cache`, each by what it is made of: the kernel's tree and build, the UEFI's tree, the
-GPU's user space, the system image (the same inputs give the same bytes, so a cache gives what the build would); and it
-fetches and unpacks the IPSW while the kernel is built (`.github/background.sh`).  A dispatch takes about half an hour
-where all are cached, about an hour where one of them changed -- the kernel, the GPU's user space, the system image's
-inputs.  The caches are a branch's own: the first run after a merge to `main` builds from nothing.
+GPU's user space, the system image (the same inputs give the same bytes, so a cache gives what the build would); and what
+needs nothing of each other goes on at once (`.github/background.sh`): the IPSW is fetched and unpacked while the kernel is
+built.  A dispatch takes about 25 minutes where the four caches answer, and 42 to 56 where the GPU's user space and the
+system image are built from nothing (measured on 2026-12-23 and 24: 69 before); the kernel built from nothing too changes
+little, as it is built under the unpack.  Most of a run is the IPSW itself, fetched, unpacked and its dyld cache taken
+through pacstrip: 12 minutes on the quicker runners, 22 on the slowest met (whose whole run was 47).  The caches are a
+branch's own, and a cache is looked up by its key and by the list of the step's paths: the first run after a merge to
+`main`, and the first after a change of either, builds from nothing.  `docs/CHANGELOG.md` has the rest (the memory, the
+disk, the runs).
 
 ## 3. The kernel
 

@@ -3,6 +3,43 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The CI: what is slow kept in caches by what it is made of, and what needs nothing of each other done at once
+  (2026-12-23 and 24, the repository's workflow; the runs are named).**  The image job took 69 to 70 minutes on a runner of
+  the private repository -- 2 cores and 8 GB of memory (51141214914, 51223860084; 51383036781, the workflow before on the
+  tree this entry is written on) --: the kernel 8 to 11, built once more by the kernel job of the same run; the IPSW fetched
+  after it and unpacked, 11; the GPU's user space 13 to 19; the system image 10 to 13; the package and the release 8.  Now
+  four caches in `actions/cache`, each keyed by what its thing is made of: the kernel's tree as `kernel/build.sh` assembles
+  and builds it, with its dependencies (`kernel/`, the board's two files, the container's recipe: the kernel job saves it
+  and the image job restores it); the UEFI's tree, as before; the GPU's user space, by the part of the tree it is made of
+  and not all of `kernel/` (a change of a driver's does not touch it; the validation corpus of metal2vulkan is not kept);
+  and the system image itself, by everything `mkimage26.py` reads and named in the workflow in a plain list (our jobs,
+  TrollStore's application, its own sources and the writer's, stage0's with the cross compiler's) -- the same inputs give the
+  same bytes on any machine (a system image built on a workstation and one built by the CI: one sha256), so the cache gives
+  what the build would.  A tree put back is verified and not rebuilt, which took two things: `.github/epoch.sh` dates what a
+  run fetches at its start (theos, the tree's checkout, the container's headers) to the epoch, because make, ninja and cargo
+  go by files' times and on a fresh runner the toolchain is newer than everything restored (a kernel's tree put back was
+  compiled again whole: 1034 files, for the same bytes); and `tools/gpu/build.sh` writes a file again only where it differs
+  (the bridge's three `.air` fixtures, the files of hakios-drm in Mesa's tree: the bridge was linked again by its LTO, nine
+  minutes, for the same bytes).  What needs nothing of each other goes on at once (`.github/background.sh`): the runner's
+  disk freed and the IPSW fetched from the first minute (to six tries, each from where the one before ended: the line is
+  reset at times); the IPSW unpacked and its dyld cache through pacstrip under the UEFI and the kernel; the loader and the
+  libraries while the cache is pacstripped; the unpacked 25 GB dropped while the package is made.  The disk of a runner is
+  the narrower limit: 13 to 16 GB free as it comes (13 on Azure's, 16 on AWS's), 32 GB of software nothing here uses deleted,
+  and at the unpack's fullest a gigabyte to spare -- so the IPSW goes the moment it is unpacked and not when the step that
+  goes on to pacstrip has ended, the dyld cache as Apple packed it goes when pacstrip has its copy, the GPU's tree is
+  restored only after the unpack, and pacstrip's cache is dropped before the system image comes from its own.  The memory is
+  the other: the bridge's link-time optimisation took 7.6 GB of the runner's 8 and 2.1 GB of its swap, and twice the runner
+  was lost with "a shutdown signal" and no word of why -- where the GPU's user space is built from nothing, 4 GB of the disk
+  are swap until it is done.  Measured: 55.5 minutes where the GPU's user space and the system image are built from nothing
+  (51389325734), and 47.0 where all four caches answer, on the slowest of the runners met, whose unpack alone took 22
+  (51409533539) -- there the GPU's four steps 1.1 minute (20.0 from nothing on a runner of the same kind), the system
+  image's 2.4 (12.8), the kernel's seconds --, and by the same steps 22 to 27 on the others; the kernel job of a push 5.1
+  minutes, where it was 9 to 12.  The images are what the workflow before made of the same tree: by every size and count
+  its log has, by the identity of the system volume's content (081071AD-0A69-5BA9-85FA-9CBB4447C8CA in both), and among the
+  runs of this workflow, seven sha256 for seven between a run that built from nothing and one that took the caches.  Two
+  things are to be known of a cache: it is looked up by its key and by a version hashed of the paths of its step, so a change
+  of either builds from nothing; and the caches are a branch's own, so the first run on `main` after a merge builds from
+  nothing.
 - **The system booted on NativeMetal (2026-12-24, the Alldocube U880, runs 947, 949 and 951; 948 and 946 the controls).**  The
   small image and the system volume of run 946, with one argument more in the boot image's: `metal_plugin=NativeAdrenoMetal`,
   beside the board's own `metal=1` (`BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh image ... boot`,

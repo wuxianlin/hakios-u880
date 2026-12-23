@@ -126,10 +126,12 @@ jobs:
           if-no-files-found: error
 
   # The release: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
-  # launcher: on a tag (the tag becomes a GitHub Release), or by hand.  An hour where nothing is cached yet (the first run
-  # after a change of the kernel, of the GPU's user space or of the system image's inputs), and half an hour where all three
-  # are: the slow parts are cached by what they are made of, and what needs nothing of each other goes on at once
-  # (.github/background.sh) -- the IPSW fetched and unpacked while the kernel is built.
+  # launcher: on a tag (the tag becomes a GitHub Release), or by hand.  Three quarters of an hour where nothing is cached
+  # yet (the first run after a change of the kernel, of the GPU's user space or of the system image's inputs; 69 before),
+  # and 22 minutes to 47 where all are (55 with the two latter built from nothing: 51389325734; 47 on the slowest of the
+  # runners met, whose unpack alone took 22: 51409533539): the slow parts are cached by what they are made of, and what
+  # needs nothing of each other goes on at once (.github/background.sh) -- the IPSW fetched and unpacked while the kernel
+  # is built.
   image:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
