@@ -1,0 +1,162 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8a8dcb6..99d092b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -8,6 +8,9 @@ members = [
+     "rust/runner-tablet",
+     "rust/harness-host",
+     "rust/native-metal-v2-ffi",
++    # hakios-u880: the port's own, beside backend-linux-msm (overlays: no upstream file's content is changed)
++    "rust/backend-hakios-adreno7",
++    "rust/hakios-adreno7-integration",
+ ]
+ 
+ [workspace.package]
+diff --git a/rust/backend-xnu-adreno/Cargo.toml b/rust/backend-xnu-adreno/Cargo.toml
+index 4b59ebd..8f8a6d9 100644
+--- a/rust/backend-xnu-adreno/Cargo.toml
++++ b/rust/backend-xnu-adreno/Cargo.toml
+@@ -5,6 +5,13 @@ edition.workspace = true
+ license.workspace = true
+ description = "macOS/XNU NativeAdrenoABI v2 (AGXAccelerator 0x4147 tunnel) backend for NativeMetal"
+ 
++[features]
++default = []
++# hakios-u880: the kernel there is not UniXNU's (no AGXAccelerator tunnel, no per-client page tables). With this,
++# `transport::iokit` is `backend-hakios-adreno7`'s: the same functions over that kernel's own GPU user client.
++hakios-adreno7 = ["dep:backend-hakios-adreno7"]
++
+ [dependencies]
+ native-metal-schema = { path = "../../schema/rust" }
+ metal-plan = { path = "../metal-plan" }
++backend-hakios-adreno7 = { path = "../backend-hakios-adreno7", optional = true }
+diff --git a/rust/backend-xnu-adreno/src/transport.rs b/rust/backend-xnu-adreno/src/transport.rs
+index 4bbae3f..1a8ae02 100644
+--- a/rust/backend-xnu-adreno/src/transport.rs
++++ b/rust/backend-xnu-adreno/src/transport.rs
+@@ -84,7 +84,8 @@ pub trait XnuAdrenoTransport: Send {
+ // ============================================================================
+ // Real macOS / XNU IOKit Transport (`AGXAccelerator` open type 0x4147)
+ // ============================================================================
+-#[cfg(any(target_os = "macos", target_os = "ios"))]
++// hakios-u880: with feature `hakios-adreno7` the module below is `backend-hakios-adreno7`'s (end of this file).
++#[cfg(all(any(target_os = "macos", target_os = "ios"), not(feature = "hakios-adreno7")))]
+ pub mod iokit {
+     use core::ptr::{read_volatile, write_volatile};
+     use core::sync::atomic::{fence, Ordering};
+@@ -1453,3 +1454,101 @@ impl XnuAdrenoTransport for MockXnuTransport {
+         }
+     }
+ }
++
++// ============================================================================
++// hakios-u880: the same module over the hakios kernel's own GPU user client (`backend-hakios-adreno7`)
++// ============================================================================
++// The kernel there speaks Linux msm's requests through `HakiosGPUUserClient`, one IOKit selector each, and has one
++// page table for every client; there is no `AGXAccelerator` tunnel to probe for. `backend-hakios-adreno7` translates
++// each ABI method onto it and keeps upstream's function names and signatures, that nothing else in this crate or in
++// `native-metal-v2-ffi` changes.
++#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "hakios-adreno7"))]
++pub mod iokit {
++    use super::*;
++    /// The IOKit connection's name (`io_connect_t`), as the functions below take it.
++    pub type IoConnect = u32;
++    pub type IoKitAdrenoTransport = backend_hakios_adreno7::HakiosTransport;
++
++    /// One ABI method through a `connect`: the tunnel's signature, answered by the hakios kernel's own request
++    /// (`backend-hakios-adreno7::translate`), the errors in this crate's terms.
++    pub fn call_tunnel_raw(
++        connect: IoConnect,
++        selector: u32,
++        abi_method: u32,
++        input: &[u8],
++        output: &mut [u8],
++    ) -> Result<usize, XnuAdrenoError> {
++        backend_hakios_adreno7::transport::call_tunnel_raw(connect, selector, abi_method, input, output)
++            .map_err(XnuAdrenoError::from)
++    }
++
++    /// Maps a BO's CPU view (`IOConnectMapMemory64`) directly on the connection.
++    pub fn map_cpu_view_raw(connect: IoConnect, token: u32) -> Result<(*mut u8, usize), XnuAdrenoError> {
++        backend_hakios_adreno7::transport::map_cpu_view_raw(connect, token).map_err(XnuAdrenoError::from)
++    }
++
++    /// Unmaps a previously mapped BO CPU view directly on the connection.
++    pub fn unmap_cpu_view_raw(connect: IoConnect, token: u32, addr: *mut u8) -> Result<(), XnuAdrenoError> {
++        backend_hakios_adreno7::transport::unmap_cpu_view_raw(connect, token, addr).map_err(XnuAdrenoError::from)
++    }
++
++    /// `WAIT_FENCE` directly on the connection, no lock of the device held.
++    pub fn wait_fence_tunnel_raw(
++        connect: IoConnect,
++        selector: u32,
++        fence_value: u64,
++        timeout_ns: u64,
++    ) -> Result<(), XnuAdrenoError> {
++        backend_hakios_adreno7::transport::wait_fence_tunnel_raw(connect, selector, fence_value, timeout_ns)
++            .map_err(XnuAdrenoError::from)
++    }
++
++    /// `GET_STATUS` directly on the connection.
++    pub fn poll_status_tunnel_raw(
++        connect: IoConnect,
++        selector: u32,
++    ) -> Result<crate::abi::NativeAdrenoAbiStatus, XnuAdrenoError> {
++        // That crate lays `abi.rs` out by including this file's sibling by path: the same bytes, its own type.
++        let status = backend_hakios_adreno7::transport::poll_status_tunnel_raw(connect, selector).map_err(XnuAdrenoError::from)?;
++        let mut ours = crate::abi::NativeAdrenoAbiStatus::default();
++        crate::abi::as_bytes_mut(&mut ours).copy_from_slice(backend_hakios_adreno7::abi::as_bytes(&status));
++        Ok(ours)
++    }
++}
++/// hakios-u880: `backend-hakios_adreno7::Error` in this crate's terms (a variant for each).
++#[cfg(feature = "hakios-adreno7")]
++impl From<backend_hakios_adreno7::Error> for XnuAdrenoError {
++    fn from(e: backend_hakios_adreno7::Error) -> Self {
++        use backend_hakios_adreno7::Error as E;
++        match e {
++            E::IoKit { method, status } => XnuAdrenoError::IoKitError { method, status },
++            E::InvalidArgument(why) => XnuAdrenoError::InvalidArgument(why),
++            E::AbiMismatch(why) => XnuAdrenoError::AbiMismatch(why),
++            E::UnsupportedMethod(m) => XnuAdrenoError::UnsupportedMethod(m),
++            E::InvalidBoHandle => XnuAdrenoError::InvalidBoHandle,
++            E::UnsupportedChip(chip) => XnuAdrenoError::UnsupportedChip(chip),
++        }
++    }
++}
++/// hakios-u880: the transport of that kernel as the backend's trait wants it.
++#[cfg(feature = "hakios-adreno7")]
++impl XnuAdrenoTransport for backend_hakios_adreno7::HakiosTransport {
++    fn call_tunnel(
++        &mut self,
++        abi_method: u32,
++        input: &[u8],
++        output: &mut [u8],
++    ) -> Result<usize, XnuAdrenoError> {
++        backend_hakios_adreno7::transport::call_tunnel_raw(self.raw_connect(), 0, abi_method, input, output)
++            .map_err(XnuAdrenoError::from)
++    }
++
++    /// The client memory of the type that is the buffer's handle (`IOConnectMapMemory64`).
++    fn map_cpu_view(&mut self, token: u32) -> Result<(*mut u8, usize), XnuAdrenoError> {
++        backend_hakios_adreno7::transport::map_cpu_view_raw(self.raw_connect(), token).map_err(XnuAdrenoError::from)
++    }
++
++    fn unmap_cpu_view(&mut self, token: u32, addr: *mut u8) -> Result<(), XnuAdrenoError> {
++        backend_hakios_adreno7::transport::unmap_cpu_view_raw(self.raw_connect(), token, addr).map_err(XnuAdrenoError::from)
++    }
++}
+diff --git a/rust/native-metal-v2-ffi/Cargo.toml b/rust/native-metal-v2-ffi/Cargo.toml
+index 723b779..5641072 100644
+--- a/rust/native-metal-v2-ffi/Cargo.toml
++++ b/rust/native-metal-v2-ffi/Cargo.toml
+@@ -14,6 +14,9 @@ default = []
+ # IOKit + in-process PM4 emission, so `tools/run_objc_tests.py` can drive the ObjC++ runtime
+ # on a host Mac without the Adreno kernel extension.
+ host-mock = []
++# hakios-u880: NativeAdrenoABI v2 over the hakios kernel's HakiosGPU user client (`backend-hakios-adreno7`) instead
++# of UniXNU's AGXAccelerator tunnel.
++hakios-adreno7 = ["backend-xnu-adreno/hakios-adreno7"]
+ 
+ [dependencies]
+ native-metal-schema = { path = "../../schema/rust" }

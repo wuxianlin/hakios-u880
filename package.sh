@@ -10,7 +10,7 @@
 #     kernel.bin                  the kernel as it was built, for a look and for a report
 #     hakios-pin, lpmeta.py       the launcher's on the tablet and on the host (tools/)
 #     hackios.py, run.sh, run.bat, README.txt   the launcher (launcher/)
-#     NOTICE.md                   the licences of what the release carries that is not its own (TrollStore)
+#     NOTICE.md                   the licences of what the release carries that is not its own (TrollStore; NativeMetal and its Mesa where `gpu native' was asked for)
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 VER=$(git describe --tags --always 2>/dev/null || echo dev)

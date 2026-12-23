@@ -3,6 +3,55 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **NativeMetal, the other Metal driver, asked for by name (2026-12-23 and 24, the Alldocube U880, runs 927 to 934, 941, 942, 944).**
+  Metal driver written for the Adreno itself, UniXNU's ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal),
+  BSD-2-Clause-Patent, at the commit `tools/gpu/native-metal/build.sh` names, with four patches of the port's beside it and its
+  files over them): Apple's AIR, made of the shader source by Apple's own compiler service, to the Adreno's shaders by Mesa's
+  compiler, and command streams of its own to the kernel -- no Vulkan, no Turnip, no metal2vulkan, the three the GPU's user space
+  goes through today.  The kernel it was written for is UniXNU's; this one speaks Linux msm's requests through its GPU service, so
+  between the two is a crate of the port's (`tools/gpu/native-metal/overlay/rust/backend-hakios-adreno7`) that answers NativeMetal's
+  21 kernel calls on the HakiosGPU user client, whose protocol is not changed; the numbers that are the Adreno 732's and not the
+  740's (half the GMEM, three CCUs, five registers) are a patch of the port's.  The kernel's part: with metal=1 its IOAcceleratorES
+  names either plug-in, HakiosMetal's or NativeMetal's, as the boot-arg `metal_plugin=` says (HakiosMetal's without it), and
+  setProperties takes either pair, so a running system is switched without a boot (`metal_props on NativeAdrenoMetal
+  NativeAdrenoMetalDevice`: the processes that ask Metal from then on load it).  The bundle is not in an image by default:
+  `docker/build.sh gpu native` builds it (build/ios27/obj/NativeAdrenoMetal.bundle), and the system image, made again, carries it on
+  the system volume itself (`darwin/tools/mkimage26.py`: /System/Library/Extensions/NativeAdrenoMetal.bundle, where Metal opens it;
+  the small image has no room for both plug-ins: with them its payload was 68760840 bytes, and the loader takes 66060288 over USB).
+  `nmtest`, built by name (`tools/gpu/native-metal/build.sh nmtest`), draws through Metal's public API alone, step by step, each
+  said on stderr.
+  Seen.  Runs 927 to 931: the pair taken by `metal_props`, the bundle loaded by Metal's discovery, and
+  `MTLCreateSystemDefaultDevice()` nil with not one line of the plug-in's -- the transport's first call of IOKit looked for the
+  GPU's service through a port of nobody's where IOKit takes its default (kIOMainPortDefault, 0; read in 27.2's IOKit: a value that
+  is not 0 is used as it is).  A probe of the port's own ended by signal 11 at the same time, by its own second release of the
+  receiver of its call to the plug-in's init.  Mended: the GPU's being found and opened is one function over the calls of IOKit,
+  tested on the build host against a model of them, and it keeps its last error for the plug-in to say.  Run 934, with the
+  diagnostic bundle (each step of a device's making on stderr): every line from the bundle's loading to "device: made: ... handed to
+  Metal", and `MTLCreateSystemDefaultDevice() = NMV2MetalDevice`; the kernel asked what the GPU is: chip 0x43030b00, GMEM 1572864
+  bytes; the system's _MTLDevice: 56 ivars, an instance of 656 bytes, its limits struct at 8, 46 fields of it filled (264 bytes).
+  Runs 941 and 942, nmtest (`nmtest --timeout=30`, after the switch): the device -- NMV2MetalDevice, named for a 740 as the plug-in
+  names every chip but a 750; Apple1 to Apple3 and Common1 to Common3 answered yes, Apple4, Apple5 and Metal3 no.  A buffer of 16384
+  bytes written and read by the processor through its mapping, then copied by the GPU: the first submission through the plug-in's
+  command streams and the transport to the kernel's MSM_GEM_SUBMIT ("submit #1 rc=0"), 7.6 ms and 14.6 ms from commit to done, the
+  4096 words the original's.  A render pass clearing 64x64: 1.2 ms and 1.3 ms, the pixel (32, 32) read back B 191 G 128 R 64 A 255,
+  the clear colour to a byte.  Step 4 failed: `newLibraryWithSource:` answered "domain MTLLibraryErrorDomain code 3: error: invalid
+  value 'metal16640.0' in '-std=metal16640.0'" -- the plug-in had reached Apple's compiler ("MTLCompiler init
+  path=/System/Library/PrivateFrameworks/MTLCompiler.framework/Versions/32023/MTLCompiler"), which refused the -std: the plug-in
+  takes a language version apart as major and minor for it, and the port's header that stands in for what the 16.5 SDK has not of
+  Metal's had guessed MTLLanguageVersion3_1 as 0x41000000, where the SDK's own constants are (major << 16) + minor.  Mended, (3 <<
+  16) + 1 (the plug-in's own test asks `-std=metal3.1` of it; the value is nowhere handed to the system's Metal, only printed into
+  the -std), and the plain bundle built again.  In 941 nmtest had printed every object of its own as "@" -- its printf given a
+  format of Cocoa's: mended; and `--only=6`, which ran step 1 alone and said PASS, now makes the command queue where it is wanted
+  and counts a step asked for and not run as a failure.
+  Run 944, the plain bundle made again with the mended header: the device, the copy (169 ms) and the clear (153 ms, its pixel right)
+  -- the first boot of a new image, its icons being made; 7.6 and 1.2 ms in 941 --; step 4: the library compiled from source in
+  6063 ms -- Apple's front end to AIR, the bundle's Mesa to ir3: the compiler's first use on the tablet --, the pipeline state in
+  11 ms, 4096 threads dispatched in 0.4 ms, the 4096 values read back i * 3 + 1.  Step 5: its library in 22 ms, the pipeline in
+  3 ms, a triangle committed and done in 0.6 ms, and the centre pixel the clear's blue, not the triangle's red; then nmtest ended
+  by signal 11 in Metal's own code (a load from a second argument that was no pointer: 0x30), under two frames of nmtest's: not
+  read yet.  `nmtest --only=6`, a frame at the panel's size: an IOSurface-backed texture of 1488x2266 (the kernel given the
+  IOSurface by its ID), cleared to green in 17.7 ms, the pixel right by getBytes: and in the IOSurface's own memory, and the
+  picture put on the panel by the kernel's copy.  Not yet: a draw's pixels, the system's own drawing on NativeMetal.
 - **TrollStore, the application installer, in the images (2026-12-23, the Alldocube U880, runs 932 to 940).**  An application of the
   user's comes in by the launcher ("The user's applications, taken into the system at every boot", below): with the
   computer, before the boot.  To install one on the tablet itself, from

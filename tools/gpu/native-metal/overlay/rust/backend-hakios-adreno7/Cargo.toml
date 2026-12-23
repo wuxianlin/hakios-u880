@@ -1,0 +1,14 @@
+[package]
+name = "backend-hakios-adreno7"
+version.workspace = true
+edition.workspace = true
+# The port's own (hakios-u880): MIT, as the rest of what it adds. Linked beside upstream's BSD-2-Clause-Patent code.
+license = "MIT"
+description = "NativeAdrenoABI v2 over the hakios kernel's HakiosGPU user client (Adreno 732, Alldocube U880)"
+
+[features]
+default = []
+# A model of the kernel for a build host (`fake`): the translation is tested against it where there is no GPU.
+fake-kernel = []
+
+[dependencies]

@@ -4354,6 +4354,7 @@ extern uint32_t gpu_va, gpu_log;        /* board/adreno.c's boot-args gpu_va and
 
 static bool gpu_kept;
 static uint32_t gpu_fence;              /* the number of the last submission */
+static uint32_t gpu_recoveries;         /* the 3D core's recoveries in this run (adreno7_gpu_recover): what the port's own parameter 0x100 answers */
 static uint32_t gpu_timed;              /* ... of the last whose times have been added up */
 static uint64_t gpu_ticks;
 static uint32_t gpu_timed_count;
@@ -4818,6 +4819,15 @@ adreno7_gpu_parameter(uint32_t which, uint64_t *value)
 		return true;
 	case 0x14:                              /* UCHE_TRAP_BASE */
 		*value = UCHE_TRAP_ADDRESS;
+		return true;
+	/*
+	 * 0x100 is not Linux's: the port's own (2026-12-23), how many times the 3D core was recovered in this run
+	 * (adreno7_gpu_recover, with boot-arg gpu_recover=1). NativeMetal reads it as its fault count, that a client
+	 * learns its lost work for what it is (tools/gpu/native-metal in the port's repository). MSM_PARAM_FAULTS
+	 * (0x09) stays 0 as before: Turnip takes any change of it for a device lost.
+	 */
+	case 0x100:
+		*value = gpu_recoveries;
 		return true;
 	case 0x0e:                              /* VA_START */
 	case 0x0f:                              /* VA_SIZE: as board/adreno.c answers them (its gpu_va) */
@@ -6059,7 +6069,6 @@ adreno7_gpu_report(const char *why)
 bool
 adreno7_gpu_recover(void)
 {
-	static uint32_t recoveries;
 	uint32_t enabled = 0, fence_status;
 	uint32_t was_step = step, was_newest = newest_step, was_pause = pause_ms;
 	bool done;
@@ -6067,13 +6076,13 @@ adreno7_gpu_recover(void)
 	if (!PE_parse_boot_argn("gpu_recover", &enabled, sizeof(enabled)) || enabled == 0 || !gpu_kept) {
 		return false;
 	}
-	if (recoveries >= A7_GPU_RECOVERIES) {
-		printf("adreno7: the 3D core has been recovered %u times in this run already: no more\n", recoveries);
+	if (gpu_recoveries >= A7_GPU_RECOVERIES) {
+		printf("adreno7: the 3D core has been recovered %u times in this run already: no more\n", gpu_recoveries);
 		return false;
 	}
-	recoveries++;
+	gpu_recoveries++;
 	printf("adreno7: recovering the 3D core (%u of at most %u in this run): status %#x, interrupts %#x, ring read up to %u of %u, "
-	    "the last submission %u\n", recoveries, A7_GPU_RECOVERIES, rd(gpu.base + RBBM_STATUS), rd(gpu.base + RBBM_INT_0_STATUS),
+	    "the last submission %u\n", gpu_recoveries, A7_GPU_RECOVERIES, rd(gpu.base + RBBM_STATUS), rd(gpu.base + RBBM_INT_0_STATUS),
 	    rd(gpu.base + CP_RB_RPTR), ring_at, gpu_fence);
 	step = 0;                               /* (no pauses, nothing new: the steps below are a boot's, done again) */
 	newest_step = 0;
@@ -6108,7 +6117,7 @@ adreno7_gpu_recover(void)
 	to_memory(core_scratch.memory + GPU_FENCE_AT, 4);
 	gpu_timed = gpu_fence;
 	printf("adreno7: THE 3D CORE IS RECOVERED (%u time%s in this run); submissions up to %u are given up as done\n",
-	    recoveries, recoveries == 1 ? "" : "s", gpu_fence);
+	    gpu_recoveries, gpu_recoveries == 1 ? "" : "s", gpu_fence);
 	return true;
 }
 

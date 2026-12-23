@@ -11582,7 +11582,7 @@ index c2f0a17f83a4082b6a8bcb9b07841759a45b7370..7b17055ac5801d434e209ff8bd454464
 +
  #endif /* _IOKIT_MINIDRIVERS_H */
 diff --git a/drivers/iokit/MiniIOMobileFramebuffer.cpp b/drivers/iokit/MiniIOMobileFramebuffer.cpp
-index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..d15d67fb2d9e63e9ef97e8a34a553788c99bd537 100644
+index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b4572cd02a6 100644
 --- a/drivers/iokit/MiniIOMobileFramebuffer.cpp
 +++ b/drivers/iokit/MiniIOMobileFramebuffer.cpp
 @@ -54,6 +54,7 @@ enum {
@@ -12221,6 +12221,145 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..d15d67fb2d9e63e9ef97e8a34a553788
  		if (in[2] == kFBNotifyVSync && gTouchLat) {
  			hakios_tl("tl: Y %s at %llu\n", in[0] != 0 ? (fVSyncRunning ? "on-running" : "on") : "asked-off",
  			    micros(mach_absolute_time()));
+@@ -3179,9 +3504,31 @@ publishDisplayNode(void)
+ /* Metal's step 2 reads exactly these two, in this order, off this service (docs/metal.md 1). */
+ #define kAcceleratorPluginNameKey      "MetalPluginName"
+ #define kAcceleratorPluginClassNameKey "MetalPluginClassName"
+-/* ... and the only values they take here: our plug-in's (components/metal/plugin) */
++/* ... and the only values they take here: our plug-in's (components/metal/plugin) ... */
+ #define kAcceleratorPluginName         "HakiosMetal"
+ #define kAcceleratorPluginClassName    "HakiosMetalDevice"
++/* ... and, since 2026-12-23 (the hakios-u880 port), NativeMetal's: UniXNU's native Metal driver for the Adreno over
++ * the port's own transport (tools/gpu/native-metal in the port's repository), which the small image carries as
++ * lib/NativeAdrenoMetal.bundle. The two names of each are a pair: a plug-in is put on the service whole or not at all. */
++#define kNativeMetalPluginName         "NativeAdrenoMetal"
++#define kNativeMetalPluginClassName    "NativeAdrenoMetalDevice"
++
++static const char *const kAcceleratorPlugins[][2] = {
++	{ kAcceleratorPluginName, kAcceleratorPluginClassName },
++	{ kNativeMetalPluginName, kNativeMetalPluginClassName },
++};
++
++/* The pair of the plug-in of that name, or NULL. */
++static const char *const *
++acceleratorPluginNamed(const char * name)
++{
++	for (const auto & plugin : kAcceleratorPlugins) {
++		if (strncmp(name, plugin[0], 32) == 0) {
++			return plugin;
++		}
++	}
++	return NULL;
++}
+ 
+ static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
+ 
+@@ -3224,10 +3571,11 @@ OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+  *
+  * Everything else is refused, and refused whole, before anything is set: every process on the
+  * machine can reach this method and the only thing it exists for is this one switch. That goes for
+- * the values too: each property is either our plug-in's own name (kAcceleratorPluginName,
+- * kAcceleratorPluginClassName) or empty. Metal makes a path of the first, so any other string
+- * -- "../../../tmp/x", say -- would have every process that asks Metal for a device afterwards
+- * load a bundle of the sender's choosing; compared whole with our name, no "/" or ".." gets by.
++ * the values too: each property is either the name of one of the plug-ins above
++ * (kAcceleratorPlugins) or empty, and what the two would be after the call is one plug-in's pair,
++ * or nothing. Metal makes a path of the first, so any other string -- "../../../tmp/x", say --
++ * would have every process that asks Metal for a device afterwards load a bundle of the sender's
++ * choosing; compared whole with our names, no "/" or ".." gets by.
+  */
+ IOReturn
+ IOAcceleratorES::setProperties(OSObject * properties)
+@@ -3272,14 +3620,54 @@ IOAcceleratorES::setProperties(OSObject * properties)
+ 			keys->release();
+ 			return kIOReturnBadArgument;
+ 		}
+-		if (value->getLength() != 0 && !value->isEqualTo(key->isEqualTo(kAcceleratorPluginNameKey) ?
+-		    kAcceleratorPluginName : kAcceleratorPluginClassName)) {
+-			IOLog("IOAcceleratorES: refusing %s from %s: it is \"%s\" or nothing\n", key->getCStringNoCopy(), who,
+-			    key->isEqualTo(kAcceleratorPluginNameKey) ? kAcceleratorPluginName : kAcceleratorPluginClassName);
++		if (value->getLength() == 0) {
++			continue;                   /* (empty: taken off) */
++		}
++		bool known = false;
++		for (const auto & plugin : kAcceleratorPlugins) {
++			known = known || value->isEqualTo(plugin[key->isEqualTo(kAcceleratorPluginNameKey) ? 0 : 1]);
++		}
++		if (!known) {
++			IOLog("IOAcceleratorES: refusing %s from %s: \"%s\" is no plug-in's here\n", key->getCStringNoCopy(), who,
++			    value->getCStringNoCopy());
+ 			keys->release();
+ 			return kIOReturnBadArgument;
+ 		}
+ 	}
++	/* What the two would be once set: one plug-in's pair, or neither. A name without its class (or the
++	 * other way about) is a bundle Metal would open for a class it has not. */
++	{
++		const char * name = NULL, * cls = NULL;
++		keys->reset();
++		while ((next = keys->getNextObject()) != NULL) {
++			const OSSymbol * key = OSDynamicCast(OSSymbol, next);
++			OSString * value = OSDynamicCast(OSString, dict->getObject(key));
++
++			if (value->getLength() != 0) {
++				(key->isEqualTo(kAcceleratorPluginNameKey) ? name : cls) = value->getCStringNoCopy();
++			}
++		}
++		if (name == NULL || cls == NULL) {
++			OSString * kept = OSDynamicCast(OSString, getProperty(kAcceleratorPluginNameKey));
++			if (name == NULL && kept != NULL) {
++				name = kept->getCStringNoCopy();
++			}
++			kept = OSDynamicCast(OSString, getProperty(kAcceleratorPluginClassNameKey));
++			if (cls == NULL && kept != NULL) {
++				cls = kept->getCStringNoCopy();
++			}
++		}
++		if (name != NULL && cls != NULL) {
++			const char *const * plugin = acceleratorPluginNamed(name);
++
++			if (plugin == NULL || strncmp(cls, plugin[1], 32) != 0) {
++				IOLog("IOAcceleratorES: refusing %s from %s: \"%s\" with \"%s\" is no plug-in's two names\n",
++				    kAcceleratorPluginClassNameKey, who, name, cls);
++				keys->release();
++				return kIOReturnBadArgument;
++			}
++		}
++	}
+ 	keys->reset();
+ 	while ((next = keys->getNextObject()) != NULL) {
+ 		const OSSymbol * key = OSDynamicCast(OSSymbol, next);
+@@ -3312,11 +3700,26 @@ publishAccelerator(IOService * provider)
+ 		accelerator->setName("sgx");
+ 		/* (before registerService: whoever finds the service finds it with them) */
+ 		if (gAcceleratorTakesProperties) {
+-			accelerator->setProperty(kAcceleratorPluginNameKey, kAcceleratorPluginName);
+-			accelerator->setProperty(kAcceleratorPluginClassNameKey, kAcceleratorPluginClassName);
++			/* boot-arg metal_plugin=NAME: which of the plug-ins above the boot starts with (the tree's own
++			 * when not given, or a name that is not one of them) */
++			const char *const * plugin = kAcceleratorPlugins[0];
++			char wanted[64];
++
++			if (PE_parse_boot_argn("metal_plugin", wanted, sizeof(wanted))) {
++				const char *const * named = acceleratorPluginNamed(wanted);
++
++				if (named != NULL) {
++					plugin = named;
++				} else {
++					IOLog("IOAcceleratorES: metal_plugin=%s is no plug-in's here (HakiosMetal, NativeAdrenoMetal): %s\n",
++					    wanted, kAcceleratorPlugins[0][0]);
++				}
++			}
++			accelerator->setProperty(kAcceleratorPluginNameKey, plugin[0]);
++			accelerator->setProperty(kAcceleratorPluginClassNameKey, plugin[1]);
+ 			/* the first line to look for in the log of such a boot */
+-			IOLog("IOAcceleratorES: metal=%u: Metal's plug-in is HakiosMetal (HakiosMetalDevice); user space may "
+-			    "remove or restore " kAcceleratorPluginNameKey " and " kAcceleratorPluginClassNameKey "\n", metal);
++			IOLog("IOAcceleratorES: metal=%u: Metal's plug-in is %s (%s); user space may remove or restore "
++			    kAcceleratorPluginNameKey " and " kAcceleratorPluginClassNameKey "\n", metal, plugin[0], plugin[1]);
+ 		}
+ 		accelerator->registerService();
+ 	}
 diff --git a/drivers/iokit/MiniIOSurface.cpp b/drivers/iokit/MiniIOSurface.cpp
 index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a78b1b5738 100644
 --- a/drivers/iokit/MiniIOSurface.cpp

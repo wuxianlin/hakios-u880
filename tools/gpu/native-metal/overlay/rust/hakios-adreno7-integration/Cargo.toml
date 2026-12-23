@@ -1,0 +1,14 @@
+[package]
+name = "hakios-adreno7-integration"
+version.workspace = true
+edition.workspace = true
+# The port's own (hakios-u880): MIT, as the rest of what it adds.
+license = "MIT"
+description = "Upstream's XnuAdrenoBackend, unmodified, over backend-hakios-adreno7's translation and its model of the hakios kernel: host tests"
+publish = false
+
+[dependencies]
+backend-hakios-adreno7 = { path = "../backend-hakios-adreno7", features = ["fake-kernel"] }
+backend-xnu-adreno = { path = "../backend-xnu-adreno", features = ["hakios-adreno7"] }
+native-metal-schema = { path = "../../schema/rust" }
+metal-plan = { path = "../metal-plan" }

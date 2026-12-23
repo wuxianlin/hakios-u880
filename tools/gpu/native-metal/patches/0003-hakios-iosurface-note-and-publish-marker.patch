@@ -1,0 +1,42 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index a2e0ced..343570f 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -158,6 +158,13 @@ static inline kern_return_t nm_v2_mach_vm_region_recurse(vm_map_read_t target_ta
+ #include "native_metal/command_batch.h"
+ #include "native_metal/resource_contract.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/descriptors_a740.h"
++
++// hakios-u880 (2026-12-23): the port's kernel is told which IOSurface lies at the address a root is imported from,
++// before it is (backend-hakios-adreno7 gives its kernel an IOSurface by its ID, not by its pages: the kernel then
++// knows what is drawn into it, and what shows it). Weak: UniXNU's own transport has no such function, and nothing
++// is told there.
++extern "C" void nm_v2_hakios_note_iosurface(uint64_t base, uint64_t bytes, uint32_t surface_id)
++    __attribute__((weak_import));
+ #include "../../cpp/pm4-a740/include/pm4_a740/ubwc_a740.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h"
+ 
+@@ -1722,6 +1729,13 @@ static BOOL nm_check_publish_marker(void) {
+     if (access(marker.fileSystemRepresentation, F_OK) == 0) {
+         return YES;
+     }
++    // hakios-u880: the port's small image carries the bundle itself, and the system volume links
++    // /System/Library/Extensions to it: the marker is in the bundle's own directory there (it is read through
++    // the link as well as beside it).
++    NSString *inside = [bundleDir stringByAppendingPathComponent:@"NativeAdrenoMetal.publish"];
++    if (access(inside.fileSystemRepresentation, F_OK) == 0) {
++        return YES;
++    }
+     // Also honor explicit env override for standalone CLI harness testing on macOS.
+     const char *env = getenv("NATIVE_ADRENO_METAL_FORCE_PUBLISH");
+     return (env && env[0] == '1') ? YES : NO;
+@@ -7483,6 +7497,9 @@ nmv2_ios_root_unlocked:
+     const uint16_t rootLayout = wantUbwc4 ? NM_LAYOUT_UBWC_4 : NM_LAYOUT_LINEAR;
+     NmV2ResourceInfo rootInfo{};
+     uint32_t effGpuAccess = effWantRo ? 1u : 3u;
++    if (nm_v2_hakios_note_iosurface) {
++        nm_v2_hakios_note_iosurface(pageAlignedBase, totalPinBytes, iosurfaceId);
++    }
+     int32_t rc = nm_v2_resource_alloc_ex(
+         _dev, NM_RES_EXTERNAL_IOSURFACE, totalPinBytes, 4096, fmt, rootLayout,
+         width, height, bpr, pageAlignedBase, effGpuAccess, &effGpuAccess, &rootInfo);

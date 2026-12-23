@@ -70,6 +70,8 @@ the sources kept here were told to be its.)
 ```sh
 docker/build.sh image           # every step below, in this order
 docker/build.sh image small boot   # or the steps named
+docker/build.sh gpu native      # NativeMetal, the other Metal driver, by name (tools/gpu/native-metal/build.sh): before `image system', which puts its bundle on the system volume
+docker/build.sh run 'tools/gpu/native-metal/build.sh nmtest'   # nmtest, the test tool of its first pixels, by name
 ```
 
 | Step | What comes out |
@@ -79,6 +81,8 @@ docker/build.sh image small boot   # or the steps named
 | `libraries` | `build/ios27/obj/`: the libraries the kernel inserts into processes (`darwin/userland/inj26.sh`, at the addresses of the IPSW's own dyld cache), and the VideoToolbox plug-in of the Iris decoder, AV1 by dav1d (`vt26.sh`) |
 | `gpu` | `build/ios27/obj/`: the user space of the GPU (`tools/gpu/build.sh`) -- Mesa's Turnip (`libvulkan_freedreno.dylib`) and the Metal plug-in over Metal on Vulkan (`HakiosMetal`: the tree's `components/metal/plugin` with AdrenoMetal and metal2vulkan linked in); its work under `build/gpu/` |
 | `trollstore` | `build/ios27/obj/`: TrollStore, the application installer (`TrollStore.app`, which the system image puts in `/Applications`), and its root helper (`trollstorehelper`, which the small image puts in `/hakios/bin`) -- built of this repository (`tools/trollstore/build.sh`); its work under `build/trollstore/` |
+| `gpu native` | `build/ios27/obj/NativeAdrenoMetal.bundle` (`tools/gpu/native-metal/build.sh`, asked for by name: not among the image's steps, and not in an image unless it was asked for before `system`): UniXNU's native Metal for the Adreno, over the port's transport to the kernel's GPU service -- which the system image, made again, puts on the system volume itself (`/System/Library/Extensions/NativeAdrenoMetal.bundle`: the small image has no room for both plug-ins); its work under `build/gpu/native-metal/` |
+| `nmtest` | `build/ios27/obj/nmtest`, and a copy in `build/ios27/extra/bin/` (`tools/gpu/native-metal/build.sh nmtest`, by name): the first pixels through NativeMetal in one process, each step said on stderr; run in a process started after `metal_props on NativeAdrenoMetal NativeAdrenoMetalDevice` |
 | `small` | `build/ios27/root26-darwin.apfs`: the small image (`/hakios`) -- our programs, the libraries, the tablet's firmware as `/fw` (`firmware/`; a tablet's sensors' registry is not put in: the launcher reads it off the tablet itself at `put`, `docs/DESIGN.md`), the jobs (`tools/rc.jobs`); the kernel's first root on this tablet, its `/sbin/launchd` stage0dsu |
 | `system` | `build/ios27/system.apfs`: the system volume of the IPSW, pruned, with our launchd jobs and (`--shaders`) the system's Metal libraries |
 | `camera`, `small` | The identity's camera resources off the system volume (`tools/camera-resources.py`), into the small image |

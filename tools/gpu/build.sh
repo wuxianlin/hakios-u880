@@ -18,7 +18,13 @@
 #              arm64, the runtime's architecture, with those linked in -- darwin/userland/metal.sh's build without them
 #              (the plug-in imports the five native_bridge_metal_* functions weakly): $OBJ/HakiosMetal
 #
+#   native    (asked for by name: not among the defaults) UniXNU's NativeMetal, native Metal for the Adreno -- AIR to
+#              ir3 by Mesa, PM4 of its own, no Vulkan -- over the port's transport, in arm64: tools/gpu/native-metal/build.sh,
+#              whose own steps are fetch rust mesa cpp bundle test: $OBJ/NativeAdrenoMetal.bundle, which a boot with
+#              metal=1 metal_plugin=NativeAdrenoMetal loads instead of HakiosMetal
+#
 #   tools/gpu/build.sh              every step, in the order above: compiler turnip m2v metal
+#   tools/gpu/build.sh native       NativeMetal's every step (one of its steps: tools/gpu/native-metal/build.sh STEP)
 #
 # Needs in the container what docker/Dockerfile has: meson, ninja, glslangValidator (Turnip's own shaders), llvm-ar,
 # xnu-clang's install_name_tool, and Rust (rustup's stable, 1.98 or later) with its target aarch64-apple-ios.  The network:
@@ -260,6 +266,11 @@ PY
 		mv -f "$G/HakiosMetal.new" "$OBJ/HakiosMetal"
 		echo "   HakiosMetal: $OBJ/HakiosMetal ($(stat -c %s "$OBJ/HakiosMetal") bytes), done $(date '+%T')"
 		;;
-	*) echo "gpu/build.sh: no such step: $step (compiler | turnip | m2v | metal)" >&2; exit 2 ;;
+	native)
+		# everything of it is there: what it takes of this script's environment (env.sh's), its pins and sums, its own
+		# tests; when it fails this script stops (set -e), as the steps above do
+		"$HERE/native-metal/build.sh"
+		;;
+	*) echo "gpu/build.sh: no such step: $step (compiler | turnip | m2v | metal | native)" >&2; exit 2 ;;
 	esac
 done

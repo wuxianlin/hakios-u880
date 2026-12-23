@@ -153,6 +153,26 @@ its publisher signs one, by its hash; what is the port's own in it is a patch be
 port's own (`drivers/board/adreno7.c`).  The device is hidden from iconservicesagent (`metal_hide=`): with it, in the port's
 runs, every icon of the home screen stayed a placeholder; on the processor it composes them.
 
+**NativeMetal, the other Metal driver**, is in the repository and asked for by name
+(`tools/gpu/native-metal/build.sh`; [tools/README.md](../tools/README.md), "NativeMetal, the other Metal driver"):
+UniXNU's native Metal for the Adreno ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal),
+BSD-2-Clause-Patent, at the commit the script names, with four patches of the port's beside it), where Apple's AIR
+goes to the Adreno's shaders by Mesa's compiler and the commands are its own -- no Vulkan, no Turnip, no metal2vulkan.
+It is here because the road the GPU's user space takes today costs three translations, and because it can be tried
+beside the system's own renderer without changing it: HakiosMetal stays what a boot draws with unless the boot-arg
+`metal_plugin=NativeAdrenoMetal` names the other, or a running system is switched (`metal_props`).  What is the port's
+own in it is the transport -- a crate between NativeMetal's 21 kernel calls and the kernel's GPU service, whose
+protocol is not changed, tested against a model of the kernel and of IOKit's calls --, the Adreno 732's numbers, the
+compat header for what the 16.5 SDK has not of Metal's newer declarations, and the kernel's naming of either plug-in;
+what is taken from elsewhere is at a pin and proven as it is taken (NativeMetal's tree at the pin; Mesa's archive by
+git's tree of the commit it is of, since its mirror writes it anew each time).  Its bundle lives on the system volume
+itself, `/System/Library/Extensions/NativeAdrenoMetal.bundle` (the tree's `darwin/tools/mkimage26.py`), not in the
+small image with HakiosMetal's: the payload over USB has no room for both.  It is in an image, and in a release, only
+where `gpu native` was asked for before the system image was made.  Seen on the tablet, 2026-12-23: a device through
+Metal's own discovery, the GPU's copy of a buffer as the first submission, a render pass's clear read back right, a
+compute library compiled from source at run time and run, a frame at the panel's size cleared and put on the panel.  Not
+seen: a draw's pixels, the system's own drawing on it.
+
 **The home screen's icons**: with 26.6.2's system volume SpringBoard begun by the boot asked for them while the system was
 still at its start's work and kept a placeholder for every one it was not given in time -- all of them on a first boot, nine
 of eighteen on the boots after it --, though the icons were there (iconservicesagent composes them in two seconds; a

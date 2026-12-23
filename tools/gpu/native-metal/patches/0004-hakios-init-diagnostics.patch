@@ -1,0 +1,226 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1491,6 +1491,41 @@ static void nm_v2_oslog_err(const char *fmt, ...) {
+     // Driver messages carry formats, sizes, selectors and error text only, so they are public.
+     os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);
+ }
++// ---- hakios-u880 (2026-12-23): why a device is not made --------------------------------------------------
++// patches/0004-hakios-init-diagnostics. The port's transport (rust/backend-hakios-adreno7) remembers its last error;
++// upstream's `nm_v2_device_create` answers a number alone, and a tablet that was handed nil had nothing to say. One
++// line when no device is made, always. Each step of `-initWithAcceleratorPort:` when the frontend is built with
++// -DNM_V2_HAKIOS_DIAG (tools/gpu/native-metal/build.sh with NM_V2_HAKIOS_DIAG=1): the marker, the kernel's answers,
++// the class and its size.
++extern "C" uint32_t nm_v2_hakios_last_error(char *buf, uint32_t cap);
++
++static const char *nm_v2_hakios_last_error_text(void) {
++    static char why[1024];
++    why[0] = 0;
++    (void)nm_v2_hakios_last_error(why, (uint32_t)sizeof(why));
++    return why;
++}
++
++// Said when a device is not made: with what the transport remembers of it. On stderr (and NATIVE_METAL_DIAG_LOG's
++// file), and in the unified log, where the compositor's and an app's stderr is not seen: the main session's tablet
++// was handed nil by the first process and had not one line of the frontend's to read (2026-12-23).
++static void nm_v2_hakios_say_no_device(io_service_t port, int status) {
++    const char *why = nm_v2_hakios_last_error_text();
++    nm_v2_diag_logf("hakios: no device: nm_v2_device_create(port %u) answered %d: %s", (unsigned)port, status, why);
++    nm_v2_oslog_err("no device: nm_v2_device_create(port %u) answered %d: %s", (unsigned)port, status, why);
++}
++
++#if defined(NM_V2_HAKIOS_DIAG)
++#define NM_V2_HAKIOS_STEP(...) nm_v2_diag_logf("hakios init: " __VA_ARGS__)
++// The bundle's own code ran: the first line of a diagnostic run.
++__attribute__((constructor)) static void nm_v2_hakios_diag_loaded(void) {
++    Dl_info info{};
++    const char *from = (dladdr((const void *)&nm_v2_hakios_diag_loaded, &info) && info.dli_fname) ? info.dli_fname : "?";
++    nm_v2_diag_logf("hakios init: the bundle is loaded, from %s (its diagnostics are compiled in)", from);
++}
++#else
++#define NM_V2_HAKIOS_STEP(...) ((void)0)
++#endif
+ 
+ // Log each distinct (code, message) error once per process, so a refusal is visible even when the
+ // client swallows the NSError (RenderBox, IconRendering, WebKit). Remembers up to 256 messages.
+@@ -1625,16 +1660,22 @@ static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
+     _didModifyFastLock = OS_UNFAIR_LOCK_INIT;
+     _liveShadowRootCount.store(0u, std::memory_order_relaxed);
+     _hasFaultedDirectRanges.store(false, std::memory_order_relaxed);
+-    if (nm_v2_device_create((uint32_t)port, &_dev) != NM_V2_OK || !_dev) {
++    NM_V2_HAKIOS_STEP("backend box: the device of the kernel, for the accelerator port %u", (unsigned)port);
++    const int32_t createStatus = nm_v2_device_create((uint32_t)port, &_dev);
++    if (createStatus != NM_V2_OK || !_dev) {
++        nm_v2_hakios_say_no_device(port, (int)createStatus);
+         if (_acceleratorPort) IOObjectRelease(_acceleratorPort);
+         _acceleratorPort = 0;
+         return nil;
+     }
++    NM_V2_HAKIOS_STEP("backend box: the device is made (%p)", (void *)(_dev ? _dev : nullptr));
+     // Chip-aware GPU priority defaults: compositor (WindowServer/backboardd) gets High
+     // (foreground=0, background=0 -> Ring 0), while normal client apps get Normal
+     // (A740: foreground=1, A750: foreground=2) and Disabled/background (background=3 -> Ring 1).
+     NmV2DeviceInfo initInfo{};
+     (void)nm_v2_device_get_info(_dev, &initInfo);
++    NM_V2_HAKIOS_STEP("backend box: the kernel's GPU is chip %#x, gmem %u bytes", (unsigned)initInfo.chip_id,
++                      (unsigned)initInfo.gmem_bytes);
+     const uint32_t chipId = initInfo.chip_id ? initInfo.chip_id : NM_ADRENO740_CHIP_ID;
+     const char *prog = getprogname();
+     const bool isCompositor =
+@@ -1713,8 +1754,10 @@ static NSError *nm_make_error(NSInteger code, NSString *msg) {
+ static BOOL nm_check_publish_marker(void) {
+     Dl_info info{};
+     if (!dladdr((const void *)&nm_check_publish_marker, &info) || !info.dli_fname) {
++        NM_V2_HAKIOS_STEP("marker: dladdr says where this code is not: taken as published");
+         return YES;
+     }
++    NM_V2_HAKIOS_STEP("marker: dladdr says the bundle's code is %s", info.dli_fname);
+     NSString *exePath = [NSString stringWithUTF8String:info.dli_fname];
+ #if TARGET_OS_OSX
+     // .../GPUBundles/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal
+@@ -1727,15 +1770,19 @@ static BOOL nm_check_publish_marker(void) {
+     NSString *gpuBundlesDir = [bundleDir stringByDeletingLastPathComponent];
+     NSString *marker = [gpuBundlesDir stringByAppendingPathComponent:@"NativeAdrenoMetal.publish"];
+     if (access(marker.fileSystemRepresentation, F_OK) == 0) {
++        NM_V2_HAKIOS_STEP("marker: %s is there (beside the bundle)", marker.fileSystemRepresentation);
+         return YES;
+     }
++    NM_V2_HAKIOS_STEP("marker: %s is not (errno %d)", marker.fileSystemRepresentation, errno);
+     // hakios-u880: the port's small image carries the bundle itself, and the system volume links
+     // /System/Library/Extensions to it: the marker is in the bundle's own directory there (it is read through
+     // the link as well as beside it).
+     NSString *inside = [bundleDir stringByAppendingPathComponent:@"NativeAdrenoMetal.publish"];
+     if (access(inside.fileSystemRepresentation, F_OK) == 0) {
++        NM_V2_HAKIOS_STEP("marker: %s is there (in the bundle)", inside.fileSystemRepresentation);
+         return YES;
+     }
++    NM_V2_HAKIOS_STEP("marker: %s is not either (errno %d): NOT published", inside.fileSystemRepresentation, errno);
+     // Also honor explicit env override for standalone CLI harness testing on macOS.
+     const char *env = getenv("NATIVE_ADRENO_METAL_FORCE_PUBLISH");
+     return (env && env[0] == '1') ? YES : NO;
+@@ -4306,10 +4353,15 @@ static inline BOOL nm_v2_iosurface_idle_root_expired(NMV2IoSurfaceRoot *r, uint6
+     if (!port) return nil;
+ #endif
+     _backendBox = [[NMV2BackendBox alloc] initWithAcceleratorPort:port];
+-    if (!_backendBox) return nil;
++    if (!_backendBox) {
++        NM_V2_HAKIOS_STEP("state: no backend box");
++        return nil;
++    }
+     _acceleratorPort = _backendBox->_acceleratorPort;
+     _dev = _backendBox->_dev;
+     nm_v2_device_get_info(_dev, &_devInfo);
++    NM_V2_HAKIOS_STEP("state: the backend box %p, the device %p, chip %#x", (void *)(__bridge void *)_backendBox,
++                      (void *)(_dev ? _dev : nullptr), (unsigned)_devInfo.chip_id);
+     if (!port || IORegistryEntryGetRegistryEntryID(port, &_registryID) != KERN_SUCCESS) {
+         _registryID = _devInfo.chip_id ? (uint64_t)_devInfo.chip_id : (uint64_t)NM_ADRENO740_CHIP_ID;
+     }
+@@ -47958,6 +48010,8 @@ static void nm_v2_fill_base_limits(id device) {
+     Class base = objc_getClass("_MTLDevice");
+     SEL limitsSel = sel_registerName("limits");
+     if (!base || !device || ![device isKindOfClass:base] || !class_getInstanceMethod(base, limitsSel)) {
++        NM_V2_HAKIOS_STEP("limits: nothing filled: %s", base ? (!device ? "no device" : (![device isKindOfClass:base] ?
++                          "not of _MTLDevice" : "no -limits")) : "no class _MTLDevice");
+         return;
+     }
+     // nm03 P0-5: Require attached NMV2DeviceState and claim per-device atomic once-flag so
+@@ -47970,9 +48024,13 @@ static void nm_v2_fill_base_limits(id device) {
+         return;
+     }
+     uint8_t *limits = ((uint8_t *(*)(id, SEL))objc_msgSend)(device, limitsSel);
+-    if (!limits) return;
++    if (!limits) {
++        NM_V2_HAKIOS_STEP("limits: -limits answered nothing");
++        return;
++    }
+     const ptrdiff_t at = limits - (uint8_t *)(__bridge void *)device;
+     const ptrdiff_t instance = (ptrdiff_t)class_getInstanceSize(base);
++    NM_V2_HAKIOS_STEP("limits: the struct is at %td of an instance of _MTLDevice (%td bytes)", at, instance);
+     if (at <= 0 || at >= instance) return;
+ 
+     ptrdiff_t end = instance;
+@@ -47991,7 +48049,11 @@ static void nm_v2_fill_base_limits(id device) {
+         }
+     }
+     free(ivars);
+-    if (!found || end - at < 8) return;
++    if (!found || end - at < 8) {
++        NM_V2_HAKIOS_STEP("limits: the struct is not one of _MTLDevice's ivars (%s), or too small (%td bytes)",
++                          found ? "found" : "not found", end - at);
++        return;
++    }
+ 
+     const size_t size = (size_t)(end - at);
+     unsigned filled = 0;
+@@ -48108,8 +48170,11 @@ static Class nm_v2_metal_device_class(void) {
+         if (!cls) {
+             cls = objc_getClass("NMV2MetalDevice");
+             deviceCls = cls;
++            NM_V2_HAKIOS_STEP("class: NMV2MetalDevice could not be made of %s; one that is: %p", class_getName(base), (void *)(__bridge void *)cls);
+             return;
+         }
++        NM_V2_HAKIOS_STEP("class: NMV2MetalDevice of %s: an instance of the base is %zu bytes, of it %zu", class_getName(base),
++                          (size_t)class_getInstanceSize(base), (size_t)class_getInstanceSize(cls));
+         unsigned count = 0;
+         Method *methods = class_copyMethodList([NMV2DeviceMethods class], &count);
+         for (unsigned i = 0; i < count; ++i) {
+@@ -48125,6 +48190,20 @@ static Class nm_v2_metal_device_class(void) {
+                         (IMP)nm_v2_resolve_iogpu_instance_method, "B24@0:8:16");
+         objc_registerClassPair(cls);
+         deviceCls = cls;
++#if defined(NM_V2_HAKIOS_DIAG)
++        {
++            // What the 16.5 SDK's headers cannot say: where the system's `_MTLDevice` keeps what (the port builds
++            // against the older SDK; the instance is the system's).
++            unsigned n = 0;
++            Ivar *ivars = class_copyIvarList(base, &n);
++            NM_V2_HAKIOS_STEP("class: %s has %u ivars", class_getName(base), n);
++            for (unsigned i = 0; i < n && i < 96; ++i) {
++                NM_V2_HAKIOS_STEP("class: ivar %-34s at %4td: %s", ivar_getName(ivars[i]) ?: "?",
++                                  (ptrdiff_t)ivar_getOffset(ivars[i]), ivar_getTypeEncoding(ivars[i]) ?: "?");
++            }
++            free(ivars);
++        }
++#endif
+     });
+     return deviceCls;
+ }
+@@ -48149,25 +48228,37 @@ static Class nm_v2_metal_device_class(void) {
+     if (!self) return nil;
+ #endif
+ 
+-    if (!port || !nm_check_publish_marker()) {
++    NM_V2_HAKIOS_STEP("device: initWithAcceleratorPort: %s %p, the accelerator port %u", object_getClassName(self),
++                      (void *)(__bridge void *)self, (unsigned)port);
++    const BOOL published = nm_check_publish_marker();
++    if (!port || !published) {
++        NM_V2_HAKIOS_STEP("device: not made: %s", port ? "not published (the marker)" : "no accelerator port");
+         return nil;
+     }
+     NMV2DeviceState *state = [[NMV2DeviceState alloc] initWithAcceleratorPort:port];
+     if (!state) {
++        NM_V2_HAKIOS_STEP("device: not made: no state (above)");
+         return nil;
+     }
+     Class cls = nm_v2_metal_device_class();
+     if (!cls) {
++        NM_V2_HAKIOS_STEP("device: not made: no class (above)");
+         return nil;
+     }
+     id deviceObj = [[cls alloc] init];
+     if (!deviceObj) {
++        NM_V2_HAKIOS_STEP("device: not made: [[%s alloc] init] answered nil", class_getName(cls));
+         return nil;
+     }
++    NM_V2_HAKIOS_STEP("device: the instance %p of %s (%zu bytes; _MTLDevice's own %zu), state %p",
++                      (void *)(__bridge void *)deviceObj, object_getClassName(deviceObj),
++                      (size_t)class_getInstanceSize(object_getClass(deviceObj)),
++                      (size_t)class_getInstanceSize(objc_getClass("_MTLDevice")), (void *)(__bridge void *)state);
+     state->_device = deviceObj;
+     objc_setAssociatedObject(deviceObj, &kNMV2DeviceStateKey, state,
+                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     nm_v2_fill_base_limits(deviceObj);
++    NM_V2_HAKIOS_STEP("device: made: %p (isa %s), handed to Metal", (void *)(__bridge void *)deviceObj, object_getClassName(deviceObj));
+     return (NativeAdrenoMetalDevice *)deviceObj;
+ }
+ @end
