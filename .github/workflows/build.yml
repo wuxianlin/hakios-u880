@@ -288,7 +288,20 @@ jobs:
           [ -L "$D/dyld" ] || .github/background.sh wait unpack     # (it ended without making the link: its log says why)
           docker/build.sh image loader libraries
       - name: the IPSW unpacked (waited for)
-        run: .github/background.sh wait unpack
+        run: |
+          .github/background.sh wait unpack
+          # The runner of a private repository has 8 GB of memory and 2 cores (GitHub's runner reference; 16 GB and 4 in a
+          # public one), and it is lost -- with "a shutdown signal" and no word of why -- when a job wants more memory than
+          # it has: twice this job ended so under the bridge's link-time optimisation, which holds 5 GB.  So the disk stands
+          # in for memory from here to the system image's making (which holds a file whole, a core at a time), 17 GB of
+          # it free now the IPSW is gone: 6 GB of swap, and what the unpack left in the page cache let go first.  (Nothing
+          # of it is in what comes out, and a public repository's runner wants none.)
+          if { sudo fallocate -l 6G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=6144 status=none; } &&
+             sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then :; else
+            echo "--- no swap: the memory is the runner's own"; sudo rm -f /swapfile
+          fi
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null 2>&1 || true
+          free -m
 
       # The GPU's user space: build/gpu (Mesa's sources and Turnip's build, AdrenoMetal, metal2vulkan with its 1.7 GB of
       # validation data, cargo's 1.3 GB of intermediates) and the Mesa compiler under the kernel's dependencies -- 4.4 GB,
@@ -308,7 +321,11 @@ jobs:
       - name: the GPU's user space
         run: |
           D=$(tools/ios-build.sh --dir)
+          # (the memory as the build goes on, into this step's log as it is written: a runner lost was lost without a word)
+          ( while sleep 15; do free -m | awk 'NR == 2 { printf "   %d MB of memory in use, %d MB at hand", $3, $7 }
+            NR == 3 { printf "; swap %d MB in use\n", $3; fflush() }'; done ) & sampler=$!
           docker/build.sh image gpu
+          kill $sampler $(pgrep -P $sampler) 2>/dev/null; wait $sampler 2>/dev/null || true
           sha256sum "$D"/obj/libvulkan_freedreno.dylib "$D"/obj/HakiosMetal
       - name: the GPU's user space (cache, saved)
         if: steps.gpu-cache.outputs.cache-hit != 'true'
@@ -351,6 +368,7 @@ jobs:
           [ -s "$SYSTEM_IMAGE" ] || steps="system $steps"
           docker/build.sh image $steps
           ls -la build/image/ "$SYSTEM_IMAGE"
+          { sudo swapoff /swapfile && sudo rm -f /swapfile; } 2>/dev/null || true    # (the 6 GB again for the image's cache)
       - name: the system image (cache, saved)
         if: steps.system-cache.outputs.cache-hit != 'true'
         continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
