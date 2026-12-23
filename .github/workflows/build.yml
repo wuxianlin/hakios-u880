@@ -51,7 +51,8 @@ jobs:
           ! git ls-files | grep -E '^(hakios-xnu-kernel|Mu-Silicium)/'
 
   # The kernel, as BUILDING.md makes it: in the container of docker/, with theos beside it.  From nothing (the XNU sources
-  # fetched and assembled, their dependencies built, the radio's driver), as long as it takes; the kernel is the artifact.
+  # fetched and assembled, their dependencies built, the radio's driver) where the cache below has nothing for this tree, as
+  # long as that takes; the kernel is the artifact.
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -69,6 +70,21 @@ jobs:
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
           git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
           mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+
+      # The kernel's tree as its build assembles and builds it (XNU with the port's changes, BUILD/obj among it) and its
+      # dependencies beside (the host tools, the SDK's links, the Wi-Fi driver's object): cached by everything they are made
+      # of -- kernel/ (the upstream's revision, the patches, the overlay), the board's two files, the container.  A tree put
+      # back is as the build left it (the cache keeps the files' times, and nothing in it is made again), and kernel/build.sh,
+      # whose steps are each skipped when their result is there, makes nothing: seconds, where the kernel was eleven minutes.
+      # The theos fetched above is not in the key (it is fetched at its latest).
+      - name: the kernel's tree and build (cache)
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/xnu-12377-hakios
+            build/xnu-12377-hakios-deps
+          key: kernel-${{ hashFiles('kernel/**', 'board.dts', 'soc.dtsi', 'docker/Dockerfile', 'docker/env.sh') }}
       - name: the kernel
         run: |
           kernel/apply.sh
@@ -85,6 +101,17 @@ jobs:
             [ "$n" -gt 0 ] && printf '   %-16s in, %d times\n' "$word" "$n" || { echo "--- $word is NOT in the kernel"; exit 1; }
           done
           sha256sum "$K"
+      # (saved by this job, on every kind of run: the image job of a dispatch restores it, and builds the kernel from
+      # nothing only where nothing was saved -- two jobs cannot save one key)
+      - name: the kernel's tree and build (cache, saved)
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/xnu-12377-hakios
+            build/xnu-12377-hakios-deps
+          key: kernel-${{ hashFiles('kernel/**', 'board.dts', 'soc.dtsi', 'docker/Dockerfile', 'docker/env.sh') }}
       # (not fatal: the artifacts' storage is the account's, and the kernel is in the image job's ci-latest as kernel.bin too)
       - uses: actions/upload-artifact@v4
         continue-on-error: true
@@ -94,29 +121,38 @@ jobs:
           if-no-files-found: error
 
   # The release: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
-  # launcher -- an hour and a half, and 50 GB of disk at the most: on a tag (the tag becomes a GitHub Release), or by hand.
+  # launcher: on a tag (the tag becomes a GitHub Release), or by hand.  An hour where nothing is cached yet (the first run
+  # after a change of the kernel, of the GPU's user space or of the system image's inputs), and half an hour where all three
+  # are: the slow parts are cached by what they are made of, and what needs nothing of each other goes on at once
+  # (.github/background.sh) -- the IPSW fetched and unpacked while the kernel is built.
   image:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     permissions:
       contents: write             # the Release of a tag, and ci-latest of a dispatch
+    env:
+      # the system volume of the IPSW pinned above, where tools/ios-build.sh puts it (the directory is named by the IPSW's
+      # major version: 27.2, here)
+      SYSTEM_IMAGE: build/ios27/system.apfs
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0            # the version of the package is the tag git describe finds
-      # The runner has about 41 GB free once these are gone and the kernel is built; the build wants 38 at its fullest, by the
-      # sizes of 27.2: at the unpack the IPSW (11 GB), a disk image decrypted out of it and the file system coming out of that
-      # (the root: 8 and 17 GB) beside each other; then the IPSW unpacked (30 GB) with the system image's file (5 GB) beside
-      # it -- so what a step no longer needs is dropped before the next
-      - name: free the runner's disk
+      # What needs nothing of the build is begun here and goes on in the background while the steps after it run: the
+      # runner's disk freed -- about 20 GB of software nothing here uses, a minute and a half of deleting; 41 GB are free
+      # once they are gone, and the build wants 38 at its fullest (the comments by the unpack say where) -- and the IPSW
+      # fetched from Apple's own CDN (12 GB, two minutes) and proved by its hash.  (docker image prune, which freed the disk
+      # with them: nothing to prune on a fresh runner, and a prune while the image is built would take its base from under it.)
+      - name: in the background, the disk freed and the IPSW fetched
         run: |
-          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell /usr/local/share/powershell \
-            /usr/local/share/boost /usr/share/az_* /usr/share/miniconda /opt/pipx /home/linuxbrew/.linuxbrew \
-            /usr/share/doc /usr/share/man 2>/dev/null || true
-          sudo docker image prune -af 2>/dev/null || true
-          df -h /
+          mkdir -p build/ipsw
+          .github/background.sh start free 'sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/local/lib/node_modules \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /opt/google/chrome /opt/microsoft/powershell \
+            /usr/local/share/powershell /usr/local/share/boost /usr/share/az_* /usr/share/miniconda /opt/pipx \
+            /home/linuxbrew/.linuxbrew /usr/share/doc /usr/share/man 2>/dev/null || true; df -h /'
+          .github/background.sh start ipsw 'curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad.ipsw.part "$IPSW_URL" &&
+            echo "$IPSW_SHA256  build/ipsw/ipad.ipsw.part" | sha256sum -c - && mv build/ipsw/ipad.ipsw.part build/ipsw/ipad.ipsw'
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
         run: |
           git clone -q https://github.com/theos/theos.git "$HOME/theos"
@@ -128,15 +164,72 @@ jobs:
           git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
           mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
 
-      - name: the kernel
+      - name: the tree, the container (the image built once)
         run: |
           kernel/apply.sh
-          docker/build.sh kernel
-          K=build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
-          [ -s "$K" ] || { echo "--- no kernel"; exit 1; }
-          strings -a "$K" | grep -q hakios-iris || { echo "--- the kernel has not the tablet's drivers"; exit 1; }
-          docker image rm -f rust:1.100.1 >/dev/null 2>&1 || true    # the stage the toolchain was copied from: 2.4 GB the image does not need
+          docker/run.sh
+          # what the image's building left, and the stage the Rust toolchain was copied from (2.4 GB): gone before the
+          # IPSW is unpacked beside them
+          sudo docker builder prune -af 2>/dev/null || true
+          docker image rm -f rust:1.100.1 >/dev/null 2>&1 || true
+          .github/background.sh wait free 600   # (done by now, as a rule: its log has the disk's sizes)
           df -h /
+
+      # What the two caches below are keyed by, said once here, on the tree as kernel/apply.sh just made it: the steps that
+      # restore and the steps that save take the same strings (by then the builds will have written into the tree -- bytecode
+      # caches, the plug-in's objects --, and a key figured out again would be another).
+      - name: the keys of the caches (the GPU's user space, the system image)
+        id: keys
+        env:
+          GPU: >-
+            gpu-${{ hashFiles('tools/gpu/**', 'docker/Dockerfile', 'docker/env.sh', 'build/hakios-xnu-kernel/components/metal/**',
+            'build/hakios-xnu-kernel/include/**', 'build/hakios-xnu-kernel/userland/userland/src/board/**',
+            'build/hakios-xnu-kernel/kernel/**', 'build/hakios-xnu-kernel/build.config.*',
+            'build/hakios-xnu-kernel/arch/arm64/tools/**', 'build/hakios-xnu-kernel/darwin/userland/env.sh') }}
+          SYSTEM: >-
+            system-${{ env.IPSW_SHA256 }}-${{ hashFiles('tools/rc.jobs', 'tools/ios-build.sh', 'docker/Dockerfile', 'docker/env.sh',
+            'build/hakios-xnu-kernel/darwin/tools/**', 'build/hakios-xnu-kernel/tools/apfs/**',
+            'build/hakios-xnu-kernel/darwin/userland/root26-darwin.sh', 'build/hakios-xnu-kernel/darwin/userland/env.sh',
+            'build/hakios-xnu-kernel/userland/userland/mkjobs.py', 'build/hakios-xnu-kernel/userland/userland/jobinfo.py',
+            'build/hakios-xnu-kernel/userland/userland/launchd/**', 'build/hakios-xnu-kernel/userland/userland/var/**',
+            'build/hakios-xnu-kernel/userland/userland/rc.*', 'build/hakios-xnu-kernel/userland/tools/**',
+            'build/hakios-xnu-kernel/init/**', 'build/hakios-xnu-kernel/lib/**', 'build/hakios-xnu-kernel/include/**',
+            'build/hakios-xnu-kernel/drivers/iokit/**', 'build/hakios-xnu-kernel/arch/arm64/tools/**',
+            'build/hakios-xnu-kernel/kernel/host/**', 'build/hakios-xnu-kernel/kernel/deps/**',
+            'build/hakios-xnu-kernel/kernel/env.sh', 'build/hakios-xnu-kernel/build.config.*') }}
+        run: |
+          echo "gpu=$GPU" >> "$GITHUB_OUTPUT"
+          echo "system=$SYSTEM" >> "$GITHUB_OUTPUT"
+
+      # The kernel's tree and build, as the kernel job caches them (its comment there).  The image job of a dispatch builds
+      # the kernel from nothing only where nothing was saved: the kernel job saves it, in the same run.
+      - name: the kernel's tree and build (cache)
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/xnu-12377-hakios
+            build/xnu-12377-hakios-deps
+          key: kernel-${{ hashFiles('kernel/**', 'board.dts', 'soc.dtsi', 'docker/Dockerfile', 'docker/env.sh') }}
+
+      # The IPSW unpacked -- the system volume decrypted and its 17 GB of files taken out, the cryptexes, the device tree
+      # (9 min) -- and the dyld cache through pacstrip (2 min): in the background from here, under the UEFI and the kernel.
+      # It waits for what it needs: the disk freed, the IPSW whole (its hash checked as it came), and the kernel's tools,
+      # which darwin/userland/env.sh wants and the kernel's build makes in its first half minute (the cache gives them back
+      # at once).  The disk: at the unpack's fullest (the IPSW, a disk image decrypted out of it, the root's 17 GB of files
+      # and the cryptex's beside each other) about 6 GB are free: nothing big may be added before it is done, and the UEFI's
+      # tree, 3 GB, is dropped before it begins.
+      - name: in the background, the IPSW unpacked
+        run: |
+          .github/background.sh start unpack '
+            .github/background.sh wait free || exit
+            .github/background.sh wait ipsw || exit
+            tools=build/xnu-12377-hakios-deps
+            for i in $(seq 900); do [ -d $tools/sdk/iPhoneOS16.5.xnu.sdk/usr/include ] && break; sleep 1; done
+            [ -d $tools/sdk/iPhoneOS16.5.xnu.sdk/usr/include ] || { echo "--- the kernel'"'"'s tools never came"; exit 1; }
+            docker/build.sh image unpack
+            rm -f build/ipsw/*.ipsw            # unpacked, it is 30 GB here: the file itself is not needed any more
+          '
 
       # The UEFI: cached by what is kept of it (the clone with its submodules is the slow part), built anew when that changes
       - name: the UEFI tree (cache)
@@ -161,26 +254,93 @@ jobs:
       - name: the UEFI tree dropped (the firmware is made; the images want its 3 GB)
         run: rm -rf build/Mu-Silicium
 
-      - name: the IPSW (Apple's own CDN, by its hash)
+      - name: the kernel
         run: |
-          mkdir -p build/ipsw
-          curl -fsSL --retry 5 --retry-delay 10 -o build/ipsw/ipad.ipsw "$IPSW_URL"
-          echo "$IPSW_SHA256  build/ipsw/ipad.ipsw" | sha256sum -c -
+          docker/build.sh kernel
+          K=build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+          [ -s "$K" ] || { echo "--- no kernel"; exit 1; }
+          strings -a "$K" | grep -q hakios-iris || { echo "--- the kernel has not the tablet's drivers"; exit 1; }
 
-      - name: the images
+      # The loader takes its identity from the IPSW's device tree, the unpack's last file (the link to the dyld cache is
+      # made after it), and the libraries need the IPSW's manifest only: both are built while the dyld cache is still being
+      # pacstripped.  (The wait ends with the unpack's own end, that a failed one is not waited for until the job's time is up.)
+      - name: the loader, the libraries (while the dyld cache is pacstripped)
         run: |
-          sudo docker builder prune -af 2>/dev/null || true   # the image is built: what its building left is not needed
-          docker/build.sh image unpack
-          rm -f build/ipsw/*.ipsw            # unpacked, it is 30 GB here: the file itself is not needed any more
-          df -h /repo 2>/dev/null || df -h /
-          docker/build.sh image loader libraries gpu
-          rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under build/ios27/obj
-          docker/build.sh image trollstore  # TrollStore and its helper (2.6 MB of source under build/trollstore)
-          docker/build.sh image small
+          .github/background.sh wait ipsw       # (the IPSW whole: its log has the hash's OK)
           D=$(tools/ios-build.sh --dir)
+          for i in $(seq 1200); do { [ -L "$D/dyld" ] || [ -f build/unpack.end ]; } && break; sleep 2; done
+          [ -L "$D/dyld" ] || .github/background.sh wait unpack     # (it ended without making the link: its log says why)
+          docker/build.sh image loader libraries
+      - name: the IPSW unpacked (waited for)
+        run: .github/background.sh wait unpack
+
+      # The GPU's user space: build/gpu (Mesa's sources and Turnip's build, AdrenoMetal, metal2vulkan with its 1.7 GB of
+      # validation data, cargo's 1.3 GB of intermediates) and the Mesa compiler under the kernel's dependencies -- 4.4 GB,
+      # cached by what they are made of.  A tree put back is verified and not rebuilt: the stamps of tools/gpu/build.sh and
+      # ninja's and cargo's own times (on the runner the four steps were 19 minutes, the bridge's LTO alone 9.5).  The key is
+      # the part of the tree the GPU's user space is made of, not all of kernel/**: a change of a driver's does not touch it.
+      # Restored only here, the unpack done and the IPSW gone: 4.4 GB more would not fit at the unpack's fullest.
+      - name: the GPU's user space (cache)
+        id: gpu-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/gpu
+            build/xnu-12377-hakios-deps/build/mesa
+          key: ${{ steps.keys.outputs.gpu }}
+      - name: the GPU's user space
+        run: |
+          D=$(tools/ios-build.sh --dir)
+          docker/build.sh image gpu
+          sha256sum "$D"/obj/libvulkan_freedreno.dylib "$D"/obj/HakiosMetal
+      - name: the GPU's user space (cache, saved)
+        if: steps.gpu-cache.outputs.cache-hit != 'true'
+        continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/gpu
+            build/xnu-12377-hakios-deps/build/mesa
+          key: ${{ steps.keys.outputs.gpu }}
+      # TrollStore and its helper: the tree's step, where the workflow had it (after the GPU's, before the small image's) --
+      # it needs neither the GPU's tree nor the unpacked IPSW, only the kernel's tools and the libraries' directory
+      - name: TrollStore and its helper
+        run: docker/build.sh image trollstore  # TrollStore and its helper (2.6 MB of source under build/trollstore)
+      - name: the small image
+        run: |
+          D=$(tools/ios-build.sh --dir)
+          rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under $D/obj
+          docker/build.sh image small
           rm -rf "$D/cryptex/os/System/Library/Caches/com.apple.dyld"   # the dyld cache as Apple packed it (7 GB): the
-          docker/build.sh image system camera small boot                # system image takes pacstrip's of it (dyld-strip)
-          ls -la build/image/ "$D"/system.apfs
+                                                                          # system image takes pacstrip's of it (dyld-strip)
+
+      # The system image, 5 GB: the IPSW's system volume pruned, our jobs on it -- 12.8 minutes on the runner, most of them
+      # tools/apfs/mkapfs.py compressing 5 GB in Python.  Cached by everything it is made of; the same inputs give the same
+      # bytes on any machine (a build on a workstation and the CI's: one sha256), so the cache gives what the build would.
+      # The key names what mkimage26.py reads: the IPSW (by its hash), our jobs (tools/rc.jobs and the tree's lists), its own
+      # sources and the writer's, stage0's (init/, lib/libmini) with the cross compiler's, the container.  A file that comes
+      # to be read by it is to be named here with it; a change of any other file of the tree does not touch the image.
+      # (actions/cache keeps 10 GB a repository: this is half, and the entry of the image before goes first when space is
+      # wanted.)
+      - name: the system image (cache)
+        id: system-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SYSTEM_IMAGE }}
+          key: ${{ steps.keys.outputs.system }}
+      - name: the system image (where the cache gave none), the camera resources, the small image once more, the boot image
+        run: |
+          steps="camera small boot"          # the system image's step first where the cache gave none
+          [ -s "$SYSTEM_IMAGE" ] || steps="system $steps"
+          docker/build.sh image $steps
+          ls -la build/image/ "$SYSTEM_IMAGE"
+      - name: the system image (cache, saved)
+        if: steps.system-cache.outputs.cache-hit != 'true'
+        continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SYSTEM_IMAGE }}
+          key: ${{ steps.keys.outputs.system }}
 
       - name: what the images carry (an image a disk-full cut short would boot nowhere)
         run: |
@@ -214,7 +374,10 @@ jobs:
           split -b 1900m -d -a 2 hakios-u880-*.zip hakios-u880-parts.
           sha256sum hakios-u880-parts.* hakios-u880-*.zip > SHA256SUMS
           ls -la
+      # From here a run publishes: main's and a tag's do, as they always did -- a dispatch of another branch (a change of this
+      # workflow, tried out) builds and proves the same things and publishes nothing.
       - name: the release artifact of the run before (the storage has a quota, and a release is 5 GB)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -224,6 +387,7 @@ jobs:
       # The artifacts' storage is the account's, by the GB-hour of a private repository's runs, and a release is 5 GB: where the
       # quota is spent the upload is refused, and the job stands by ci-latest (the step after: the same parts).
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         continue-on-error: true
         with:
           name: hakios-u880-release
@@ -236,7 +400,7 @@ jobs:
       # A dispatch's build is the pre-release ci-latest: its tag moved to the commit built, its assets this build's (what the
       # build before left and this one has not is deleted). A release is of the repository, not of the artifacts' quota.
       - name: the pre-release ci-latest (a dispatch's build)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
