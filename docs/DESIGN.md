@@ -120,6 +120,14 @@ the file `network` -- its name, its passphrase --, and asks the tablet's own fil
 `put`, from `wifi.txt` beside it (`launcher/README.md`, The network to join).  The system's own Wi-Fi settings do not join a
 network on this kernel yet: that is the way still to make, and it does not need a file.
 
+**The user's applications** are the user's too, and travel the same way: `hackios.py install` puts a bundle under `apps/` beside
+the launcher, and `put` writes it into the same archive, under `apps/` -- no image carries one, and the system volume is read
+only.  At every boot the small image's `apps` (userland/userland/src/apps.m, the first job of the list) gives each a container of
+its own, where iPadOS keeps an application of the user's, and has LaunchServices look at it: it is on the home screen with the
+system's, and the kernel's `kern.exec_inject` takes `@apps` for every program started from an application's bundle, so our
+libraries go into it as into the system's.  Nothing is signed here: the bundle is taken as it is, and an application as the App
+Store delivers it is encrypted for FairPlay, which runs only where Apple's FairPlay kexts are.
+
 **The GPU's user space** is built of this repository (`tools/gpu/build.sh`): Mesa's Turnip at 26.3.2 with the port's six
 Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU service); AdrenoMetal's frontend and
 steelbrain's metal2vulkan runtime, each at a commit with the port's patches (the crates as the lockfile names them); and the

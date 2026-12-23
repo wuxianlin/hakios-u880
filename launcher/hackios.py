@@ -12,6 +12,9 @@ storage, then a run from Android back to Android with one command.
   python3 hackios.py boot [SECS]         one run, ending in Android by itself: the kernel runs SECS (the image's own length
                                         when none is given); [--verify] the image on the tablet read back and proved first,
                                         as after a writing; [--resident] it read into memory and mounted from there
+  python3 hackios.py install APP.IPA      an application of your own (an .ipa, or a bundle ended in .app): its bundle into
+                                        apps/ beside this script, and put on the tablet with the tablet's own files for /fw;
+                                        every boot takes it into the system (root is needed: it is a `put`)
   python3 hackios.py reboot              back to Android from wherever the tablet is
   python3 hackios.py log                 the loader's log over USB (logs/last-run.log): while the loader is there, before a
                                         run and after it
@@ -34,6 +37,9 @@ The tablet's own files for /fw -- its sensors' registry: what is each tablet's o
 has -- are a third (/data/hakios/fw): `put` reads them off the tablet with the root it needs anyway, as one archive, and the
 kernel serves them before the image's.  The network the tablet joins is in that archive too when wifi.txt is beside this
 script (the name on its first line, the passphrase on its second): a network is its owner's, and no image carries one.
+So are the applications you install (`install`, 2026-12-23): each bundle under apps/ of that archive, and at every boot the
+small image's `apps` gives each a container of its own -- where the system keeps an application of the user's -- and has
+LaunchServices look at it.
 Each run: u880.payload (the kernel, the small image, the arguments) over USB, `oem run`, the kernel hands control back
 when its time is up and gives its log to USB, `fastboot reboot`.
 
@@ -49,6 +55,7 @@ import importlib
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -563,6 +570,8 @@ rm -rf $F
 # script -- a release carries none, and nothing of it is said here or kept under state/ but its digest (that `put
 # --if-needed` knows when it changed).
 WIFI_FILE = 'wifi.txt'
+MACHO_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'}   # and fat
+APPS_DIR = 'apps'                 # the user's applications, each a bundle (NAME.app) that `install` made of an .ipa or took as it is
 NAME_BYTES = (1, 32)              # what the kernel joins: a name of 1 to 32 bytes...
 PASSPHRASE_BYTES = (8, 63)        # ... and a WPA2 passphrase of 8 to 63
 
@@ -596,16 +605,40 @@ LEFT_ON_TABLET = ('hakios-pin', 'hakios-probe.sh', 'hakios-prepare.sh', 'hakios-
                   'system.err', 'var.map', 'var.err', 'fw-on-tablet.tar', 'fw.tar', 'fw.map', 'fw.err')
 
 
-def fw_archive(of_the_tablet, network=None):
+def apps_bundles():
+    """The applications' bundles beside this script (apps/NAME.app: what `install` puts there), in order; [] when there are none"""
+    place_ = HERE / APPS_DIR
+    return sorted(path for path in place_.glob('*.app') if path.is_dir() and not path.is_symlink()) if place_.is_dir() else []
+
+
+def apps_digest(bundles):
+    """What the state keeps of the applications put (state/apps.sha256): a digest of their files' names, modes and contents;
+    '' when there are none"""
+    digest = hashlib.sha256()
+    for bundle in bundles:
+        for path in sorted(bundle.rglob('*')):
+            name = path.relative_to(HERE).as_posix().encode() + b'\0'
+            if path.is_symlink():
+                digest.update(name + b'->' + os.readlink(path).encode() + b'\0')
+            elif path.is_file():
+                digest.update(name + f'{path.stat().st_mode & 0o777:o}\0'.encode())
+                with path.open('rb') as source:
+                    for chunk in iter(lambda: source.read(1 << 20), b''):
+                        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fw_archive(of_the_tablet, network=None, bundles=()):
     """The tablet's own files for /fw as the kernel reads them (drivers/board/tablet_fw.c of the kernel's repository): a tar
     archive, ustar, not compressed, of every file of the tablet's tar (what it keeps in /mnt/vendor/persist/sensors/) at its
-    place under /fw -- "sensors/mnt/vendor/persist/sensors/..." -- and of the network to join as the file "network" when one
-    is given (network_file), the names in order and each once, nothing in it of an owner's or a time's; zeros to a whole
-    block at the end.  b'' when there is no file."""
+    place under /fw -- "sensors/mnt/vendor/persist/sensors/..." --, of the network to join as the file "network" when one
+    is given (network_file), and of the user's applications (BUNDLES, apps/NAME.app beside this script) under "apps/", the
+    names in order and each once, nothing in it of an owner's or a time's; zeros to a whole block at the end.  b'' when there
+    is no file."""
     import contextlib
     import io
     import tarfile
-    if not of_the_tablet and network is None:
+    if not of_the_tablet and network is None and not bundles:
         return b''
     out = io.BytesIO()
     members = []
@@ -628,6 +661,23 @@ def fw_archive(of_the_tablet, network=None):
             info = tarfile.TarInfo('sensors/mnt/vendor/persist/sensors/' + name)
             info.size, info.mode, info.mtime = member.size, 0o644, 0
             ours.addfile(info, theirs.extractfile(member) if member.size else io.BytesIO(b''))
+        for bundle in bundles:             # (after the tablet's own: "apps/" is last, as the manifest's lines are in order)
+            for path in sorted(bundle.rglob('*')):
+                if path.is_symlink():               # (a framework's Versions: taken out as a link again)
+                    info = tarfile.TarInfo(path.relative_to(HERE).as_posix())
+                    info.type, info.linkname, info.mode, info.mtime = tarfile.SYMTYPE, os.readlink(path), 0o777, 0
+                    ours.addfile(info)
+                    continue
+                if not path.is_file():
+                    continue
+                with path.open('rb') as source:
+                    info = tarfile.TarInfo(path.relative_to(HERE).as_posix())     # "apps/NAME.app/...", as it lies here
+                    info.size, info.mode, info.mtime = path.stat().st_size, 0o755 if path.stat().st_mode & 0o111 else 0o644, 0
+                    try:
+                        ours.addfile(info, source)
+                    except ValueError:
+                        die(f'{path}: a path of more than 255 bytes, or a member of more than 100, is more than the archive\'s '
+                            'form takes (the kernel reads ustar)')
     data = out.getvalue()
     return data + bytes(-len(data) % BLOCK) if data else b''
 
@@ -648,10 +698,10 @@ def read_tablet_files(work, network=None):
     if count:
         pull('fw-on-tablet.tar', work / 'fw-on-tablet.tar')
         of_the_tablet = (work / 'fw-on-tablet.tar').read_bytes()
-    elif network is None:
+    elif network is None and not apps_bundles():
         say('   the tablet keeps no files in /mnt/vendor/persist/sensors, and no network is given: none of its own for /fw are put')
         return None
-    archive = fw_archive(of_the_tablet, network)
+    archive = fw_archive(of_the_tablet, network, apps_bundles())
     return (archive, count) if archive else None
 
 
@@ -764,7 +814,8 @@ def place(work, tag, system_bytes, var_bytes, always, network=None):
     /fw (its sensors' registry, and the network to join when one is given: NETWORK, network_file's) as one tar archive, a
     pinned file: at `put' read off the tablet with root (read_tablet_files),
     the file made of the archive's size (or one of another size replaced), and the archive written into it through its map
-    (hakios-pin putraw, read back and compared); at a boot, kept and mapped.  The liblp metadata of the files in
+    (hakios-pin putraw, read back and compared); at a boot, kept and mapped.  The user's applications (apps/NAME.app beside
+    the launcher, `install`) are in that archive, under apps/.  The liblp metadata of the files in
     /metadata/hakios: written when a map is not what the state kept, or always (ALWAYS, for `put`).  The room in /data for
     the files is judged before any is made.  Nothing of the image is written here, and nothing outside /data/hakios and
     /metadata/hakios: the maps and the generation become the state's."""
@@ -774,6 +825,8 @@ def place(work, tag, system_bytes, var_bytes, always, network=None):
         # --- the tablet's own files for /fw (its sensors' registry, the network to join): read off the tablet with root, an
         # archive made of them here -- at `put': a boot keeps what was put
         fw_files = read_tablet_files(work, network) if always else None
+        mine = apps_bundles()                 # (the user's applications are among what the archive holds: said with it)
+        of_yours = '' if not mine else f' and {len(mine)} application' + ('' if len(mine) == 1 else 's') + ' of yours'
 
         # --- what is there and what is free, before anything is made
         (work / 'hakios-probe.sh').write_text(PROBE_SCRIPT)
@@ -876,9 +929,9 @@ def place(work, tag, system_bytes, var_bytes, always, network=None):
                 well or die(f'the tablet\'s own files for /fw were not written into /data/hakios/fw: {one_line(said)}')
                 say(f'   /data/hakios/fw: {fw_how.group(1)}, {fw_bytes} bytes in {len(fw_map)} extents of userdata, pinned: the '
                     f'tablet\'s own files for /fw ({fw_files[1]} of it, its sensors\' registry'
-                    f'{"; and the network to join" if network is not None else ""}), written and read back')
+                    f'{"; and the network to join" if network is not None else ""}{of_yours}), written and read back')
         elif fw_map:
-            say(f'   /data/hakios/fw: kept, {fw_bytes} bytes in {len(fw_map)} extents, pinned: the tablet\'s own files for /fw')
+            say(f'   /data/hakios/fw: kept, {fw_bytes} bytes in {len(fw_map)} extents, pinned: the tablet\'s own files for /fw{of_yours}')
 
         # --- the marker in the data volume's file's last block (the kernel looks for it before it writes: HAKIVAR1): onto that
         # block of the raw device through the file's map, and read back
@@ -1294,12 +1347,18 @@ def put(system=None, var_bytes=None, if_needed=False):
             'and an odd number of blocks')
     network = network_file()                     # (refused here, before anything is touched, when wifi.txt is not a network)
     digest = network_digest(network)
+    bundles = apps_bundles()
+    digest_apps = apps_digest(bundles)
     # (the tablet's own files for /fw are put too, or were not there to put: a place made by a launcher before them is made anew;
-    # and a network given, changed or taken away since the last put is put)
+    # and a network given, changed or taken away since the last put is put -- the applications beside this script (apps/) too)
     if (if_needed and (STATE / 'system.map').is_file() and (STATE / 'var.map').is_file()
             and ((STATE / 'fw.map').is_file() or kept('fw.none'))):
         if kept('wifi.sha256') != digest:
             say(f'the network to join is not what was put last ({WIFI_FILE} beside this script): put again')
+        elif kept('apps.sha256') != digest_apps:
+            say(f'the applications beside this script ({APPS_DIR}/) are not what was put last: put again')
+        elif bundles and kept('fw.none'):
+            say('the tablet kept no files of its own for /fw, and applications are to be put: put again')
         else:
             try:
                 if lpmeta.read_map(str(STATE / 'system.map'), 'image')[2] == size:
@@ -1320,9 +1379,64 @@ def put(system=None, var_bytes=None, if_needed=False):
         keep('wifi.sha256', digest)
     else:
         unkeep('wifi.sha256')
+    if digest_apps:
+        keep('apps.sha256', digest_apps)
+    else:
+        unkeep('apps.sha256')
     say('== done: the loader writes the image into those blocks the first time a run is made, and the kernel reads it from '
         'them after')
     return 0
+
+
+def install(file):
+    """An application of the user's, into apps/ beside this script from an .ipa (its Payload/*.app) or from a bundle, and put on
+    the tablet: with the tablet's own files for /fw, to be taken into the system at every boot (the small image's `apps`:
+    darwin/userland/root26-darwin.sh).  A bundle that is there under the same name is replaced."""
+    import zipfile
+    path = Path(file)
+    path.is_file() or path.is_dir() or die(f'no such application: {path}')
+    kind = path.suffix.lower()
+    kind in ('.ipa', '.app') or die(f'{path}: an .ipa (as a distributor\'s applications come) or a bundle ended in .app')
+    (HERE / APPS_DIR).mkdir(exist_ok=True)
+    if kind == '.app':
+        name = path.name
+        shutil.rmtree(HERE / APPS_DIR / name, ignore_errors=True)
+        shutil.copytree(path, HERE / APPS_DIR / name, symlinks=True)
+        count = sum(1 for one in (HERE / APPS_DIR / name).rglob('*') if one.is_file())
+    else:
+        try:
+            archive = zipfile.ZipFile(path)
+        except zipfile.BadZipFile:
+            die(f'{path}: not a zip (an .ipa is one)')
+        with archive:
+            names = [n for n in archive.namelist() if n.startswith('Payload/') and n.count('/') >= 2 and '..' not in n.split('/')]
+            bundles = sorted({n.split('/')[1] for n in names if n.split('/')[1].endswith('.app')})
+            bundles or die(f'{path}: no Payload/*.app in it')
+            for bundle in bundles:
+                shutil.rmtree(HERE / APPS_DIR / bundle, ignore_errors=True)
+                count = 0
+                for n in names:
+                    if not n.startswith(f'Payload/{bundle}/') or n.endswith('/'):
+                        continue
+                    target = HERE / APPS_DIR / n[len('Payload/'):]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    mode = archive.getinfo(n).external_attr >> 16      # (as a zip of Unix keeps it: the file type with the mode)
+                    if target.is_symlink():
+                        target.unlink()
+                    if stat.S_ISLNK(mode):           # (a framework's Versions: a link here too, to what it names there)
+                        os.symlink(archive.read(n).decode(), target)
+                    else:
+                        with archive.open(n) as source:
+                            head = source.read(4)
+                            with target.open('wb') as out:
+                                out.write(head)
+                                shutil.copyfileobj(source, out)
+                        target.chmod(0o755 if head in MACHO_MAGICS or mode & 0o111 else 0o644)   # (a Mach-O runs, whatever the zip says)
+                    count += 1
+    said = ' and '.join(one.name for one in apps_bundles())
+    say(f'== {said}: {count} files in {APPS_DIR}/ beside this script; put on the tablet with the tablet\'s own files for /fw '
+        '(the system takes them in at every boot)')
+    return put()
 
 
 def log():
@@ -1458,7 +1572,7 @@ def main():
     commands = parser.add_subparsers(dest='command')
     commands.add_parser('check', help='what is needed is there')
     given = commands.add_parser('put', help='the system image\'s place on the tablet, once an image, the tablet\'s own files for '
-                                                '/fw read off it, and wifi.txt beside this script')
+                                                '/fw read off it, and wifi.txt and apps/ beside this script')
     given.add_argument('system', nargs='?', help='the system image (system.apfs beside this script)')
     given.add_argument('--var-bytes', type=int, help=f'the size of the data volume\'s file ({VAR_BYTES} unless given)')
     given.add_argument('--if-needed', action='store_true', help='only when the place is not made for this image')
@@ -1467,6 +1581,8 @@ def main():
     given.add_argument('--verify', action='store_true',
                        help='the image on the tablet read back and proved first, as after a writing')
     given.add_argument('--resident', action='store_true', help='the image read into memory and mounted from there')
+    given = commands.add_parser('install', help='an application of your own into apps/ beside this script, and put on the tablet')
+    given.add_argument('file', help='the application: an .ipa or a bundle ended in .app')
     commands.add_parser('reboot', help='back to Android from wherever the tablet is')
     commands.add_parser('log', help='the loader\'s log over USB')
     given = commands.add_parser('screenshot', help='what the tablet shows, as a PNG')
@@ -1476,7 +1592,7 @@ def main():
     if not options.command:
         parser.print_help()
         return 2
-    if options.command in ('put', 'boot') or (options.command == 'check' and found('lpmeta.py', 'lpmeta.py')):
+    if options.command in ('put', 'boot', 'install') or (options.command == 'check' and found('lpmeta.py', 'lpmeta.py')):
         lpmeta = load_lpmeta()
     if options.command == 'check':
         return check()
@@ -1484,6 +1600,8 @@ def main():
         return put(options.system, options.var_bytes, options.if_needed)
     if options.command == 'boot':
         return boot(options.secs, options.verify, options.resident)
+    if options.command == 'install':
+        return install(options.file)
     if options.command == 'log':
         return log()
     if options.command == 'screenshot':

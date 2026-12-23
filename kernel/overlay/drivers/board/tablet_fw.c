@@ -14,14 +14,21 @@
  * board/fastrpc.c joins the names under sensors/ to its manifest, that the DSP's directories list them.
  *
  * One writer, at the start, before any ask; readers after: no lock.
+ *
+ * The archive is of no file system: it lies in the kernel's memory.  /dev/hakios-tablet-fw gives it to read whole (2026-12-23), for
+ * a program of ours that takes out of it what the system has no place of its own for -- the user's applications, which the
+ * launcher puts under apps/ (darwin/userland/apps.m) --.
  */
 #include <kern/kalloc.h>
+#include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/board/audio.h>
+#include <sys/conf.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/uio.h>
 
 struct tablet_file {
 	const char *name;              /* under /fw: "sensors/..." */
@@ -140,7 +147,10 @@ hakios_tablet_fw_take(const uint8_t *data, uint64_t size)
 			break;
 		}
 		named = header_name(h, name, sizeof(name));
-		if ((h[156] == '0' || h[156] == 0) && named != 0 && name_ok(name) && n < TABLET_FILES_MAX && len != 0) {
+		/* (the user's applications ride under apps/ since 2026-12-23, for /dev/hakios-tablet-fw and the program that takes them into
+		 * the system: no file of /fw, not indexed here, however many an application's bundle holds) */
+		if ((h[156] == '0' || h[156] == 0) && named != 0 && name_ok(name) && strncmp(name, "apps/", 5) != 0 &&
+		    n < TABLET_FILES_MAX && len != 0) {
 			named_copy = kalloc_data(named + 1, Z_WAITOK);
 			if (named_copy == NULL) {
 				break;
@@ -166,6 +176,44 @@ hakios_tablet_fw_take(const uint8_t *data, uint64_t size)
 	file_count = n;
 	printf("tablet_fw: %u files of the tablet's own, %llu bytes in all, in an archive of %llu bytes (hakios_fw in the metadata): "
 	    "the first \"%s\"\n", n, (unsigned long long)whole, (unsigned long long)size, files[0].name);
+}
+
+/* ---- the archive as a device ----------------------------------------------------------------------------------------- */
+
+static int
+archive_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+/* The archive from where it is asked for to its end; nothing (the end at once) where none was taken */
+static int
+archive_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	off_t at = uio_offset(uio);
+	off_t left = archive != NULL && at < (off_t)archive_bytes ? (off_t)archive_bytes - at : 0;
+
+	if (left == 0 || uio_resid(uio) <= 0) {
+		return 0;
+	}
+	return uiomove((char *)archive + at, (size_t)(uio_resid(uio) < left ? uio_resid(uio) : left), uio);
+}
+
+static const struct cdevsw archive_cdevsw = {
+	.d_open = archive_open, .d_close = archive_open, .d_read = archive_read, .d_write = eno_rdwrt,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+/* /dev/hakios-tablet-fw: the archive to read, whoever asks (a program of ours takes the user's applications out of it) */
+void
+hakios_tablet_fw_serve(void)
+{
+	int major = cdevsw_add(-1, &archive_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0444, "hakios-tablet-fw") == NULL) {
+		printf("tablet_fw: /dev/hakios-tablet-fw cannot be made\n");
+	}
 }
 
 const uint8_t *

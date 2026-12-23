@@ -3,6 +3,61 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The user's applications, taken into the system at every boot (2026-12-23, the Alldocube U880, runs 887 to 912).**  The launcher
+  of the hakios-u880 repository puts the applications its user gives it (`hackios.py install`: an .ipa or a .app) with the tablet's
+  own files for /fw, under `apps/` of the archive of `/data/hakios/fw` -- no image carries one, and the system volume is read
+  only --, and three things of this tree take them in.  `drivers/board/tablet_fw.c`: /dev/hakios-tablet-fw gives the archive to
+  read whole (the files of /fw alone are indexed: what is under apps/ is not theirs), and the archive may be 1 GB (TABLET_FW_MAX).
+  `userland/userland/src/apps.m`, /hakios/bin/apps, the first job of the list (`apps restore &`, in the background; built by
+  root26-darwin.sh and signed with apps.entitlements): the bundles are taken out of the archive under /private/var/tmp (the image
+  has no tar: each entry is read from where it lies in the archive); MobileContainerManager makes each its application's
+  container (/private/var/containers/Bundle/Application, where iPadOS keeps an application of the user's) and a data one; the
+  bundle is copied in; LaunchServices' databases are built anew (_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:),
+  which finds it there -- lsd's transaction log: "registering app bundle ... Registered bundle status = success" --, asked again
+  every 5 s while LaunchServices does not know it yet, two minutes at most; then the icon cache is dropped and the notifications
+  posted.  What answers nothing on 27.2, each tried: registerApplicationDictionary: (NO, of every shape: it is not needed),
+  installApplication:withOptions:error: (NSOSStatusErrorDomain -4), a bundle under /private/var/staged_system_apps (no scan
+  looks there), MobileContainerManager without the entitlement container-manager (MCMErrorDomain 55).
+  `kern.exec_inject` (kernel/patches/0006-bsd-process.patch): the word @apps of a group names every program started from an
+  application's bundle in /Applications or under /private/var -- the system's two hundred without being named in etc/inject.conf
+  (1301 bytes where 4 KB were nearly full), and the user's with them --; not /System's (SpringBoard is a bundle too, and is
+  named where it is meant).  What apps took in it writes down (/private/var/db/hakios/applications, a line an identifier,
+  kept by the kept volume): one on that list that a boot's archive does not carry is taken out of the system at that boot --
+  its bundle out of its container, the data of its data container --, which is how one taken out of apps/ goes; an application
+  taken in another way is not on the list, and is not looked at.  Seen, run 919: TabTest2 left out of apps/ -- "apps: org.hakios.tabtest2: taken
+  out of the system: this program took it in, and the archive of this boot does not carry it", "3 applications of the user's taken
+  in, 0 not known to LaunchServices, 1 taken out" -- and the list of the boot before, four identifiers, read again.  Seen: `apps list` -- "org.hakios.hapticstest  Haptics  User  /private/var/containers/Bundle/
+  Application/4DA38CA4-.../HapticsTest.app" --, `apps open` -> 1 and FrontBoard launches it with DYLD_INSERT_LIBRARIES of ours;
+  run 912, the launcher's own way (install, put: "/data/hakios/fw: made, 401408 bytes ... the network to join and 1 application
+  of yours"): the application's window is shown, and each of the nine buttons a job taps asks its feedback, played on the motor by
+  libhakios-haptics ("asked an impact, style heavy -> 90 on"; "haptic: play 4: ... the motor after 98 ms").  Run 913: three
+  applications of one archive of 86704128 bytes -- the test program, MAME4iOS 2022.5 (an .ipa of its GitHub release: arm64, a
+  44 MB executable, bundles and storyboards in directories of its own), and an application installer --, 125 files taken out and
+  each taken in, on the home screen with its own icon; MAME4iOS opened by FrontBoard: dyld loads it, our libraries are in it, its
+  UIKit is up and its surfaces are made (MiniIOSurface: opened by MAME4iOS).
+  Not yet: the SECOND application opened after backboardd's start ends backboardd by an assertion of QuartzCore's own --
+  CA::Context::push_surface (ogl-context.cpp: a surface pushed that is in neither of the context's lists) --, and with backboardd
+  RunningBoard ends SpringBoard, its extensions and the applications in front; the first application opened after each start of
+  backboardd never raises it, whichever it is (913 to 920: the installer's window as the third application, TabTest2 as the
+  second, TabTestI as the second; the installer's as the first and TabTestI as the first are fine): what is done to the first when
+  the second comes.  Seen in 835 with the home screen's own animation while the GPU's bring-up was wrong.  The installer's helper
+  from a job, as root, does its work (913: it installed an .ipa).
+  The account of the taking out (913 to 919), for whoever meets the like: nothing was ever taken out, for the list was never
+  written -- ours_write had make_directories() make every directory of the list's path, its own name among them, so
+  /private/var/db/hakios/applications was a directory, and writeToFile answered "Is a directory" (NSPOSIXErrorDomain 21) into an
+  error nobody looked at; thought a matter of timing first (the taking out was moved after LaunchServices' rebuilding: no
+  change).  Found in 917 by saying the write's outcome; the directory is removed where it still is one.
+  The account of 887 to 911, for whoever meets the like: every program of the user's ended by signal 11 in dyld, at its link
+  editor's table (far = the executable's __LINKEDIT + 0xc, as the report's x3 = the chained fixups' size agreed): its last page
+  held the file's first bytes, for take_out read each piece after the first from the archive's start again (a file of more than
+  one bufferful: the test programs were 69376 and 70880 bytes, one bufferful 65536).  Ruled out on the way, each by a
+  controlled run: our libraries (902, 907, 908), the code directory's version (ldid's says 0x20400 with the 0x20100 layout:
+  harmless -- 903, 908), the memory file system (904), `.app/` in the path (909), the launching by FrontBoard (899), the file's
+  being looked at by LaunchServices (911).  (The crash report's pc is where the thread stood when its signal was noticed, an
+  `eor` in dyld's SHA-512 each time: not the faulting instruction.)
+  Not yet: the archive stays in the kernel's memory for the run, and its applications again in /private/var (the kept volume's):
+  an application of 300 MB costs 600 MB until the kernel is told to give the archive's applications back.  And an application as
+  the App Store delivers it (encrypted for FairPlay) runs only where Apple's FairPlay kexts are.
 - **UIKit's feedback on the kernel's motor, where iPadOS would play none (2026-12-23, the Alldocube U880, runs 874 and 879 to
   882).**  The tablet has a vibration motor -- a PMIC's vibrator-LDO (`drivers/board/haptic_ldo.c`; boot-arg `haptic=3`, the
   defconfig's now, makes `/dev/hakios-haptic`, which every process may write) -- and is an iPad to Darwin (iPad16,1): no iPad has a

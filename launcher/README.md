@@ -60,6 +60,9 @@ With root, and nothing outside these places:
 | `/metadata/hakios/lp_metadata` | liblp metadata naming the files' extents (`system_gsi`, `hakios_var`, `hakios_fw`), as Android's Dynamic System Updates name theirs -- what the loader's `oem dsu` and the kernel look for | `put`, and at a `boot` when a file's map is not what it was (a pin is not a guarantee) |
 | `/data/local/tmp` | hakios-pin and the scripts of a moment; removed as soon as each step is over | every `put` and `boot` |
 
+    python3 hackios.py install APP.IPA      an application of your own: its bundle into apps/ beside this script (from the .ipa's
+                                             Payload, or a bundle ended in .app as it is), and `put`
+
 Beside the launcher, `state/` keeps what was made (the two maps, the metadata's generation, the image proved: by its SHA-256)
 and `logs/` what came back (the loader's logs, the run's log as `last-run.log`, the picture at the end of the run, a line a run
 in `runs.log`).  Neither is any use to another tablet or another computer: both are made again by `put`.
@@ -78,6 +81,26 @@ a WPA2 network, with a passphrase of 8 to 63 bytes.  The file is written into `/
 into no image, and not under `state/` (a digest only, to know when it changed); nothing of it is said, here or in the run's log
 (which says how long the name and the passphrase are).  Without a `wifi.txt` the radio is up and waits to be asked -- the system's
 own Wi-Fi settings do not join a network yet -- and the run's log says `wifi: no network to join was given`.
+
+## Your applications
+
+An image carries the system's applications only.  To have one of your own -- an open-source application's build, an `.ipa` you
+have the right to -- beside these files:
+
+    python3 hackios.py install PATH/TO/It.ipa          (or a bundle: PATH/TO/It.app)
+
+Its bundle is put into `apps/` beside this script (whatever the `.ipa`'s `Payload/` holds, a Mach-O made executable whatever
+the zip says), and with the tablet's own files for `/fw` on the tablet (`/data/hakios/fw`, as `wifi.txt` is): into no image, and
+under `state/` a digest only, so that `put --if-needed` puts again when an application is added or changed.  At every boot the
+system's small image gives each a container of its own, where the system keeps an application of the user's, and has
+LaunchServices look at it (`apps restore`, a job of the image's own list): it is on the home screen with the system's, and has the
+libraries of ours the system's applications have (the haptics').  Nothing is signed here: the bundle is taken as it is.
+
+To take one out, take its bundle out of `apps/` and `put`: the boot after finds it among the applications the archive does not
+carry, and shows it out of the system with its data.  The tablet's own files and the applications together are at most 1 GB.
+
+An application as the App Store delivers it is encrypted for Apple's FairPlay, and runs on the device Apple encrypted it for:
+this takes no such bundle, and nothing here makes one run.
 
 ## The rules of a run
 
