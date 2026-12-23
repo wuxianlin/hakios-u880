@@ -31,6 +31,11 @@
 # Mesa's release archive from archive.mesa3d.org, by its hash; the two repositories at their commits from GitHub; the
 # crates of the bridge from crates.io, as the lockfile of metal2vulkan names them.
 set -eo pipefail
+# A file the build makes again at every run from what did not change (hakios-drm's files in Mesa's tree, the bridge's .air
+# fixtures) is written only where it differs from the one there: ninja and cargo go by files' times, and a build tree put
+# back from a cache (the CI's: .github/workflows/build.yml) then has nothing to make of it -- as a tree that was never
+# away has not.
+fresh() { if cmp -s "$1.new" "$1"; then rm "$1.new"; else mv -f "$1.new" "$1"; fi; }
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
 HERE=$REPO/tools/gpu
 TREE=$REPO/build/hakios-xnu-kernel
@@ -81,8 +86,11 @@ for step in ${*:-compiler turnip m2v metal}; do
 			done
 			echo "$STAMP" > mesa-$MESA_VERSION/.hakios-patches
 		fi
-		rm -rf mesa-$MESA_VERSION/src/hakios-drm
-		cp -r "$HERE/mesa/hakios-drm" mesa-$MESA_VERSION/src/hakios-drm
+		# (a file only where it differs: the stamp above says the set of them is the one the tree was unpacked for)
+		(cd "$HERE/mesa/hakios-drm" && find . -type f) | while read -r f; do
+			d=mesa-$MESA_VERSION/src/hakios-drm/$f
+			mkdir -p "$(dirname "$d")"; cmp -s "$HERE/mesa/hakios-drm/$f" "$d" || cp "$HERE/mesa/hakios-drm/$f" "$d"
+		done
 		# the Python modules of the build (mako, pyyaml, packaging): the compiler step's venv; a private one where there is none
 		VENV=$XNUDEPS/build/mesa/venv
 		if [ ! -x $VENV/bin/python3 ]; then
@@ -188,9 +196,14 @@ INI
 		S=$B/metal2vulkan
 
 		# the bridge: the runtime behind a C interface, as UniXNU's scripts/build-adreno-metal-bridge.py builds it
-		"$LLVM_AS" -o obj/runtime_examples.air $S/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll
-		"$LLVM_AS" -o obj/function_constant.air $S/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll
-		"$LLVM_AS" -o obj/scanout_convert.air $A/shaders/scanout_convert.ll
+		# (the three are among the crate's sources as cargo reads them: made anew only where they differ, or it compiles
+		# the crate again -- four minutes of LTO for the same bytes)
+		"$LLVM_AS" -o obj/runtime_examples.air.new $S/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll
+		fresh obj/runtime_examples.air
+		"$LLVM_AS" -o obj/function_constant.air.new $S/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll
+		fresh obj/function_constant.air
+		"$LLVM_AS" -o obj/scanout_convert.air.new $A/shaders/scanout_convert.ll
+		fresh obj/scanout_convert.air
 		mkdir -p bridge
 		cat > bridge/Cargo.toml <<CARGO
 [package]

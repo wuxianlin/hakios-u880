@@ -99,6 +99,16 @@ reference port's images (its libraries, its jobs) is made here of sources, and w
 tree's scripts was mended in the tree's scripts (three libraries of the port's patches had link needs the build lines did not
 carry; the small image, a first root on this tablet, needed the two directories a root has).
 
+What is slow in the making the CI keeps in caches (`actions/cache`), each keyed by what its thing is made of: the kernel's
+tree and build, the UEFI's tree, the GPU's user space, and the system image itself.  The keys are the principle above read
+the other way round: everything here is reproducible from what is kept, so the same inputs give the same bytes (a system
+image built on a workstation and one built by the CI: one sha256), a cache keyed by all the inputs gives what the build
+would, and a run prints the sha256 of its images that one be known against another; and a key is to name every input of its
+thing -- the system image's names what `mkimage26.py` reads, TrollStore's application with the rest --, which is why the
+keys are written where they are, in the workflow, in plain lists.  A tree put back is verified and not rebuilt: make, ninja
+and cargo are left to say so themselves, on the files' times the build left (`.github/epoch.sh` dates what a run fetches
+at its start, that nothing of the toolchain be newer than what a cache gave back).
+
 On this tablet the small image is the kernel's *first* root (`rd=md0`), since the system volume is not in memory but on the
 tablet's storage, read by the kernel's own UFS driver as a page is wanted: its `/sbin/launchd` is the tree's stage0dsu, which
 mounts `/dev/ufs_dsu` as the root and the small image on `/hakios` -- the tree's `STAGE0DSU=1` of `root26-darwin.sh`.
