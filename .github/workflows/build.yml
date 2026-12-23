@@ -257,7 +257,10 @@ jobs:
             # The IPSW, 12 GB, goes the moment it is unpacked -- unpack.sh'"'"'s last act is the link to the dyld cache --,
             # and not when the step that goes on to pacstrip the cache has ended: on a runner that came with 13 GB free
             # (one of Azure'"'"'s did) there is no room for the file beside the cache and the copy pacstrip makes of it.
-            ( for i in $(seq 900); do [ -L "${SYSTEM_IMAGE%/*}/dyld" ] && break; sleep 1; done
+            # (it waits for the link or for the end of the work below, and for no count of its own: on a slow runner
+            # unpack.sh took more than a quarter of an hour, and a count of 900 s let the file stay -- the disk was full
+            # under the copy pacstrip makes of the cache, 51401525853)
+            ( until [ -L "${SYSTEM_IMAGE%/*}/dyld" ] || [ -e build/unpack.over ]; do sleep 1; done
               [ -L "${SYSTEM_IMAGE%/*}/dyld" ] && rm -f build/ipsw/*.ipsw ) &
             # (to three tries, as docker/lx-until.sh takes the archives of the Wi-Fi driver: the root volume is decrypted
             # with a key from the server of Apple, and a line that fails once fails not twice; what unpack.sh finished,
@@ -267,6 +270,7 @@ jobs:
               docker/build.sh image unpack && { ok=1; break; }
               echo "--- the unpack'"'"'s try $try failed; again in 15 s"; sleep 15
             done
+            touch build/unpack.over
             [ -n "$ok" ] || exit 1
             rm -f build/ipsw/*.ipsw            # unpacked, it is 30 GB here: the file itself is not needed any more
           '
