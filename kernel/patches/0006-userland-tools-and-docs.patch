@@ -7,7 +7,6 @@ in a patch: they are kernel/overlay/, laid over the tree as they are (24 of them
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
-
 diff --git a/Documentation/backlight.md b/Documentation/backlight.md
 index 9ea5efe49b41b9cea55fdd2077146b006bf76e9f..5c611eb20d3998da7fa9e40045f8d71aaf26e137 100644
 --- a/Documentation/backlight.md
@@ -888,7 +887,7 @@ index cc12c1f397f7abc0044398ac63647fe79e22c299..faa512f6c1099dd4c85872d667cf390c
      if not os.access(PACSTRIP, os.X_OK):
          sys.exit(f'fips26: no pacstrip at {PACSTRIP} (darwin/userland/env.sh builds it; or PACSTRIP=FILE)')
 diff --git a/darwin/tools/mkimage26.py b/darwin/tools/mkimage26.py
-index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf55811014b9fbb3d 100644
+index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..fc7332585dc9fb363304ba18fe4cefe844351a35 100644
 --- a/darwin/tools/mkimage26.py
 +++ b/darwin/tools/mkimage26.py
 @@ -3,7 +3,7 @@
@@ -900,7 +899,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
                                                                repository; darwin/tools/unpack.sh)
  
    --min   only what proves the user space runs: launchd, dyld, the cache and a few programs of /bin
-@@ -17,6 +17,12 @@ usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--
+@@ -17,10 +17,19 @@ usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--
            them (the machine-learning ones excepted: METAL_LEFT_OUT). About 0.3 GB more: an image for the
            flash (darwin/tools/darwin-write.py), past what one fastboot download takes into RAM; and so with
            the frameworks' resources whole as well (flash_resource: models, tables; 2.6 GB more)
@@ -913,7 +912,14 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  
  /System/Library/Extensions/HakiosMetal.bundle leads to /hakios/lib/HakiosMetal.bundle, the plug-in Metal opens
  when the kernel names it (boot-arg metal=1; components/metal/plugin/plugin, built by darwin/userland/metal.sh into the small image).
-@@ -29,6 +35,8 @@ as on 16.5 (enough for the restore-mode boot of the first probes, not for a norm
+ 
++/Applications/TrollStore.app is TrollStore, the application installer, as the port's repository built it ($OBJ/TrollStore.app:
++without it nothing is put in): an application of the image's, where LaunchServices finds the system's own.
++
+ /sbin/launchd is our stage0 ($OBJ/stage0, which darwin/userland/root26-darwin.sh builds: it mounts the small image
+ on /hakios and runs its init), the real one /sbin/launchd.darwin. With LAUNCHDAEMONS=DIR (darwin/userland/root26-darwin.sh writes $IOS/jobs26)
+ the jobs are in /System/Library/LaunchDaemons itself and in the launchd job cache
+@@ -29,6 +38,8 @@ as on 16.5 (enough for the restore-mode boot of the first probes, not for a norm
  
  PACSTRIP=FILE: the pacstrip the arm64e files go through, by default arch/arm64/tools/pacstrip (darwin/userland/env.sh builds it).
  """
@@ -922,7 +928,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  import importlib.util
  import os
  import plistlib
-@@ -50,6 +58,7 @@ APFS = REPO + '/tools/apfs/mkapfs.py'
+@@ -50,6 +61,7 @@ APFS = REPO + '/tools/apfs/mkapfs.py'
  PACSTRIP = os.environ.get('PACSTRIP') or REPO + '/arch/arm64/tools/pacstrip'    # (darwin/userland/env.sh builds it)
  WORK = os.environ.get("WORK", I + "/image-tree")
  CACHE_DIR = 'System/Cryptexes/OS/System/Library/Caches/com.apple.dyld'
@@ -930,7 +936,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  IMAGE_ROOT = 'hakios'                            # where stage0 mounts the small image
  STAGE0 = os.environ.get('STAGE0') or OBJ + '/stage0'
  
-@@ -98,7 +107,37 @@ EMOJI = 'System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc'
+@@ -98,7 +110,37 @@ EMOJI = 'System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc'
  # Database.swift:80: Fatal error: Failed to open database connection: databaseFileMissing"); and
  # QuartzCore's shader resource stays beside its bundle, even with hardware graphics disabled.
  KEPT_FILES = ('System/Library/PrivateFrameworks/AppIntentSchemas.framework/AppIntentSchemas.sqlite',
@@ -969,7 +975,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  LOCTABLE_KEEP = ('en', 'Base', 'English', 'en_US', 'en_GB')
  # METAL=1: what the Metal driver (components/metal/src/metal_driver.m) needs that the rules above leave out. SpringBoard
  # makes an MPSImageGaussianBlur (Siri's orb) as soon as Metal has a device, and MetalPerformanceShaders asserts
-@@ -117,6 +156,7 @@ METAL_LEFT_OUT = ('System/Library/PrivateFrameworks/GESS.framework/', 'System/Li
+@@ -117,6 +159,7 @@ METAL_LEFT_OUT = ('System/Library/PrivateFrameworks/GESS.framework/', 'System/Li
                    'System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSNeuralNetwork.framework/',
                    'System/Library/PrivateFrameworks/GPUToolsReplay.framework/')
  METAL = False
@@ -977,7 +983,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  # --metal is the image for the flash, with 8.4 GB of room (SYSTEM_END) rather than a RAM disk's: there the frameworks'
  # resources go in whole -- the machine-learning models, the .bin and .dat tables and whatever is bigger than SMALL,
  # which select-system.py leaves out for the RAM disk -- but for sound and video and other languages' strings (about
-@@ -264,7 +304,7 @@ def selection(minimal):
+@@ -264,7 +307,7 @@ def selection(minimal):
              elif rel.startswith('private/var/'):
                  continue
              if sel.wanted_file(rel, os.path.getsize(full)) or rel in kept_files or \
@@ -986,7 +992,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
                      (METAL and flash_resource(sel, rel)):
                  chosen.append((rel, full))
      for sub, prefix, skip in (('os', 'System/Cryptexes/OS/', ('System/Library/Caches/com.apple.dyld/', 'System/DriverKit/')),
-@@ -383,19 +423,21 @@ def default_wallpaper():
+@@ -383,19 +426,21 @@ def default_wallpaper():
      wallpaper" and PosterBoard falls back to a Mercury poster, which draws with Metal: a black screen.
      The Stripe wallpapers are drawn by CoreAnimation layers for any screen class: Stripe Yellow (7370),
      or the colour WALLPAPER= names (green, yellow, orange, red, purple, blue, black). (The file in WORK
@@ -1019,7 +1025,34 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
  
  
  JB = os.environ.get('JB') or REPO + '/components/tweaks/jb/root/var/jb'
-@@ -497,11 +539,38 @@ def write_job_cache(jobs):
+@@ -455,6 +500,26 @@ def modem_firmware():
+     print(f'mkimage26: the modem\'s firmware as /fw ({size / 1e6:.0f} MB)')
+ 
+ 
++def trollstore():
++    """
++    TrollStore, the application installer, as an application of the image's: $OBJ/TrollStore.app, which the port's repository
++    builds (tools/trollstore there), and without it nothing is put in.  It goes in /Applications, where the system keeps its
++    own, which LaunchServices looks at when it builds its databases -- as it does at the first boot of an image.  The two
++    Mach-Os of the bundle are arm64e, as Apple's are here: through pacstrip (place), which leaves as it is what was through it
++    already.  The small image has the root helper alone (/hakios/bin/trollstorehelper: darwin/userland/root26-darwin.sh); the
++    bundle carries its own copy, the one the application starts as root when it has work for it.
++    """
++    built = os.path.join(OBJ, 'TrollStore.app')
++    app = os.path.join(WORK, 'Applications/TrollStore.app')
++    if os.path.lexists(app) or not os.path.isdir(built):
++        return
++    files = [('Applications/TrollStore.app/' + os.path.relpath(os.path.join(dp, name), built), os.path.join(dp, name))
++             for dp, _, names in os.walk(built) for name in names]
++    with ThreadPoolExecutor(os.cpu_count()) as pool:
++        list(pool.map(place, files))       # (every file placed: an error of pacstrip's stops the image here)
++    print(f'mkimage26: TrollStore.app in /Applications ({len(files)} files)')
++
++
+ def angels_placed():
+     """
+     The names of the jobs that are launch angels (System/Library/LaunchAngels of the IPSW), which go back to that
+@@ -497,11 +562,38 @@ def write_job_cache(jobs):
      print(f'mkimage26: launchd job cache with {len(daemons)} jobs')
  
  
@@ -1059,7 +1092,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
      out = [a for a in sys.argv[1:] if not a.startswith('--')]
      if len(out) != 1:
          sys.exit(__doc__)
-@@ -523,11 +592,6 @@ def main():
+@@ -523,11 +615,6 @@ def main():
      with ThreadPoolExecutor(os.cpu_count()) as pool:
          stripped = sum(pool.map(place, chosen))
      lprojs = english_lprojs()
@@ -1071,7 +1104,15 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..092497545010ea59ffb8f77cf5581101
      # launchd: ours first (stage0), Apple's as launchd.darwin
      os.replace(os.path.join(WORK, 'sbin/launchd'), os.path.join(WORK, 'sbin/launchd.darwin'))
      shutil.copy2(STAGE0, os.path.join(WORK, 'sbin/launchd'))
-@@ -609,15 +673,23 @@ def main():
+@@ -586,6 +673,7 @@ def main():
+     if not minimal:
+         package_prefix()
+         modem_firmware()
++        trollstore()
+     for name in sorted(os.listdir(CACHE)):
+         if name.endswith(('.symbols', '.atlas')):
+             continue
+@@ -609,15 +697,23 @@ def main():
              print(f'mkimage26: sapd + SAP cache placed at /usr/local/sapd (from {sapd_dir})')
          else:
              print(f'mkimage26: SAPD_DIR={sapd_dir} has no sapd-ios/sap-cache; sapd left out', file=sys.stderr)
@@ -1452,7 +1493,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30becf5c52 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..abd9c5e7631317bea7833ed534e55eb528c88108 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1483,7 +1524,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30
  # touches, buttons and notifications for job lists (RC_JOBS=...; usage in its source): a swipe up unlocks, as a finger does
  $DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
  pac_strip "$OBJ/rwtouch"
-@@ -87,11 +94,21 @@ pac_strip "$OBJ/oslog"
+@@ -87,14 +94,30 @@ pac_strip "$OBJ/oslog"
  rm -rf "$T"
  mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
  cp "$OBJ/init" "$T/sbin/init"
@@ -1505,7 +1546,16 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30
  cp "$OBJ/devname_test" "$T/bin/devname_test"
  cp "$OBJ/oslog" "$T/bin/oslog"
  cp "$OBJ/blue_test" "$T/bin/blue_test"
-@@ -201,6 +218,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
++# TrollStore's root helper (the port's repository builds it, tools/trollstore there; TrollStore.app itself is the system image's:
++# mkimage26.py puts it in /Applications), when it is built: /hakios/bin/trollstorehelper, for a job list or a shell as root.
++# The application carries its own copy in its bundle and starts that one as root, through a persona spawn (Shared/TSUtil.m:
++# spawnRoot; com.apple.private.persona-mgmt); TrollStore has no launchd job of its own, and none is made for it.  Signed ad hoc
++# below with its entitlements kept, as every Mach-O here
++[ -f "$OBJ/trollstorehelper" ] && cp "$OBJ/trollstorehelper" "$T/bin/trollstorehelper" && echo "  trollstorehelper: bin/trollstorehelper"
+ # EXTRA_BIN="FILE ...": more programs of ours for a job list (a probe), into /hakios/bin, through pacstrip as the others
+ for f in ${EXTRA_BIN:-}; do
+ 	pac_strip "$f" "$T/bin/$(basename "$f")"
+@@ -201,6 +224,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
  /hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system
  /hakios/lib/libhakios-sb.dylib SpringBoard
  /hakios/lib/libhakios-statusbar.dylib @apps
@@ -1513,7 +1563,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30
  /hakios/lib/libhakios-tweaks.dylib Preferences
  /hakios/lib/libhakios-app.dylib Sileo
  CONF
-@@ -508,7 +526,9 @@ fi
+@@ -508,7 +532,9 @@ fi
  if [ -n "${SIGNIN:-}" ]; then
  	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
  fi
@@ -1524,7 +1574,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30
  python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
  import pathlib, plistlib, sys
  conf, root = map(pathlib.Path, sys.argv[1:])
-@@ -523,16 +543,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
+@@ -523,16 +549,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
  # (none found is a root file system that is not there: an image without the status bar in any application)
  if not names:
      raise SystemExit(f'root26-darwin.sh: no applications in {root}/Applications: @apps would name none')
@@ -1542,7 +1592,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..52e81589c1353f834fd0f73df6250e30
  PY
  # SETTINGS_NUDE=1: Preferences gets none of our injected libraries, to tell a white Settings screen that is
  # our doing from one that is the system's. Done after @apps is expanded, so it strips the explicit name too.
-@@ -600,6 +613,11 @@ fi
+@@ -600,6 +619,11 @@ fi
  # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
  # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
  # an image of megabytes: said here, and the image is then readable by its owner alone.

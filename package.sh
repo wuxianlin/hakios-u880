@@ -10,6 +10,7 @@
 #     kernel.bin                  the kernel as it was built, for a look and for a report
 #     hakios-pin, lpmeta.py       the launcher's on the tablet and on the host (tools/)
 #     hackios.py, run.sh, run.bat, README.txt   the launcher (launcher/)
+#     NOTICE.md                   the licences of what the release carries that is not its own (TrollStore)
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 VER=$(git describe --tags --always 2>/dev/null || echo dev)
@@ -24,6 +25,7 @@ cp build/image/boot.img build/image/u880.payload "dist/$NAME/"
 cp "$S" "dist/$NAME/system.apfs"
 cp build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 "dist/$NAME/kernel.bin"
 cp tools/hakios-pin/hakios-pin tools/lpmeta.py launcher/hackios.py launcher/run.sh launcher/run.bat "dist/$NAME/"
+cp NOTICE.md "dist/$NAME/"
 chmod +x "dist/$NAME/run.sh"
 cat > "dist/$NAME/README.txt" <<'EOF'
 HakiOS for the Alldocube U880 (iPlay 70 mini Ultra): iPadOS booted over fastboot, nothing flashed.

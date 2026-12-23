@@ -128,6 +128,23 @@ system's, and the kernel's `kern.exec_inject` takes `@apps` for every program st
 libraries go into it as into the system's.  Nothing is signed here: the bundle is taken as it is, and an application as the App
 Store delivers it is encrypted for FairPlay, which runs only where Apple's FairPlay kexts are.
 
+**Applications installed on the tablet itself** are TrollStore's ([opa334/TrollStore](https://github.com/opa334/TrollStore), MIT;
+iola1999's branch of it, which follows iPadOS 26 and keeps the first generation's interface, at the commit `tools/trollstore/build.sh`
+names, with the port's two patches beside it: one makes it compile with the container's clang (20: "initializer element is not a
+compile-time constant", a dictionary literal), the other has an installed application
+registered with 27.2's LaunchServices, whose `registerApplicationDictionary:` answers NO -- the databases are built anew instead,
+as `/hakios/bin/apps` has it).  It is built of this repository, as the port's own programs are, and is part of the image:
+`TrollStore.app` in the system volume's `/Applications`, where LaunchServices finds the system's applications when it builds its
+databases; its root helper in the small image's `/hakios/bin`, for jobs and shells, and in its own bundle, where the application
+starts it from as root when it has work for it -- a persona spawn, which the kernel's patch asks no persona of and allows to a task
+whose signature says `com.apple.private.persona-mgmt`.  It has no launchd job of its own; the reference port's exists for a bundle in
+a directory LaunchServices does not scan, and reads two paths of that port's.  What it installs is a decrypted bundle: an `.ipa`
+opened in Files, shared to it, or given as `apple-magnifier://install?url=...`.  An application as the App Store delivers it is
+encrypted for FairPlay, and the reference project's analysis stands, that neither Apple's FairPlay nor the App Store's own login is
+to be reproduced: the way is a decrypted `.ipa` and TrollStore.  What TrollStore installs lives where the launcher's applications do,
+in `/private/var/containers/Bundle/Application` on the kept volume, and `/hakios/bin/apps` leaves it alone: it takes out only what it
+took in itself.
+
 **The GPU's user space** is built of this repository (`tools/gpu/build.sh`): Mesa's Turnip at 26.3.2 with the port's six
 Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU service); AdrenoMetal's frontend and
 steelbrain's metal2vulkan runtime, each at a commit with the port's patches (the crates as the lockfile names them); and the
