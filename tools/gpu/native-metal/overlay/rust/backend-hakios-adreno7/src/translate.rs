@@ -334,7 +334,7 @@ fn bo_alloc(conn: &Conn, input: &[u8], output: &mut [u8]) -> Result<usize, Error
     let inserted = conn
         .lock_state()
         .bos
-        .insert(new.handle, KernelBo { iova: None, bytes: req.bytes, imported: false, refs: 1 })
+        .insert(new.handle, KernelBo { iova: None, bytes: req.bytes, imported: false, surface: None, refs: 1 })
         .is_none();
     if !inserted {
         // The kernel gave a handle this connection still has: it cannot be (a handle is reused after its close), and
@@ -357,45 +357,72 @@ fn bo_import(conn: &Conn, input: &[u8], output: &mut [u8]) -> Result<usize, Erro
     if req.bytes > GPU_BUFFER_MAX {
         return Err(Error::InvalidArgument("BO_IMPORT larger than the kernel's largest buffer"));
     }
-    let handle = match registry::iosurface_at(req.address, req.bytes) {
-        // An IOSurface: by its ID, that the kernel knows what it draws into and what shows it.
-        Some(note) => {
-            let mut surface = HakiosSurface {
-                surface: note.iosurface_id,
-                handle: 0,
-                size: 0,
-                offset: 0,
-                row_bytes: 0,
-                width: 0,
-                height: 0,
-                pixel_format: 0,
-                planes: 0,
-            };
-            kernel_call(conn, method::BO_IMPORT, HAKIOS_SURFACE, request_bytes_mut(&mut surface))?;
-            bump(&conn.stats.surface_imports);
-            surface.handle
-        }
+    // An IOSurface the frontend named at exactly this address: by its ID, that the kernel knows what it draws into and
+    // what shows it. Anything else is the caller's own pages (a buffer made over memory of the program's:
+    // `newBufferWithBytesNoCopy:`), whoever lives at the address now.
+    let mut noted = registry::iosurface_at(req.address, req.bytes).map(|note| {
+        (note.key(req.address), HakiosSurface {
+            surface: note.iosurface_id,
+            handle: 0,
+            size: 0,
+            offset: 0,
+            row_bytes: 0,
+            width: 0,
+            height: 0,
+            pixel_format: 0,
+            planes: 0,
+        })
+    });
+    let by_surface = match noted.as_mut() {
+        Some((key, ask)) => match kernel_call(conn, method::BO_IMPORT, HAKIOS_SURFACE, request_bytes_mut(ask)) {
+            Ok(()) => {
+                bump(&conn.stats.surface_imports);
+                Some((ask.handle, Some(*key)))
+            }
+            // The kernel has no such surface (BoardGPU.cpp `surfaceBuffer`: `MiniIOSurfaceCopy` found nothing): the
+            // note is stale, whatever made it so. It is forgotten, and the memory is taken by its pages.
+            Err(Error::IoKit { status: K_IORETURN_NOT_FOUND, .. }) => {
+                registry::forget_surface(*key);
+                bump(&conn.stats.surface_notes_stale);
+                None
+            }
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+    let (handle, surface) = match by_surface {
+        Some(found) => found,
         None => {
-            // The caller's own pages (a buffer made over memory of the program's: `newBufferWithBytesNoCopy:`).
             let mut user = HakiosUserMemory { address: req.address, size: req.bytes, handle: 0, flags: 0 };
             kernel_call(conn, method::BO_IMPORT, HAKIOS_USER_MEMORY, request_bytes_mut(&mut user))?;
             bump(&conn.stats.user_imports);
-            user.handle
+            (user.handle, None)
         }
     };
     if handle == 0 {
         return Err(Error::iokit(method::BO_IMPORT, K_IORETURN_NO_MEMORY));
     }
+    // A note the kernel's buffer does not stand on (it answered a buffer that was made by another): nobody will
+    // forget that one with a `BO_FREE`, so it goes now.
+    let mut stray = None;
     let mut state = conn.lock_state();
     match state.bos.get_mut(&handle) {
         // The same IOSurface again: the kernel answers the handle it already gave (BoardGPU.cpp `surfaceBuffer`).
-        Some(bo) if bo.imported => bo.refs = bo.refs.saturating_add(1),
+        Some(bo) if bo.imported => {
+            if bo.surface != surface {
+                stray = surface;
+            }
+            bo.refs = bo.refs.saturating_add(1);
+        }
         Some(_) => return Err(Error::AbiMismatch("the kernel answered an import with a buffer of its own")),
         None => {
-            state.bos.insert(handle, KernelBo { iova: None, bytes: req.bytes, imported: true, refs: 1 });
+            state.bos.insert(handle, KernelBo { iova: None, bytes: req.bytes, imported: true, surface, refs: 1 });
         }
     }
     drop(state);
+    if let Some(key) = stray {
+        registry::forget_surface(key);
+    }
     Ok(put(output, &NativeAdrenoAbiBoAllocReply { handle: u64::from(handle) }))
 }
 
@@ -448,6 +475,11 @@ fn bo_free(conn: &Conn, input: &[u8]) -> Result<usize, Error> {
         // kernel's and this connection's, that upstream's later attempt (`pending_bo_free_retries`) finds it.
         conn.lock_state().bos.insert(handle, KernelBo { refs: 1, ..bo });
         return Err(e);
+    }
+    // Closed: no buffer stands on the IOSurface's note any more, and the note goes with it. (The surface itself is
+    // the frontend's to hold or let go: a note comes again with the next import, as every import of one is preceded.)
+    if let Some(key) = bo.surface {
+        registry::forget_surface(key);
     }
     Ok(0)
 }

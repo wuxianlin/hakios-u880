@@ -270,9 +270,10 @@ fn host_memory_is_imported_by_its_pages_and_an_iosurface_by_its_id() {
     assert_eq!(f.kernel.surface_handle(77), Some(surface.handle as u32), "one import still stands on it");
     send(&f.conn, method::BO_FREE, &NativeAdrenoAbiBoFree { handle: surface.handle }).unwrap();
     assert_eq!(f.kernel.surface_handle(77), None);
+    // ... and the note went with the last of them: nothing stands on it, and the surface may be let go any moment.
+    assert!(registry::iosurface_at(base, 8192).is_none(), "a note lives as long as a buffer imported by it");
 
-    // A surface nobody named is the caller's pages, as any other host memory.
-    registry::forget_iosurface(77);
+    // A surface nobody named is the caller's pages, as any other host memory (the kernel still has 77).
     f.kernel.add_surface(78, 64, 64, 256);
     let unnamed = import(&f, base, 8192).unwrap();
     assert_eq!(f.kernel.buffer(unnamed.handle as u32).map(|b| b.2), Some(BufferKind::User));
@@ -286,6 +287,110 @@ fn host_memory_is_imported_by_its_pages_and_an_iosurface_by_its_id() {
     registry::forget_iosurface(79);
     assert!(registry::iosurface_at(base, 4096).is_none());
     registry::forget_iosurface(77);
+}
+
+#[test]
+fn a_surface_note_is_used_from_its_base_alone_and_lives_as_long_as_a_buffer_imported_by_it() {
+    let f = connected(15);
+    let mut pages = Box::new([Page([0u8; 4096]); 4]);
+    let base = pages.as_mut_ptr() as u64;
+    // (what the kernel was asked: by a surface's ID, by the caller's pages)
+    let kinds = || (f.kernel.calls(HAKIOS_SURFACE), f.kernel.calls(HAKIOS_USER_MEMORY));
+    let kind = |reply: &NativeAdrenoAbiBoAllocReply| f.kernel.buffer(reply.handle as u32).map(|b| b.2);
+    let give_back = |handle: u64| send(&f.conn, method::BO_FREE, &NativeAdrenoAbiBoFree { handle }).unwrap();
+
+    // From its base alone. The surface is four pages; a page into its range is asked for as any host memory is: the
+    // caller's own (in a run it was the window server's buffer, in the range a surface let go long before had covered).
+    f.kernel.add_surface(81, 320, 240, 1280);
+    registry::note_iosurface(base, 16384, 81);
+    let inside = import(&f, base + 4096, 4096).unwrap();
+    assert_eq!(kinds(), (0, 1), "the kernel is not asked for a surface at an address the note does not start at");
+    assert_eq!(kind(&inside), Some(BufferKind::User));
+    // Upstream's scanout link asks for the surface's first page alone: the note's, from its base.
+    let link = import(&f, base, 4096).unwrap();
+    assert_eq!(kind(&link), Some(BufferKind::Surface(81)));
+    // The root: the same kernel buffer, as the kernel answers the same surface.
+    let root = import(&f, base, 16384).unwrap();
+    assert_eq!(root.handle, link.handle);
+    assert_eq!(kinds(), (2, 1));
+    // One of the two let go: the note stays, the other still stands on it.
+    give_back(link.handle);
+    assert_eq!(registry::iosurface_at(base, 4096).map(|n| n.iosurface_id), Some(81));
+    assert_eq!(f.kernel.surface_handle(81), Some(root.handle as u32));
+    // The last: the note goes with the buffer, and the address is the caller's pages from then on.
+    give_back(root.handle);
+    assert!(registry::iosurface_at(base, 4096).is_none());
+    let after = import(&f, base, 16384).unwrap();
+    assert_eq!(kind(&after), Some(BufferKind::User));
+    assert_eq!(kinds(), (2, 2));
+    assert_eq!(registry::stats_of(&f.conn).surface_notes_stale, 0);
+
+    // A note the kernel has no surface for (the surface is gone, and something else is mapped there): the kernel's
+    // word is taken for it, the note is forgotten and counted, and the memory is had by its pages.
+    registry::note_iosurface(base, 8192, 82);
+    let stale = import(&f, base, 8192).unwrap();
+    assert_eq!(kind(&stale), Some(BufferKind::User));
+    assert_eq!(kinds(), (3, 3));
+    assert!(registry::iosurface_at(base, 8192).is_none());
+    let stats = registry::stats_of(&f.conn);
+    assert_eq!((stats.surface_imports, stats.user_imports, stats.surface_notes_stale), (2, 3, 1));
+    let mut buf = [0u8; 1024];
+    let n = transport::nm_v2_hakios_stats_line(buf.as_mut_ptr() as *mut core::ffi::c_char, buf.len() as u32);
+    assert!(String::from_utf8_lossy(&buf[..n as usize]).contains("stale surface notes 1"));
+    // And the dead surface is not asked for again.
+    let once_more = import(&f, base, 8192).unwrap();
+    assert_eq!(kind(&once_more), Some(BufferKind::User));
+    assert_eq!(kinds(), (3, 4));
+
+    // Any other refusal is the kernel's to pass on: upstream retries such an import itself, and the note is what
+    // its retry goes by.
+    f.kernel.add_surface(83, 64, 64, 256);
+    registry::note_iosurface(base, 8192, 83);
+    f.kernel.fail_next(HAKIOS_SURFACE, K_IORETURN_NO_MEMORY);
+    assert_eq!(status_of(import(&f, base, 8192)), Some(K_IORETURN_NO_MEMORY));
+    assert_eq!(kinds(), (4, 4), "nothing is taken by its pages behind a refusal that is not that one");
+    assert_eq!(registry::iosurface_at(base, 8192).map(|n| n.iosurface_id), Some(83));
+    let retried = import(&f, base, 8192).unwrap();
+    assert_eq!(kind(&retried), Some(BufferKind::Surface(83)));
+
+    // A newer note at the same base is not the older buffer's to forget.
+    f.kernel.add_surface(84, 64, 64, 256);
+    registry::note_iosurface(base + 3 * 4096, 4096, 83);
+    let older = import(&f, base + 3 * 4096, 4096).unwrap();
+    assert_eq!(kind(&older), Some(BufferKind::Surface(83)));
+    registry::note_iosurface(base + 3 * 4096, 4096, 84);
+    let newer = import(&f, base + 3 * 4096, 4096).unwrap();
+    assert_ne!(newer.handle, older.handle, "another surface: another kernel buffer");
+    assert_eq!(registry::iosurface_at(base + 3 * 4096, 4096).map(|n| n.iosurface_id), Some(84));
+    give_back(older.handle);
+    assert_eq!(registry::iosurface_at(base + 3 * 4096, 4096).map(|n| n.iosurface_id), Some(84), "the newer note stays");
+    give_back(newer.handle);
+    assert!(registry::iosurface_at(base + 3 * 4096, 4096).is_none());
+
+    // A connection that goes takes its buffers with it (the kernel closes them itself): their notes too, with no
+    // `BO_FREE` coming for them.
+    assert_eq!(registry::iosurface_at(base, 8192).map(|n| n.iosurface_id), Some(83));
+    assert_eq!(f.conn.kernel_bo(retried.handle as u32).and_then(|b| b.surface.map(|k| k.iosurface_id)), Some(83));
+    registry::remove(f.connect).unwrap();
+    assert!(registry::iosurface_at(base, 8192).is_none());
+    assert!(registry::iosurface_at(base + 3 * 4096, 4096).is_none());
+}
+
+#[test]
+fn a_connection_nobody_removes_takes_its_surface_notes_with_it() {
+    let kernel = FakeKernel::new();
+    let conn = Arc::new(Conn::new(kernel.channel()));
+    let mut pages = Box::new([Page([0u8; 4096]); 2]);
+    let base = pages.as_mut_ptr() as u64;
+    kernel.add_surface(85, 64, 64, 256);
+    registry::note_iosurface(base, 8192, 85);
+    let mut bytes = wire::as_bytes_mut(&mut NativeAdrenoAbiBoAllocReply::default()).to_vec();
+    translate::call(&conn, method::BO_IMPORT, wire::as_bytes(&NativeAdrenoAbiBoImport { address: base, bytes: 8192 }), &mut bytes).unwrap();
+    assert!(kernel.surface_handle(85).is_some(), "imported by the surface's ID");
+    assert_eq!(registry::iosurface_at(base, 8192).map(|n| n.iosurface_id), Some(85));
+    // The last reference to the connection, and no `remove`: its table and the notes its buffers stood on go together.
+    drop(conn);
+    assert!(registry::iosurface_at(base, 8192).is_none());
 }
 
 #[test]

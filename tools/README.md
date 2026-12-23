@@ -128,15 +128,24 @@ tree's `darwin/tools/mkimage26.py` copies the bundle, when it was built, onto th
 payload was 68760840 bytes, and the loader takes 66060288 over USB).  The kernel's side is in the tree: with `metal=1` its `IOAcceleratorES`
 names a plug-in, HakiosMetal's unless the boot-arg `metal_plugin=NativeAdrenoMetal` names the other, and `setProperties` takes either pair --
 `metal_props on NativeAdrenoMetal NativeAdrenoMetalDevice` switches a running system, for the processes that ask Metal from then on.  So
-`nmtest` is run in a process started after the switch, in a job's list: `nmtest`, or `nmtest --frame`.
+`nmtest` is run in a process started after the switch, in a job's list: `nmtest`, or `nmtest --frame`.  A boot from the start on it has
+the argument in its boot image, beside the board's own `metal=1`: `BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh
+image ... boot` (`tools/boot-image.py` and its `--boot-arg`; `metal_m2v=1`, `metal_procs=` and `metal_hide=` of the board's arguments are
+HakiosMetal's plug-in's to read, and may stay).
 
-Seen on the tablet, 2026-12-23 and 24 (docs/CHANGELOG.md has it run by run): a device through Metal's own discovery (run 934: the processes of
-runs 927 to 931 had been answered nil, for the transport looked for the GPU's service through a port of nobody's where IOKit takes its
+Seen on the tablet, 2026-12-23 and 24 (docs/CHANGELOG.md has it run by run): a device through Metal's own discovery (run 934: the processes
+of runs 927 to 931 had been answered nil, for the transport looked for the GPU's service through a port of nobody's where IOKit takes its
 default); the GPU's copy of a buffer as the first submission, and a render pass's clear read back right (941, 942); a library from source
-refused by the compiler for the `-std` that the compat header's guess of a language version made, mended (944: a compute library
-compiled in 6 s, 4096 threads run, their values right; a frame at the panel's size cleared and put on the panel; 945 and 946: a
-triangle drawn from source, its 768 pixels where the geometry puts them and the right way up -- the positions read from a buffer or
-held by the vertex function, either texture layout: every step of `nmtest` passes).  Not yet: the system's own drawing on it.
+refused by the compiler for the `-std` that the compat header's guess of a language version made, mended (944: a compute library compiled in
+6 s, 4096 threads run, their values right; a frame at the panel's size cleared and put on the panel; 945 and 946: a triangle drawn from
+source, its 768 pixels where the geometry puts them and the right way up -- the positions read from a buffer or held by the vertex function,
+either texture layout: every step of `nmtest` passes); the system booted on it, on the 24th (run 947: a system volume's first boot, then an
+application of the repository's own opened in front and drawn entire; run 949: the home screen with every icon, its widgets and the dock, the
+widgets animating; the window server, SpringBoard, iconservicesagent and cameracaptured submitted through it, 1505 submissions in the first
+of the two and none refused while the GPU was the system's) -- with the widgets animating the window server took about 1.6 s of the processor
+in 10 s on it against 2.5 s on metal2vulkan (one run against one run), and with a still picture no difference to see.  Not yet: scrolling,
+the lock screen, the cameras and films (four render pipeline states and three compute ones of the camera daemon's were refused), many
+applications at once, a long run's memory.
 
 ## boot-image.py
 

@@ -160,18 +160,26 @@ BSD-2-Clause-Patent, at the commit the script names, with four patches of the po
 goes to the Adreno's shaders by Mesa's compiler and the commands are its own -- no Vulkan, no Turnip, no metal2vulkan.
 It is here because the road the GPU's user space takes today costs three translations, and because it can be tried
 beside the system's own renderer without changing it: HakiosMetal stays what a boot draws with unless the boot-arg
-`metal_plugin=NativeAdrenoMetal` names the other, or a running system is switched (`metal_props`).  What is the port's
-own in it is the transport -- a crate between NativeMetal's 21 kernel calls and the kernel's GPU service, whose
-protocol is not changed, tested against a model of the kernel and of IOKit's calls --, the Adreno 732's numbers, the
-compat header for what the 16.5 SDK has not of Metal's newer declarations, and the kernel's naming of either plug-in;
-what is taken from elsewhere is at a pin and proven as it is taken (NativeMetal's tree at the pin; Mesa's archive by
-git's tree of the commit it is of, since its mirror writes it anew each time).  Its bundle lives on the system volume
-itself, `/System/Library/Extensions/NativeAdrenoMetal.bundle` (the tree's `darwin/tools/mkimage26.py`), not in the
-small image with HakiosMetal's: the payload over USB has no room for both.  It is in an image, and in a release, only
-where `gpu native` was asked for before the system image was made.  Seen on the tablet, 2026-12-23 and 24: a device
-through Metal's own discovery, the GPU's copy of a buffer as the first submission, a render pass's clear read back right, a
-compute library compiled from source at run time and run, a triangle drawn from source where the geometry puts it, a frame at
-the panel's size cleared and put on the panel.  Not seen: the system's own drawing on it.
+`metal_plugin=NativeAdrenoMetal` names the other, or a running system is switched (`metal_props`).  The boot-arg is given
+where the boot image is made, `BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh image ... boot`
+(`tools/boot-image.py`), beside the board's own `metal=1`; `metal_m2v=1`, `metal_procs=` and `metal_hide=` of the board's
+arguments are read by HakiosMetal's plug-in alone, and may stay.  What is the port's own in it is the transport -- a
+crate between NativeMetal's 21 kernel calls and the kernel's GPU service, whose protocol is not changed, tested against a
+model of the kernel and of IOKit's calls --, the Adreno 732's numbers, the compat header for what the 16.5 SDK has not of
+Metal's newer declarations, and the kernel's naming of either plug-in; what is taken from elsewhere is at a pin and proven
+as it is taken (NativeMetal's tree at the pin; Mesa's archive by git's tree of the commit it is of, since its mirror writes
+it anew each time).  Its bundle lives on the system volume itself, `/System/Library/Extensions/NativeAdrenoMetal.bundle`
+(the tree's `darwin/tools/mkimage26.py`), not in the small image with HakiosMetal's: the payload over USB has no room for
+both.  It is in an image, and in a release, only where `gpu native` was asked for before the system image was made.  Seen
+on the tablet, 2026-12-23 and 24: a device through Metal's own discovery, the GPU's copy of a buffer as the first
+submission, a render pass's clear read back right, a compute library compiled from source at run time and run, a triangle
+drawn from source where the geometry puts it, a frame at the panel's size cleared and put on the panel; and on 2026-12-24
+the system booted on it (runs 947 and 949): the home screen with every icon, its widgets and the dock, an application of
+the repository's own in front, drawn -- the window server, SpringBoard, iconservicesagent and cameracaptured submitting
+through it, no submission refused while the GPU was the system's.  With the widgets animating the window server took about
+1.6 s of the processor in 10 s on it against 2.5 s on the road of metal2vulkan (one run against one run); with a still picture no
+difference to see.  Not exercised: scrolling, the lock screen, the cameras and films, many applications at once, a long
+run's memory.
 
 **The home screen's icons**: with 26.6.2's system volume SpringBoard begun by the boot asked for them while the system was
 still at its start's work and kept a placeholder for every one it was not given in time -- all of them on a first boot, nine

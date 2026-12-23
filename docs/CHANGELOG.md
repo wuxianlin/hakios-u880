@@ -3,6 +3,35 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest last as they were.
 
+- **The system booted on NativeMetal (2026-12-24, the Alldocube U880, runs 947, 949 and 951; 948 and 946 the controls).**  The
+  small image and the system volume of run 946, with one argument more in the boot image's: `metal_plugin=NativeAdrenoMetal`,
+  beside the board's own `metal=1` (`BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh image ... boot`,
+  tools/boot-image.py's `--boot-arg`; the rest of the board's arguments as they are: `metal_m2v=1`, `metal_procs=` and
+  `metal_hide=` are read by HakiosMetal's plug-in alone, and may stay).  The kernel's IOAcceleratorES named the plug-in, and
+  every process that asked Metal was given a device -- the window server, SpringBoard, iconservicesagent and cameracaptured by
+  the plug-in's own lines, and the widgets' renderer by the kernel's; none of them dead at the end --; 1505 submissions in the
+  first of the runs, none refused while the GPU was the system's, no fault and no recovery.  Seen.  Run 947, a system
+  volume's first boot (its icons being made) and an application of the repository's own opened in front: HapticsTest drawn
+  entire, every control of it, the status bar right.  Run 949, the home screen in front: every icon, the calendar, the clock
+  and the Notes widgets, the dock, the widgets animating.  What the system's drawing used: the window server's render passes (two
+  draws each, at the panel's size; 42 frames a second while moving at the boot), the icons composed by iconservicesagent (2 to 114
+  draws, three colour attachments), 12 IOSurfaces taken by their IDs as the kernel's buffers, that it knows what is drawn into
+  them, compute pipeline states for the window server's blurs, 26 of the camera daemon's libraries stitched one function at a
+  time and 3 of iconservicesagent's.  Not for the camera: four render pipeline states of cameracaptured's refused (two colour
+  attachment formats) and three compute ones (kernels the compiler would not).  The processor's time -- the kernel's count of
+  each process's, in samples of 10 s, the second half of each run --: with a still picture in front (947 against 948, the
+  same jobs on HakiosMetal) the window server took 501 against 371 ms in 10 s on average, medians 300 and 236, and the
+  kernel 1388 against 1343 -- no difference to see; with the widgets animating (949 against the second half of 946: one run
+  against one run, their first halves differing) the window server took 1592 against 2532 ms in 10 s, medians 1556 and
+  2537 -- about 1.6 s against 2.5 s --, the kernel 3027 against 3363, and the display's own count the same: 13.2 frames a second
+  in both.  Not exercised: scrolling, the lock screen, the cameras and films, many applications at once, a long run's memory.
+  Found in the two runs:
+  buffers of the window server's own, at addresses a surface let go long before had covered, were asked of the kernel as that
+  surface and refused (947: fourteen, as surface 37; 949: eleven calls, as surface 10 -- a note of the transport's had outlived
+  its surface).  Mended in the transport -- a note is used from its base alone and lives as long as the buffer imported by it,
+  and a kernel that says it has no such surface has the caller's pages --; run 951, the system booted on the bundle made
+  after it (the same jobs as 947's, nmtest's before them: its five steps and the frame PASS again): none of those lines.
+  NativeMetal stays asked for by name.
 - **NativeMetal, the other Metal driver, asked for by name (2026-12-23 and 24, the Alldocube U880, runs 927 to 946).**  A
   Metal driver written for the Adreno itself, UniXNU's ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal),
   BSD-2-Clause-Patent, at the commit `tools/gpu/native-metal/build.sh` names, with four patches of the port's beside it and its

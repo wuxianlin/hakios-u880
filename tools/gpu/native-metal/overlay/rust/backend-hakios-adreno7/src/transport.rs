@@ -131,7 +131,8 @@ pub fn poll_status_tunnel_raw(connect: u32, selector: u32) -> Result<NativeAdren
 
 /// The frontend names an IOSurface before it asks for the memory at its address: `surface_id` is mapped in this
 /// process at `base`, for `bytes`. `BO_IMPORT` gives the kernel the surface by its ID then, not the pages: the
-/// kernel knows what is drawn into it and what shows it (BoardGPU.cpp `surfaceBuffer`).
+/// kernel knows what is drawn into it and what shows it (BoardGPU.cpp `surfaceBuffer`). The note is good for an
+/// import at `base` alone, and for as long as a buffer imported by it is the kernel's (`registry`).
 ///
 /// # Safety
 /// `base` must be where that surface is mapped, for as long as buffers are imported from it.
@@ -140,7 +141,9 @@ pub extern "C" fn nm_v2_hakios_note_iosurface(base: u64, bytes: u64, surface_id:
     registry::note_iosurface(base, bytes, surface_id);
 }
 
-/// The frontend let an IOSurface go: its note is of no use, and its address will be another surface's one day.
+/// The frontend let an IOSurface go: its note is of no use, and its address will be another surface's one day. (The
+/// frontend as patched does not call it: a note goes by itself with the last buffer imported by it,
+/// `registry::forget_surface`.)
 #[unsafe(no_mangle)]
 pub extern "C" fn nm_v2_hakios_forget_iosurface(surface_id: u32) {
     registry::forget_iosurface(surface_id);

@@ -13,7 +13,10 @@ of `transport.rs` here by the patch `0001-hakios-adreno7-transport.patch` (cargo
 - `protocol.rs`: the kernel's selectors and request structures (`#[repr(C)]`, sizes checked).
 - `translate.rs`: each ABI method on the kernel, and the three decisions in its module comment (addresses, order,
   what a submission names).
-- `registry.rs`: what a connection knows, by `io_connect_t` (upstream's lock-free paths name a connection by it).
+- `registry.rs`: what a connection knows, by `io_connect_t` (upstream's lock-free paths name a connection by it); and
+  the IOSurfaces the frontend named before an import, a note of each looked up from its base alone and living as long
+  as the buffer imported by it (the first boot of the system on it, run 947, asked the kernel for a surface it no
+  longer had, fourteen times, through a note that had outlived its surface).
 - `channel.rs`: `KernelChannel`, the four calls the translation needs: IOKit's (`iokit.rs`, Apple targets) or a model's
   (`fake.rs`, feature `fake-kernel`).
 - `iokit.rs`: the channel over IOKit, written once over `IokitCalls` -- the framework's functions on Apple
