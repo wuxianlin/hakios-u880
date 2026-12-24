@@ -29,7 +29,7 @@ How the tablet boots (docs/DESIGN.md). `fastboot boot boot.img` starts the firmw
 loader stays on USB. The system image is the blocks of a pinned file in userdata (/data/hakios/system), named by liblp
 metadata in /metadata/hakios as Android's Dynamic System Updates name theirs: `put` makes the file and the metadata, and
 the first `boot` of an image has the loader write it into those blocks and nowhere else (`oem dsu patch`, 32 MB at a
-time), then read it back and prove it (`oem dsu load`, `oem ramdisk crc`: a CRC-32 of every 256 MB against the image's).
+time), then prove it where it lies (`oem dsu crc`: a CRC-32 of every 256 MB of the tablet's blocks, against the image's).
 An image proved is trusted until it changes: the kernel reads it from the storage as a page of it is wanted. The data
 volume is a second pinned file (/data/hakios/var), kept by the kernel; made by `put` empty, zeros on its blocks (f2fs would
 hand a new file the blocks of what was deleted before, and the kernel would find the data volume that was in them).
@@ -75,7 +75,7 @@ BATTERY_MIN = 25
 SETTLE = 20                         # s given to Android that has just come up as a whole before anything more is asked of it
 BLOCK = 4096
 CHUNK = 32 << 20                    # the image is written in pieces of this many bytes
-CRC_PIECE = 256 << 20               # "oem ramdisk crc": one CRC-32 of each piece of this many bytes
+CRC_PIECE = 256 << 20               # "oem dsu crc": one CRC-32 of each piece of this many bytes
 VAR_BYTES = (16 << 30) + BLOCK      # the data volume's file: two slots of 8 GiB and the marker's block
 VAR_MIN = (4 << 30) + BLOCK         # two slots of 2 GiB and the marker's block: the least
 ROOM = 4 << 30                      # left to Android in /data beside the files
@@ -1039,12 +1039,13 @@ def give_up(text, dsu_log=None):
     die(text)
 
 
-def crc_check(path, said):
-    """The loader's CRC-32 of each 256 MB of what it read ("oem ramdisk crc", in its log) against the image's: 0 the same,
-    3 they differ (what the tablet holds is not the image), anything else the check itself failed -- a fault of the host's,
-    which says nothing of the tablet's copy.  The last piece is shorter and is not padded."""
+def crc_check(path, said, word='dsu'):
+    """The loader's CRC-32 of each 256 MB of the image ("oem dsu crc": where it lies on the storage; "ramdisk": read into
+    memory, in its log) against the image's: 0 the same, 3 they differ (what the tablet holds is not the image), anything
+    else the check itself failed -- a fault of the host's, which says nothing of the tablet's copy.  The last piece is
+    shorter and is not padded."""
     try:
-        got = {int(m.group(1)): int(m.group(2), 16) for m in re.finditer(r'^ramdisk crc (\d+): ([0-9a-f]+)$', said, re.M)}
+        got = {int(m.group(1)): int(m.group(2), 16) for m in re.finditer(r'^%s crc (\d+): ([0-9a-f]+)$' % word, said, re.M)}
         want = {}
         with open(path, 'rb') as source:
             piece = 0
@@ -1163,39 +1164,53 @@ def session(work, tag, t0, system, size, sha, secs, verify, resident, second):
             say(f'the payload ({(work / "u880.payload").stat().st_size} bytes) is more than the loader takes into the payload\'s '
                 f'area again ({room} bytes): not sent')
 
-    # --- the image: read into memory and proved there, or left where it lies
+    # --- the image: proved where it lies on the storage, or (--resident) read into memory and proved there; or left alone
     # By default a proved image is not read into memory: the kernel reads it from the tablet's storage as a page of it is
-    # wanted (the board's boot arguments ufs=2 ufs_native=1), and its 5.1 GB are not in the tablet's memory.  An image the
-    # tablet was not proved to hold is proved the old way before anything runs -- read whole into memory ("oem dsu load")
-    # and checksummed ("oem ramdisk crc") --, in a session that does not also run a kernel (the rule below).
-    in_memory = True
-    if not resident and not verify and not wrote and kept('system.sha256') == sha:
-        in_memory = False
-        say(f'+{since(t0)} s: the image is not read into memory: the kernel reads it from the tablet\'s storage as it is needed '
-            f'(the image proved when it was written; --resident has it read in and mounted from memory)')
-    else:
-        oem('dsu', 'load', hex(size), timeout=900) or give_up('oem dsu load failed', dsu_log)
+    # wanted (the board's boot arguments ufs=2 ufs_native=1), and its 11.5 GB are not in the tablet's memory.  An image the
+    # tablet was not proved to hold is proved before anything runs: the loader reads its blocks where they lie on the storage
+    # and gives a CRC-32 of every 256 MB ("oem dsu crc") -- whatever the image's size.  Read into memory first, as --resident
+    # has it ("oem dsu load"), and checksummed there ("oem ramdisk crc"), an image must fit the loader's window, about 7 GB
+    # at the most.
+    check = wrote or verify or kept('system.sha256') != sha
+    if resident or check:
+        if resident:
+            said, well = fb('oem', 'dsu', 'load', hex(size), timeout=900)
+        else:
+            said, well = fb('oem', 'dsu', 'crc', hex(size), timeout=900)
+        if not well or 'OKAY' not in said:
+            # (the loader's log as it stands, and what it answered: a failure here is the loader's or the tablet's, and both
+            # say so)
+            fetch_log(dsu_log)
+            give_up(f'the loader did not {"load" if resident else "checksum"} the image: {one_line(said, 300)}', dsu_log)
+    if resident:
         read = re.search(r'^dsu: (\d+) bytes read into the resident area in (\d+) ms$',
                          (fetch_log(dsu_log) or b'').decode('utf-8', 'replace'), re.M)
         say(f'+{since(t0)} s: read from the tablet\'s storage: {read.group(1)} bytes in {read.group(2)} ms' if read
             else f'+{since(t0)} s: read from the tablet\'s storage')
+    if check:
         # The checksums prove what the storage holds after the image was written into it, and again while the last proving did
         # not end well: state/system.sha256 is written after the check, and the image is trusted until it changes.
-        check = not (not wrote and not verify and kept('system.sha256') == sha)
-        if check:
-            fb('oem', 'ramdisk', 'crc', timeout=300)
-            verdict = crc_check(system, (fetch_log(dsu_log) or b'').decode('utf-8', 'replace'))
-            if verdict == 3:
-                unkeep('system.sha256')
-                give_up('what was read back from the tablet is not the image: nothing is run (run again to write it anew)',
-                       dsu_log)
-            verdict == 0 or give_up('the read-back could not be judged (a fault on this host\'s side, not a difference in the '
-                                    'tablet\'s copy): nothing is run, and the image\'s sha256 is kept', dsu_log)
-            if kept('system.sha256') != sha:
-                keep('system.sha256', sha)
+        if resident:
+            fb('oem', 'ramdisk', 'crc', timeout=900)
+            word = 'ramdisk'
         else:
-            say(f'+{since(t0)} s: the image on the tablet is the one proved when it was written: not checksummed again this time '
-                '(--verify asks for it)')
+            word = 'dsu'
+        verdict = crc_check(system, (fetch_log(dsu_log) or b'').decode('utf-8', 'replace'), word)
+        if verdict == 3:
+            unkeep('system.sha256')
+            give_up('what was read back from the tablet is not the image: nothing is run (run again to write it anew)',
+                    dsu_log)
+        verdict == 0 or give_up('the read-back could not be judged (a fault on this host\'s side, not a difference in the '
+                                'tablet\'s copy): nothing is run, and the image\'s sha256 is kept', dsu_log)
+        if kept('system.sha256') != sha:
+            keep('system.sha256', sha)
+    elif resident:
+        say(f'+{since(t0)} s: the image on the tablet is the one proved when it was written: not checksummed again this time '
+            '(--verify asks for it)')
+    else:
+        say(f'+{since(t0)} s: the image is not read into memory: the kernel reads it from the tablet\'s storage as it is needed '
+            f'(the image proved when it was written; --verify asks for it again, --resident has it read in and mounted from '
+            f'memory)')
 
     # --- a session that wrote or checksummed the image does not also run a kernel it could not see home
     # The stage's watchdog (240 s from the firmware's start) is off since the loader says it is alive, and a session is as

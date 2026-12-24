@@ -28,16 +28,17 @@ launcher finds the last two under `tools/`.
                                              tablet has it); [--if-needed] only when the place is not made for this image, or
                                              the network is not what was put last
     python3 hackios.py boot [SECS]           one run, ending in Android by itself: the kernel runs SECS (the image's own length
-                                             when none is given); [--verify] the image on the tablet read back and proved first;
+                                             when none is given); [--verify] the image on the tablet proved first, where it lies;
                                              [--resident] it read into memory and mounted from there
     python3 hackios.py reboot                back to Android from wherever the tablet is
     python3 hackios.py log                   the loader's log over USB (logs/last-run.log): while the loader is there
     python3 hackios.py screenshot [FILE]     what the tablet shows, as a PNG, while the loader is there
     python3 hackios.py state                 where the tablet is: android, fastboot, loader or absent
 
-The first boot of an image writes it (164 to 172 s over USB in the port's records: 4.4 GB in pieces of 32 MB; 27.2's 5.1 GB: 190 s), reads it back
-and proves it, and as that session has no time left for the kernel, reboots the tablet and makes the run in a new one: the
-first `run.sh` is the long one.  An image proved is trusted until it changes -- the kernel reads it from the storage as a page
+The first boot of an image writes it (164 to 172 s over USB in the port's records: 4.4 GB in pieces of 32 MB; 27.2's 5.1 GB:
+190 s; its whole system volume, 11.5 GB: 419 s), then proves it where it lies (`oem dsu crc`: the loader reads the blocks of
+the tablet's storage, a CRC-32 of every 256 MB: about a minute for 11.5 GB), and as that session has no time left for the kernel, reboots the tablet
+and makes the run in a new one: the first `run.sh` is the long one.  An image proved is trusted until it changes -- the kernel reads it from the storage as a page
 of it is wanted --, and a boot is some twenty seconds from Android to the kernel's start, SECS of the system, and about a
 minute back to Android.
 
@@ -113,6 +114,6 @@ As the port's own scripts keep them ([docs/DESIGN.md](../docs/DESIGN.md)):
 - **Under 25 % of battery nothing is run, and nothing before Android is up as a whole.**
 - **What is run is seen home.**  The payload must keep the loader on USB (its `usb` entry) and must say how long the kernel runs
   (`loader_return_after`); a payload without either is refused.  What the loader found on the storage is compared with the map
-  before anything is written or run; an image the tablet was not proved to hold is read back and proved (a CRC-32 of every
-  256 MB) before a kernel is started from it; a run that comes back at once is told apart from one that never left, with its
+  before anything is written or run; an image the tablet was not proved to hold is proved where it lies (the loader's CRC-32
+  of every 256 MB of the tablet's blocks, against the image's) before a kernel is started from it; a run that comes back at once is told apart from one that never left, with its
   log's first words.

@@ -974,6 +974,18 @@ changelog is no feature), newest first, as they are in the tree's.
   the owner found besides the keyboard is not the pruning's: Settings' icons and the Files app's "On My iPad" are as
   they were, and Safari's film and the camera's preview still stand after their first pictures (their diagnostics
   follow).
+- **The loader proves an image where it lies: `oem dsu crc` (2026-12-24, the Alldocube U880, runs 956 to 958).**  An
+  image written into the tablet's storage was proved by being read whole into the kernel's window (`oem dsu load`) and
+  checksummed there (`oem ramdisk crc`): a window of about 7 GB on a tablet of 8, which the whole image does not fit.
+  The loader now reads the image's blocks where they lie -- whole blocks into a buffer of 8 MB of its own, through the
+  image's extents -- and says a CRC-32 of every 256 MB into its log, the pieces the launcher compares (`crc_check`; the
+  CRC is the one of `oem ramdisk crc`, one table for both: `arch/arm64/boot/src/dsu_crc.c`): 43 pieces of 11.5 GB in
+  about a minute.  The first two tries reset the tablet: the hypervisor's watchdog bites 30 s after its last pet, and
+  the loader pets it where it waits for the host; a pet before every read of the buffer now.  The launcher proves so
+  wherever the image is not read into memory, and when the loader will not, says what it answered and shows its log
+  (`--resident` keeps the old way, which reads first).  `workbench/loader_dsu_test.c` holds the reading against a
+  bit-at-a-time CRC-32 over an image of two extents, in reads no larger than the buffer (the sanitizers caught a first
+  draft reading past a buffer that was not a multiple of a block).
 - **The light of an LCD panel whose brightness is a PWM of a PMIC (Qualcomm's LPG), the `lpg` backend of
   `board/backlight.c`.** `backlight { type = "lpg"; lpg = ...; lpg-slave = ...; lpg-gpio = ...; max = ...; }`: the LPG's
   registers through the PMIC arbiter, as Android's `pwm-qti-lpg` driver leaves them (the words are read from the PMIC in

@@ -46,8 +46,8 @@ platform-tools/ folder beside these files: https://developer.android.com/studio/
      python3 hackios.py reboot       back to Android from wherever the tablet is
      python3 hackios.py log          the last run's log (logs/last-run.log)
 
-The first run.sh writes the system image into a file it makes for it in /data (5.1 GB over USB, three minutes or
-so), reads it back and proves it, and boots in a second session.  A run starts in Android and ends in Android by
+The first run.sh writes the system image into a file it makes for it in /data (11.5 GB over USB, seven minutes or
+so), proves it where it lies, and boots in a second session.  A run starts in Android and ends in Android by
 itself: the kernel hands control back when its time is up, a hang is the watchdog's, and the launcher's last word is
 always `fastboot reboot`.  Nothing is flashed and no partition is written: the tablet's partitions stay Android's,
 and what the launcher makes on the tablet is in /data/hakios, /metadata/hakios and (for a moment) /data/local/tmp.

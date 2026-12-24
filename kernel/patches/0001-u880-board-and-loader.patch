@@ -2,13 +2,13 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 22.  The feature's files that are the port's own -- its drivers among them -- are not
-in a patch: they are kernel/overlay/, laid over the tree as they are (3 of them here).
+change in the repository's own files: 23.  The feature's files that are the port's own -- its drivers among them -- are not
+in a patch: they are kernel/overlay/, laid over the tree as they are (4 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
 diff --git a/arch/arm64/boot/README.md b/arch/arm64/boot/README.md
-index 11ab6c16de478fa39f3767861951a85283030143..2e522a8cbbe49e92a1bc1e4b937a85ad984d573c 100644
+index 11ab6c16de478fa39f3767861951a85283030143..92e42857454c952b740f24cf71bfd791594b50a4 100644
 --- a/arch/arm64/boot/README.md
 +++ b/arch/arm64/boot/README.md
 @@ -13,7 +13,7 @@ the loader takes commands over USB (the fastboot protocol) for the next run.
@@ -43,9 +43,13 @@ index 11ab6c16de478fa39f3767861951a85283030143..2e522a8cbbe49e92a1bc1e4b937a85ad
  | `src/nvram.c` | The NVRAM image the kernel is given. |
  | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
  | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |
-@@ -64,13 +64,16 @@ as when it was one file.
+@@ -62,15 +62,19 @@ as when it was one file.
+ | `src/run.c` | The kernel loaded, given its device tree and boot arguments, and run. |
+ | `src/usb.c` | The USB command channel: a small server of the fastboot protocol. |
  | `src/dsu_write.c` | The system image written through its extents, and nowhere else. |
- | `src/dsu.c` | The Darwin system image as an Android DSU image ("oem dsu"). |
+-| `src/dsu.c` | The Darwin system image as an Android DSU image ("oem dsu"). |
++| `src/dsu.c` | The Darwin system image as an Android DSU image ("oem dsu"): read into memory, checksummed where it lies, written through its extents. |
++| `src/dsu_crc.c` | The CRC-32 of the DSU image where it lies on the storage ("oem dsu crc"), and the CRC that "oem ramdisk crc" gives of the image in the resident area. |
  | `src/download.c` | Where a download over USB goes, and how much of it fits. |
 -| `src/commands.c` | The commands taken over USB. |
 +| `src/pmic.c` | The firmware's power clients asked for again: the display's and the touch screen's supplies (XBL's NPA). |
@@ -63,7 +67,7 @@ index 11ab6c16de478fa39f3767861951a85283030143..2e522a8cbbe49e92a1bc1e4b937a85ad
  where clang and lld are installed.
  
  Where to look for a change:
-@@ -78,7 +81,7 @@ Where to look for a change:
+@@ -78,7 +82,7 @@ Where to look for a change:
  - a new board needs none of them: `loader { }` in its board file and `platform { }` in its SoC file;
  - something the kernel is to be told of the machine: `src/platform.h` for the value, `src/run.c` where the
    device tree and the boot arguments are made, `tools/boards.py` for the key;
@@ -537,18 +541,21 @@ index 414b2e521012f29cbf3d52f2d5cbe9af4f773584..b5a280423e154852747d34c3dc466be0
  
  #endif /* XNULOADER_EFI_H */
 diff --git a/arch/arm64/boot/loader.c b/arch/arm64/boot/loader.c
-index fbac0e1bf1c751cc5093b4e1a03d21d058d38186..0e8b7786fae7b7f9c17f2e7df985fea4006eb88a 100644
+index fbac0e1bf1c751cc5093b4e1a03d21d058d38186..6950d96319b1f60717c0dd4822bc2d4fcd2f97a1 100644
 --- a/arch/arm64/boot/loader.c
 +++ b/arch/arm64/boot/loader.c
-@@ -44,6 +44,7 @@
+@@ -42,8 +42,10 @@
+ #include "src/partition_named.c"  /* a partition of the phone's storage, by its name */
+ #include "src/dsu_extents.c"      /* where the DSU image lies in userdata: Android's lp_metadata, read */
  #include "src/dsu_place.c"        /* the DSU image found on the phone, and read through its extents */
++#include "src/dsu_crc.c"          /* the CRC-32 of the DSU image where it lies ("oem dsu crc"), and the CRC "oem ramdisk crc" gives */
  #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
  #include "src/charger_start.c"    /* the firmware's charger protocols found, the first reading (charger.c reads) */
 +#include "src/pmic.c"             /* the firmware's power clients asked for again: the display's, the touch's with it (XBL's NPA) */
  #include "src/othercore_start.c"  /* the kernel on another core: started through the firmware's power interface, watched */
  #include "src/watchdog.c"         /* the hypervisor's watchdog */
  #include "src/exception.c"        /* a fault of the loader into the log instead of onto the screen */
-@@ -57,9 +58,12 @@
+@@ -57,9 +59,12 @@
  #include "src/dsu_write.c"        /* the system image written through its extents, and nowhere else */
  #include "src/dsu.c"              /* the Darwin system image as an Android DSU image ("oem dsu") */
  #include "src/download.c"         /* where a download over USB goes, and how much of it fits */
@@ -561,7 +568,7 @@ index fbac0e1bf1c751cc5093b4e1a03d21d058d38186..0e8b7786fae7b7f9c17f2e7df985fea4
  efi_status EFIAPI
  efi_main(efi_handle image, efi_system_table *st)
  {
-@@ -69,9 +73,36 @@ efi_main(efi_handle image, efi_system_table *st)
+@@ -69,9 +74,36 @@ efi_main(efi_handle image, efi_system_table *st)
  	ST = st;
  	BS = st->bs;
  	IMAGE = image;
@@ -598,7 +605,7 @@ index fbac0e1bf1c751cc5093b4e1a03d21d058d38186..0e8b7786fae7b7f9c17f2e7df985fea4
  	print("XNULOADER v3  |  UEFI recovery\n");
  	print("CurrentEL=%x MIDR=%x MMFR0=%x CNTFRQ=%d image=%x\n", READ_SYSREG(CurrentEL) >> 2, READ_SYSREG(MIDR_EL1),
  	    READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(CNTFRQ_EL0), (uint64_t)(uintptr_t)&__ImageBase);
-@@ -103,6 +134,14 @@ efi_main(efi_handle image, efi_system_table *st)
+@@ -103,6 +135,14 @@ efi_main(efi_handle image, efi_system_table *st)
  	wdt_arm();
  
  	int have_payload = parse_payload(&pi, 0);
@@ -799,7 +806,7 @@ index 013a61f4381b61ccabdde3541693d22046a2a75e..94f1f7808e202ddf46672e0e79fe0bce
  
  _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
 diff --git a/arch/arm64/boot/src/commands.c b/arch/arm64/boot/src/commands.c
-index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3ff56f511 100644
+index 49741104a886f4777a2ae462028a3ae86f111886..7a978de9edc1b448f3bc35d33c59bbfad5768f38 100644
 --- a/arch/arm64/boot/src/commands.c
 +++ b/arch/arm64/boot/src/commands.c
 @@ -1,4 +1,9 @@
@@ -837,7 +844,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  				    &before, &room) != NULL) {
  					room = 0;
  				}
-@@ -89,8 +97,30 @@ fb_command(char *cmd)
+@@ -89,16 +97,91 @@ fb_command(char *cmd)
  			staged_data = (const char *)block_buffer;
  			staged_len = len;
  			fb_reply("OKAY", "");
@@ -868,10 +875,22 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  		} else if (starts_with(cmd, "oem ramdisk crc") && !busy) {
  			/*
  			 * "oem ramdisk crc": a CRC-32 of each 256 MB of the resident image into the log (then "oem
-@@ -121,6 +151,108 @@ fb_command(char *cmd)
- 				print("ramdisk crc %d: %x\n", at / RAMDISK_CRC_CHUNK, (uint64_t)~c);
- 			}
- 			fb_reply("OKAY", "");
+-			 * log"): whether a run left it as it was uploaded, and which parts it changed.
++			 * log"): whether a run left it as it was uploaded, and which parts it changed.  (Of the image
++			 * where it lies on the storage, "oem dsu crc" gives the same: dsu_crc.c.)
+ 			 */
+-			static uint32_t table[256];
+ 			const uint8_t *base = (const uint8_t *)(win_base + RESIDENT_RD_OFFSET);
+ 
++			crc32_start();
++			log_len = 0;            /* (the log of a run fills it: these lines would be dropped) */
++			print("ramdisk crc: %d bytes at %x\n", resident_rd_size, win_base + RESIDENT_RD_OFFSET);
++			for (uint64_t at = 0; at < resident_rd_size; at += RAMDISK_CRC_CHUNK) {
++				uint64_t n = resident_rd_size - at < RAMDISK_CRC_CHUNK ? resident_rd_size - at : RAMDISK_CRC_CHUNK;
++
++				print("ramdisk crc %d: %x\n", at / RAMDISK_CRC_CHUNK, (uint64_t)~crc32_more(0xffffffffu, base + at, n));
++			}
++			fb_reply("OKAY", "");
 +		} else if (starts_with(cmd, VAR_FETCH) && !busy) {
 +			/*
 +			 * "oem var fetch OFFSET LENGTH" (both hex): that part of the var disk is what "fastboot get_staged" fetches
@@ -916,32 +935,33 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
 +			const uint8_t *base = (const uint8_t *)(uintptr_t)var_disk_at;
 +			const uint64_t chunk = 64u << 20;
 +
-+			if (table[1] == 0) {
-+				for (uint32_t i = 0; i < 256; i++) {
-+					uint32_t c = i;
-+
-+					for (int k = 0; k < 8; k++) {
-+						c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1)));
-+					}
-+					table[i] = c;
-+				}
-+			}
+ 			if (table[1] == 0) {
+ 				for (uint32_t i = 0; i < 256; i++) {
+ 					uint32_t c = i;
+@@ -109,18 +192,54 @@ fb_command(char *cmd)
+ 					table[i] = c;
+ 				}
+ 			}
 +			if (var_disk_bytes == 0) {
 +				fb_reply("FAIL", "no var disk this session");
 +				return;
 +			}
-+			log_len = 0;            /* (the log of a run fills it: these lines would be dropped) */
+ 			log_len = 0;            /* (the log of a run fills it: these lines would be dropped) */
+-			print("ramdisk crc: %d bytes at %x\n", resident_rd_size, win_base + RESIDENT_RD_OFFSET);
+-			for (uint64_t at = 0; at < resident_rd_size; at += RAMDISK_CRC_CHUNK) {
+-				uint64_t n = resident_rd_size - at < RAMDISK_CRC_CHUNK ? resident_rd_size - at : RAMDISK_CRC_CHUNK;
 +			print("var crc: %x bytes at %x\n", var_disk_bytes, var_disk_at);
 +			for (uint64_t at = 0; at < var_disk_bytes; at += chunk) {
 +				uint64_t n = var_disk_bytes - at < chunk ? var_disk_bytes - at : chunk;
-+				uint32_t c = 0xffffffffu;
-+
-+				for (uint64_t i = 0; i < n; i++) {
-+					c = table[(c ^ base[at + i]) & 0xff] ^ (c >> 8);
-+				}
+ 				uint32_t c = 0xffffffffu;
+ 
+ 				for (uint64_t i = 0; i < n; i++) {
+ 					c = table[(c ^ base[at + i]) & 0xff] ^ (c >> 8);
+ 				}
+-				print("ramdisk crc %d: %x\n", at / RAMDISK_CRC_CHUNK, (uint64_t)~c);
 +				print("var crc %d: %x\n", at / chunk, (uint64_t)~c);
-+			}
-+			fb_reply("OKAY", "");
+ 			}
+ 			fb_reply("OKAY", "");
 +		} else if (starts_with(cmd, VAR) && !busy) {
 +			/*
 +			 * "oem var [OFFSET]" (hex): the next download goes into the var disk from OFFSET on -- the archive of the
@@ -977,7 +997,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  		} else if (starts_with(cmd, "oem ramdisk patch ") && !busy) {
  			/*
  			 * "oem ramdisk patch OFFSET" (hex): the next download overwrites the resident image from
-@@ -172,14 +304,28 @@ fb_command(char *cmd)
+@@ -172,14 +291,28 @@ fb_command(char *cmd)
  			uint64_t total = 0, got = 0, before, limit;
  			uint8_t *dest = (uint8_t *)PAYLOAD_BASE;
  			int to_ramdisk = download_to_ramdisk;
@@ -1009,7 +1029,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  			if (no_room != NULL) {
  				fb_reply("FAIL", no_room);
  				return;
-@@ -191,6 +337,9 @@ fb_command(char *cmd)
+@@ -191,6 +324,9 @@ fb_command(char *cmd)
  			if (to_ramdisk) {
  				dest = (uint8_t *)(win_base + RESIDENT_RD_OFFSET + before);
  			}
@@ -1019,7 +1039,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  			if (to_ramdisk == 1) {
  				resident_rd_size = before;      /* (what was after it is being written over) */
  			}
-@@ -205,10 +354,6 @@ fb_command(char *cmd)
+@@ -205,10 +341,6 @@ fb_command(char *cmd)
  				got += (uint64_t)r;
  				host_last_cmd = READ_SYSREG(CNTVCT_EL0);        /* (a host sending is a host there: the watchdog is petted) */
  			}
@@ -1030,7 +1050,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  			if (got == total && patch_data != NULL) {
  				efi_block_io *data = patch_data;
  
-@@ -219,13 +364,25 @@ fb_command(char *cmd)
+@@ -219,13 +351,25 @@ fb_command(char *cmd)
  				if (resident_rd_size >= dsu_patch_offset + total) {
  					memcpy((uint8_t *)(win_base + RESIDENT_RD_OFFSET + dsu_patch_offset), dest, total);
  				}
@@ -1056,7 +1076,7 @@ index 49741104a886f4777a2ae462028a3ae86f111886..7d9c411638af5d86e5276ad1d0fcdcd3
  				fb_reply("OKAY", "");
  			} else {
  				fb_reply("FAIL", "short download");
-@@ -333,6 +490,42 @@ fb_command(char *cmd)
+@@ -333,6 +477,42 @@ fb_command(char *cmd)
  				set_result("not-started", 0, 0);
  				compose_logs(NULL, 0);
  			}
@@ -1136,6 +1156,65 @@ index 55b899d72a8d24698031f4c0c611631b415157cf..e857d27e7066df1cd7abd2ace627a305
   * Where in that place it begins (*before, bytes) and how many bytes may come (*room); or, when there
   * is no room at all, why -- the reply to the host. Nothing here adds two numbers a host chose: a size
   * near 2^64 cannot make a small sum.
+diff --git a/arch/arm64/boot/src/dsu.c b/arch/arm64/boot/src/dsu.c
+index 5278e7c16ce791ce6b1e17c491836caa9466413a..d0507ea2ae88feca70143c16da87c93cfd0b861c 100644
+--- a/arch/arm64/boot/src/dsu.c
++++ b/arch/arm64/boot/src/dsu.c
+@@ -14,6 +14,10 @@
+  * "oem dsu"            say what was found (read only)
+  * "oem dsu load N"     read the first N bytes (hex) of system_gsi into the resident area: the image
+  *                      the kernel mounts as /dev/md0, as "oem ramdisk" would have had it over USB
++ * "oem dsu crc [N]"    a CRC-32 of each 256 MB of the first N bytes (hex; of all of it without a number) into the
++ *                      log ("oem log"), read where the image lies: what "oem ramdisk crc" says of the image in
++ *                      the resident area, of the image on the storage, whatever its size -- "oem dsu load"
++ *                      has the image whole in the kernel's window first, which a big one does not fit
+  * "oem dsu patch OFF"  the next download is written into system_gsi at byte OFF (hex), through its
+  *                      extents and read back (dsu_write.c): the one thing here that writes to the
+  *                      storage, and it writes inside the image only
+@@ -22,6 +26,12 @@
+ static efi_block_io *dsu_patch_data;     /* "oem dsu patch": the next download goes into the image */
+ static uint64_t dsu_patch_offset;
+ 
++static void
++crc_said(unsigned piece, uint32_t crc)
++{
++	print("dsu crc %d: %x\n", (uint64_t)piece, (uint64_t)crc);
++}
++
+ static void
+ dsu_command(char *cmd)
+ {
+@@ -63,6 +73,30 @@ dsu_command(char *cmd)
+ 		fb_reply("OKAY", "");
+ 		return;
+ 	}
++	if (starts_with(cmd, "oem dsu crc")) {
++		const char *c = cmd + sizeof("oem dsu crc") - 1;
++		uint64_t want = dsu_bytes, t0;
++		efi_status st;
++
++		while (*c == ' ') {
++			c++;
++		}
++		if ((*c != 0 && (!number_given(&c, 16, &want) || *c != 0)) || want == 0 || want > dsu_bytes) {
++			fb_reply("FAIL", "oem dsu crc [N], in hex, inside the image");
++			return;
++		}
++		log_len = 0;
++		t0 = READ_SYSREG(CNTVCT_EL0);
++		st = dsu_crc(data, want, dsu_crc_buf, sizeof(dsu_crc_buf), RAMDISK_CRC_CHUNK, crc_said);
++		if (EFI_ERROR(st)) {
++			fb_reply("FAIL", "read failed (see oem log)");
++			return;
++		}
++		print("dsu: %d bytes of the image checksummed where they lie in %d ms\n", want,
++		    (READ_SYSREG(CNTVCT_EL0) - t0) / (READ_SYSREG(CNTFRQ_EL0) / 1000));
++		fb_reply("OKAY", "");
++		return;
++	}
+ 	if (!starts_with(cmd, "oem dsu load ")) {
+ 		fb_reply("OKAY", "");
+ 		return;
 diff --git a/arch/arm64/boot/src/dsu_extents.c b/arch/arm64/boot/src/dsu_extents.c
 index fbb24fbfd63f96d2d83c54e785b38701d21c44a3..690e23d31cb5521ca6e875f4c33c34e67307395b 100644
 --- a/arch/arm64/boot/src/dsu_extents.c

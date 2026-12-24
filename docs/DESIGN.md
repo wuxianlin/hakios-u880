@@ -55,7 +55,9 @@ the pinning and the metadata (the tablet's is APatch); a tablet
 without root boots from memory only.
 
 Taken from ios-hyper: the image can be replaced while the data stays (only the system's blocks are rewritten); a CRC of
-every 256 MB is compared before the first boot of an image, then the image is trusted until it changes; the same image can
+every 256 MB is compared before the first boot of an image, then the image is trusted until it changes -- the loader makes
+it where the image lies (`oem dsu crc`: whole blocks read into a buffer of its own, whatever the image's size; before, the
+image was read whole into the kernel's window first, about 7 GB, and `oem ramdisk crc` made it there); the same image can
 be read into memory (`oem dsu load`, the "memory boot") when the place on the storage is not to be depended on.
 
 ## Mu-Silicium: patches on a pinned revision
@@ -213,8 +215,9 @@ where the tablet's SpringBoard named them), the lock screen unlocked without a h
 (`inject_sb.c`: an `SBLockScreenUnlockRequest` to `unlockWithRequest:completion:`, each by its name -- the old
 `unlockUIFromSource:withOptions:` answers no there), corecrypto's self-test value for its dyld cache (`fips26.py`), and the
 system's Metal libraries in the volume (`mkimage26.py --shaders`, given where the small image carries the Metal plug-in: the
-port's 27.2 image with them showed every icon of the home screen; `--metal`, with the frameworks' resources whole as well, is
-too large for the loader to prove by reading it whole: about 7 GB is its window).
+port's 27.2 image with them showed every icon of the home screen; `--metal`, with the frameworks' resources whole as well, was
+too large for the loader to prove by reading it whole, about 7 GB being its window -- since `oem dsu crc` an image is proved
+where it lies, whatever its size).
 A hook into SpringBoard or another binary follows the principle above: by names, checked, or not at all.  The Files app's is
 of that kind now (`components/documentmanager/inject_files.mm`: the ObjC method taken by its name, the private function
 found by its instructions in the process's own DesktopServicesPriv, the hook left off where they are not found) -- in place

@@ -23329,10 +23329,29 @@ index e8730d723a889d68af6a654434e1110583cb8071..84bc168bbf844895eece694bd24f4e9a
  
  	if (argc < 2) {
 diff --git a/workbench/loader_dsu_test.c b/workbench/loader_dsu_test.c
-index 18ab8c43e9f38941e5f7c48dd5488971be5829a2..0571db2b8ee4c2c46f856a7e00510346655b99cc 100644
+index 18ab8c43e9f38941e5f7c48dd5488971be5829a2..34d7b7bd355da038c9448b169b0f01fca6444cfd 100644
 --- a/workbench/loader_dsu_test.c
 +++ b/workbench/loader_dsu_test.c
-@@ -414,6 +414,88 @@ copies(void)
+@@ -51,8 +51,18 @@ hc_print_state(const char *when)
+ {
+ }
+ 
++/* ... and the watchdog, which a long read feeds (watchdog.c in the loader): counted here */
++static unsigned pets;
++
++static void
++wdt_pet(void)
++{
++	pets++;
++}
++
+ #include "src/dsu_extents.c"
+ #include "src/dsu_place.c"
++#include "src/dsu_crc.c"
+ #include "src/dsu_write.c"
+ 
+ static int failures;
+@@ -414,6 +424,88 @@ copies(void)
  	CHECK(dsu_find(&data) == 0 && strstr(said, "dsu: no %s partition") != NULL, "a phone without the partition: %s", said);
  }
  
@@ -23421,14 +23440,120 @@ index 18ab8c43e9f38941e5f7c48dd5488971be5829a2..0571db2b8ee4c2c46f856a7e00510346
  /* the image is read through its extents: each read lies in one extent, in whole blocks */
  static void
  read_through_extents(void)
-@@ -635,6 +717,7 @@ main(int argc, char **argv)
+@@ -629,14 +721,113 @@ long_patch(void)
+ 	CHECK(written_outside == 0, "%u blocks were written outside the image's extent", written_outside);
+ }
+ 
++/* ---- the checksum of the image where it lies ------------------------------------------------------------ */
++
++/* the pieces' CRC-32 as dsu_crc gives them */
++static uint32_t kept[16];
++static unsigned kept_count;
++
++static void
++keep(unsigned piece, uint32_t crc)
++{
++	if (piece < sizeof(kept) / sizeof(kept[0])) {
++		kept[piece] = crc;
++	}
++	if (piece >= kept_count) {
++		kept_count = piece + 1;
++	}
++}
++
++/* zlib's CRC-32 a bit at a time: what the table-driven one is held against (and its known value, of "123456789") */
++static uint32_t
++crc32_bitwise(const uint8_t *p, uint64_t n)
++{
++	uint32_t c = 0xffffffffu;
++
++	for (uint64_t i = 0; i < n; i++) {
++		c ^= p[i];
++		for (int k = 0; k < 8; k++) {
++			c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1)));
++		}
++	}
++	return ~c;
++}
++
++/* an image of 10 MB in two extents, written into the phone's storage block by block; what block i holds */
++static uint8_t content[10u << 20];
++
++static void
++crc_where_it_lies(void)
++{
++	static uint8_t into[(3u << 20) + 1000];
++	const uint64_t chunk = 3u << 19, size = sizeof(content) - 1000;     /* 1.5 MB a piece; the last one shorter */
++	uint64_t at = 0;
++	uint8_t nine[10] = "123456789";
++
++	phone();
++	crc32_start();
++	CHECK(crc32_bitwise(nine, 9) == 0xcbf43926u, "the reference's own value: %x", crc32_bitwise(nine, 9));
++	CHECK(~crc32_more(0xffffffffu, nine, 9) == 0xcbf43926u && ~crc32_more(crc32_more(0xffffffffu, nine, 4), nine + 4, 5) == 0xcbf43926u,
++	    "the loader's CRC-32 is zlib's, in one go and in two");
++
++	dsu_extent[0].sector = 0x100000, dsu_extent[0].count = (8u << 20) / 512;
++	dsu_extent[1].sector = 0x900000, dsu_extent[1].count = (2u << 20) / 512;
++	dsu_extents = 2;
++	dsu_bytes = sizeof(content);
++	for (uint64_t i = 0; i < sizeof(content); i++) {
++		content[i] = (uint8_t)(i * 7 + (i >> 13));
++	}
++	/* the two extents of the image, as a writing would have left them on the storage */
++	CHECK(userdata_io.write_blocks(&userdata_io, 9, dsu_extent[0].sector / 8, 8u << 20, content) == 0 &&
++	    userdata_io.write_blocks(&userdata_io, 9, dsu_extent[1].sector / 8, 2u << 20, content + (8u << 20)) == 0, "written into userdata");
++
++	kept_count = 0;
++	read_count = 0;
++	CHECK(dsu_crc(&userdata_io, size, into, sizeof(into), chunk, keep) == 0, "checksummed where it lies: %s", said);
++	CHECK(kept_count == 7, "%u pieces of %llu bytes: %u", kept_count, (unsigned long long)chunk, kept_count);
++	for (unsigned piece = 0; piece < kept_count; piece++) {
++		uint64_t n = size - at < chunk ? size - at : chunk;
++
++		CHECK(kept[piece] == crc32_bitwise(content + at, n), "piece %u: %x, not %x", piece, kept[piece], crc32_bitwise(content + at, n));
++		at += n;
++	}
++	CHECK(at == size, "the pieces cover the image's %llu bytes, the last one not padded: %llu", (unsigned long long)size,
++	    (unsigned long long)at);
++	CHECK(read_count == 5, "reads no larger than the buffer, in whole blocks, split where an extent ends: %u reads", read_count);
++	CHECK(pets == 4, "and the watchdog fed before each read of the buffer (three full ones and the last): %u pets", pets);
++	CHECK(dsu_crc(&userdata_io, size, into, 1000, chunk, keep) == 0x8000000000000002ULL && read_count == 5,
++	    "a buffer that holds less than a block reads nothing");
++	kept_count = 0;
++	read_count = 0;
++	CHECK(dsu_crc(&userdata_io, 4096, into, sizeof(into), chunk, keep) == 0 && kept_count == 1 && kept[0] == crc32_bitwise(content, 4096) &&
++	    read_count == 1, "one block: one piece of less than a chunk: %x", kept[0]);
++	CHECK(EFI_ERROR(dsu_crc(&userdata_io, sizeof(content) + 4096, into, sizeof(into), chunk, keep)), "more than the image's bytes");
++	kept_count = 0;
++	read_count = 0;
++	CHECK(dsu_crc(&userdata_io, 0, into, sizeof(into), chunk, keep) == 0 && kept_count == 0 && read_count == 0,
++	    "nothing to checksum is nothing read");
++	CHECK(EFI_ERROR(dsu_crc(&userdata_io, size, into, sizeof(into), 0, keep)), "a chunk of no bytes");
++	kept_count = 0;
++	read_count = 0;
++	read_status = EFI_ERROR_BIT | 7;
++	CHECK(dsu_crc(&userdata_io, size, into, sizeof(into), chunk, keep) == (EFI_ERROR_BIT | 7) && kept_count == 0,
++	    "a read that fails is passed on, and nothing is said of a piece: %s", said);
++	read_status = 0;
++	/* an extent that does not start on a block of the storage cannot be read in blocks */
++	dsu_extent[1].sector = 0x90001;
++	CHECK(EFI_ERROR(dsu_crc(&userdata_io, size, into, sizeof(into), chunk, keep)), "an extent off the storage's blocks");
++}
++
+ int
+ main(int argc, char **argv)
+ {
  	static const struct { const char *name; void (*run)(void); } scenarios[] = {
  		{ "extents_are_taken", extents_are_taken }, { "another_name", another_name }, { "outside_userdata", outside_userdata },
  		{ "not_of_the_shape_known", not_of_the_shape_known }, { "found_on_the_phone", found_on_the_phone }, { "copies", copies },
 +		{ "generations", generations },
  		{ "read_through_extents", read_through_extents }, { "written_through_extents", written_through_extents },
  		{ "only_inside_the_image", only_inside_the_image }, { "not_written_is_said", not_written_is_said }, { "long_patch", long_patch },
++		{ "crc_where_it_lies", crc_where_it_lies },
  		{ "whole_blocks_before_writing", whole_blocks_before_writing }, { "only_through_uefis_list", only_through_uefis_list },
+ 	};
+ 
 diff --git a/workbench/loader_test.c b/workbench/loader_test.c
 index 32ae354aafc69d954a452905b3073dd0324dd498..353ecb7aea3f233d484db37aa4c4fbbd546ba419 100644
 --- a/workbench/loader_test.c
