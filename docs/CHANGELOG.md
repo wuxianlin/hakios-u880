@@ -999,6 +999,24 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **The Files app's "On My iPad" lists what is there (2026-12-24, the Alldocube U880; runs 953 and 958 without, 960
+  with).**  The page said "content unavailable: the connection to the server timed out", and the port's own hook said why
+  at every boot: "the boot volume's node: MISSING (TGlobalNodes::BootNode() is nil) -- file URLs are answered nil, not
+  looked up" (it keeps the Files app's service from crashing in `TNode::GetNodeFromPath` instead).  The node is made once
+  by DesktopServicesPriv from the root URL's volume identifier, which CoreServicesInternal answers from a record it keeps of
+  the volume, with its UUID only when the kernel gives `ATTR_VOL_UUID` back; read in the dyld cache of 24B119, two things of
+  the port stood in the way.  The read-only APFS root did not say what a volume has -- `f_attributes` was left to the VFS
+  layer's defaults --, and CoreServicesInternal, at its start in every process, reads the root's `ATTR_VOL_ATTRIBUTES` and
+  drops from every URL's resource properties what the root does not list: a creation date or an entry count was never
+  asked of a file on /private/var either, whose RAM filesystem has both.  The root now reports every attribute valid, as
+  the volume that is written and the RAM filesystem do (`fs/apfs/apfs_vfsops.c`).  And the RAM filesystem did not answer
+  what FileProvider's LocalStorage domain -- the "On My iPad" -- asks of a volume it is told is APFS (`fs/ramfs/ramfs.c`;
+  the reference port met the same on its own /private/var): `FSIOC_CAS_BSDFLAGS`, with which revisiond marks every item the
+  domain's extension makes `UF_TRACKED` (without it the making of an item fails), the sync roots ('J' 72 and 'J' 74: the
+  domain marks its "File Provider Storage" directory and checks every item against it), and "maintain directory stats"
+  ('J' 2, asked before an identifier is handed out).  The hook is as it was and says what the system answered when the
+  node is missing again.  Run 960: "the boot volume's node: there", a folder of the owner's listed under "On My iPad", and
+  fileproviderd's log without an error but iCloud Drive's (no account).
 - The kernel's address space on a phone whose system image lies in its static region (`0004-mach.patch`,
   `ZONE_MAP_VA_SIZE`): the zone maps took 24 GB of it before anything else, the compressor 7 GB, and the rest was cut
   into the pointer, the private data and the shared data ranges -- with a 4 GB image in the region, 223 MB each. The

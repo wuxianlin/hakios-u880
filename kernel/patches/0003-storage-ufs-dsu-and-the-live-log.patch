@@ -2,7 +2,7 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 9.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 10.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (0 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
@@ -2212,11 +2212,71 @@ index 3e0fe1ad06f556a845c8e32b506c5f77a5a264af..cde0eb02c990f35e95470424fb74f6af
  bool ufshc_can_write(void);
  int ufshc_write(uint8_t lun, uint64_t offset, const uint8_t *src, uint64_t len);
  int ufshc_flush(uint8_t lun);
+diff --git a/fs/apfs/apfs_vfsops.c b/fs/apfs/apfs_vfsops.c
+index a4ae4004a2f00fdeaaa506c9af08fca3d28d2a77..995c86ea953369eae74b21775574103c0e8a5c30 100644
+--- a/fs/apfs/apfs_vfsops.c
++++ b/fs/apfs/apfs_vfsops.c
+@@ -1413,6 +1413,16 @@ apfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
+ 	VFSATTR_RETURN(fsap, f_bused, am->am_vol.alloc_count);
+ 	VFSATTR_RETURN(fsap, f_files, files);
+ 	VFSATTR_RETURN(fsap, f_ffree, 0);
++	VFSATTR_RETURN(fsap, f_owner, 0);
++	VFSATTR_RETURN(fsap, f_fssubtype, 0);
++	VFSATTR_RETURN(fsap, f_signature, 0x4244);
++	VFSATTR_RETURN(fsap, f_carbon_fsid, 0);
++	VFSATTR_RETURN(fsap, f_quota, 0);
++	VFSATTR_RETURN(fsap, f_reserved, 0);
++	if (VFSATTR_IS_ACTIVE(fsap, f_fsid)) {
++		fsap->f_fsid = vfs_statfs(mp)->f_fsid;
++		VFSATTR_SET_SUPPORTED(fsap, f_fsid);
++	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(fsap, f_capabilities)) {
+ 		vol_capabilities_attr_t *cap = &fsap->f_capabilities;
+@@ -1467,6 +1477,30 @@ apfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
+ 		memcpy(fsap->f_uuid, am->am_nx.uuid, sizeof(fsap->f_uuid));
+ 		VFSATTR_SET_SUPPORTED(fsap, f_uuid);
+ 	}
++	if (VFSATTR_IS_ACTIVE(fsap, f_attributes)) {
++		vol_attributes_attr_t *attr = &fsap->f_attributes;
++
++		/*
++		 * The root volume's word on what a volume has is asked once in every process: Darwin 27's CoreServicesInternal,
++		 * on its initialization, reads the root's ATTR_VOL_ATTRIBUTES (+0x8b88 of 24B119: getattrlist("/",
++		 * { ATTR_VOL_INFO | ATTR_VOL_ATTRIBUTES })) and drops from every URL resource property's attribute group what
++		 * the root does not list -- every URL, on every volume.  The read-only path left this to the VFS layer's
++		 * defaults (vfs_attrlist.c's VFS_DFLT_ATTR_*), which have no ATTR_CMN_CRTIME, no ATTR_DIR_ENTRYCOUNT, no
++		 * ATTR_VOL_UUID or NAME: a creation date or an entry count was never asked of a file on /private/var either,
++		 * whose filesystem has both (2026-12-24; the same mechanism the layer's ATTR_CMN_FULLPATH note is about).  So
++		 * every attribute is listed as valid, as the volume that is written (apfs_rw.c) and the RAM disk list them:
++		 * what a call is answered is told by the call itself (ATTR_CMN_RETURNED_ATTRS; with FSOPT_PACK_INVAL_ATTRS the
++		 * kernel marks what the filesystem did not give), and a volume's list must not keep the process from asking
++		 * another volume's.
++		 */
++		attr->validattr.commonattr = ATTR_CMN_VALIDMASK;
++		attr->validattr.volattr = ATTR_VOL_VALIDMASK;
++		attr->validattr.dirattr = ATTR_DIR_VALIDMASK;
++		attr->validattr.fileattr = ATTR_FILE_VALIDMASK;
++		attr->validattr.forkattr = 0;
++		attr->nativeattr = attr->validattr;
++		VFSATTR_SET_SUPPORTED(fsap, f_attributes);
++	}
+ 	return 0;
+ }
+ 
 diff --git a/fs/ramfs/ramfs.c b/fs/ramfs/ramfs.c
-index 6983f2eaebc49edfb1ff5225fb34203058e3daa7..0d50f34820036e49a43ad226729baa9ccb0fc1bf 100644
+index 6983f2eaebc49edfb1ff5225fb34203058e3daa7..237cb914463c91e8a7dca90aacd68f530c6069b6 100644
 --- a/fs/ramfs/ramfs.c
 +++ b/fs/ramfs/ramfs.c
-@@ -272,6 +272,7 @@ static LCK_MTX_DECLARE(ramfs_slab_lock, &ramfs_lck_grp);
+@@ -138,6 +138,7 @@ struct ramfs_node {
+ };
+ #define RAMFS_N_CREATING        0x1         /* a thread is in vnode_create() for this node */
+ #define RAMFS_N_WANTED          0x2         /* somebody sleeps on the node */
++#define RAMFS_N_SYNCROOT        0x4         /* a directory FileProvider's LocalStorage domain marked a sync root ('J' 72) */
+ 
+ struct ramfs_mount {
+ 	mount_t             rm_mp;
+@@ -272,6 +273,7 @@ static LCK_MTX_DECLARE(ramfs_slab_lock, &ramfs_lck_grp);
  static struct ramfs_slab **ramfs_slabs;         /* by base, ascending */
  static uint32_t ramfs_nslabs, ramfs_slabs_room;
  _Atomic uint64_t ramfs_slab_bytes;              /* pageable memory held for pages (the kernel's memory report) */
@@ -2224,7 +2284,7 @@ index 6983f2eaebc49edfb1ff5225fb34203058e3daa7..0d50f34820036e49a43ad226729baa9c
  
  extern bool hakios_vm_privileged(void);
  
-@@ -343,12 +344,30 @@ ramfs_page_alloc(bool wait)
+@@ -343,12 +345,30 @@ ramfs_page_alloc(bool wait)
  	lck_mtx_unlock(&ramfs_slab_lock);
  	if (page == NULL) {
  		/* a slab more: its memory is the VM's to give when touched, zero */
@@ -2259,6 +2319,144 @@ index 6983f2eaebc49edfb1ff5225fb34203058e3daa7..0d50f34820036e49a43ad226729baa9c
  			return NULL;
  		}
  		slab->base = base;
+@@ -2334,12 +2354,28 @@ ramfs_readlink(struct vnop_readlink_args *ap)
+  * (errno -1, no poster is ever made). Purgeable files are what APFS may delete when space runs short;
+  * this RAM disk deletes nothing on its own, so the mark is taken and nothing more is done.
+  *
+- * Every other request of APFS's own ('J', the group fsctl(2) and ffsctl(2) hand down here) is "not
+- * supported": fileproviderd is told /private/var is APFS (ramfs_fstypename_shown() below) and may try
+- * what only APFS does -- snapshots, sync roots, cloning a range -- and ENOTSUP is what a program that
+- * asks an APFS feature of a volume without it is prepared for. Nothing is read or written for it.
++ * What else FileProvider's LocalStorage domain -- the "On My iPad" of the Files app -- asks of a volume it takes for
++ * APFS (fileproviderd is told /private/var is APFS: ramfs_fstypename_shown() below), as the reference port found on its
++ * own /private/var, a filesystem of this kind (the Redmi K90 port's public tree, k90-port: its docs/analysis/
++ * 2026-11-09-safari-download-fileprovider.md; 2026-12-24, the Alldocube U880):
++ *   - FSIOC_CAS_BSDFLAGS, the compare-and-swap of a file's BSD flags: vfs_syscalls.c checks the caller's right to change
++ *     the flags and leaves the swap to the filesystem, as HFS and APFS do; revisiond sets UF_TRACKED this way on every
++ *     item the domain's extension makes, and without an answer the making of an item fails (ENOTTY).
++ *   - the sync-root calls: 'J' 72 with a uint32_t (set with _IOW, read with _IOR) and 'J' 74 with a uint64_t, the number of
++ *     the nearest proper ancestor that is a sync root. The domain marks its "File Provider Storage" directory a sync root
++ *     and checks every item against it; without an answer its root item does not exist. The mark is kept with the node.
++ *   - "maintain directory stats" ('J' 2 with a uint64_t of flags), asked of an item before its identifier is handed out --
++ *     files as well as directories (a download's placeholder is an empty file); without it identifierForItemAtURL fails.
++ *     No statistics are kept here: the request is taken; the query itself ('J' 32) is not answered, and FileProvider, as
++ *     libc's dirstat_np() does, walks the directory.
++ * Every other request of APFS's own ('J', the group fsctl(2) and ffsctl(2) hand down here) is "not supported": a
++ * program that asks an APFS feature of a volume without it is prepared for ENOTSUP. Nothing is read or written for it.
+  */
+ #define RAMFS_APFSIOC_MARK_PURGEABLE    _IOWR('J', 68, uint64_t)
++#define RAMFS_APFSIOC_MAINTAIN_DIR_STATS _IOW('J', 2, uint64_t)
++#define RAMFS_APFSIOC_SET_SYNCROOT      _IOW('J', 72, uint32_t)
++#define RAMFS_APFSIOC_GET_SYNCROOT      _IOR('J', 72, uint32_t)
++#define RAMFS_APFSIOC_PARENT_SYNCROOT   _IOR('J', 74, uint64_t)
+ 
+ /*
+  * SPOTLIGHT_IOC_GET_MOUNT_TIME / _GET_LAST_MTIME (sys/fsctl.h): when the volume was mounted and when anything on it
+@@ -2354,6 +2390,86 @@ ramfs_readlink(struct vnop_readlink_args *ap)
+ #define RAMFSIOC_GET_GENCOUNT           _IOR('r', 3, uint32_t)
+ #define RAMFSIOC_SET_GENCOUNT           _IOW('r', 4, uint32_t)
+ 
++/* The number of the nearest proper ancestor of VP that is a sync root, 0 when there is none. */
++static uint64_t
++ramfs_parent_syncroot(vnode_t vp)
++{
++	struct ramfs_node *node = RAMFS_NODE(vp);
++	struct ramfs_mount *rm = node->rn_mount;
++	struct ramfs_node *dir = NULL;
++	vnode_t parent_vp = NULLVP;
++	uint64_t found = 0;
++
++	if (node->rn_type != VDIR) {
++		/* only a directory keeps its parent: a file's is the one it was reached through */
++		parent_vp = vnode_getparent(vp);
++		if (parent_vp == NULLVP) {
++			return 0;
++		}
++		dir = RAMFS_NODE(parent_vp);
++	}
++	lck_mtx_lock(&rm->rm_lock);
++	if (dir == NULL) {
++		dir = node->rn_parent;
++	}
++	for (struct ramfs_node *at = dir; at != NULL; at = (at == rm->rm_root) ? NULL : at->rn_parent) {
++		if (at->rn_state & RAMFS_N_SYNCROOT) {
++			found = at->rn_ino;
++			break;
++		}
++	}
++	lck_mtx_unlock(&rm->rm_lock);
++	if (parent_vp != NULLVP) {
++		vnode_put(parent_vp);
++	}
++	return found;
++}
++
++static int
++ramfs_syncroot_ioctl(struct vnop_ioctl_args *ap)
++{
++	struct ramfs_node *node = RAMFS_NODE(ap->a_vp);
++	struct ramfs_mount *rm = node->rn_mount;
++
++	switch (ap->a_command) {
++	case RAMFS_APFSIOC_SET_SYNCROOT:
++		if (node->rn_type != VDIR) {
++			return ENOTDIR;
++		}
++		lck_mtx_lock(&rm->rm_lock);
++		if (*(uint32_t *)(void *)ap->a_data != 0) {
++			node->rn_state |= RAMFS_N_SYNCROOT;
++		} else {
++			node->rn_state &= ~RAMFS_N_SYNCROOT;
++		}
++		ramfs_touch(node, false);
++		lck_mtx_unlock(&rm->rm_lock);
++		return 0;
++	case RAMFS_APFSIOC_GET_SYNCROOT:
++		*(uint32_t *)(void *)ap->a_data = (node->rn_state & RAMFS_N_SYNCROOT) != 0;
++		return 0;
++	case RAMFS_APFSIOC_PARENT_SYNCROOT:
++		*(uint64_t *)(void *)ap->a_data = ramfs_parent_syncroot(ap->a_vp);
++		return 0;
++	default:
++		return ENOTTY;
++	}
++}
++
++/* actual_flags tells what the file has; new_flags replaces it only when that is expected_flags. The mount lock is held. */
++static void
++ramfs_cas_bsdflags(struct ramfs_node *node, struct fsioc_cas_bsdflags *cas)
++{
++	cas->actual_flags = node->rn_bsdflags;
++	if (cas->actual_flags == cas->expected_flags) {
++		node->rn_bsdflags = cas->new_flags;
++		if ((node->rn_bsdflags & UF_TRACKED) && !(cas->actual_flags & UF_TRACKED)) {
++			ramfs_track(node);      /* (made tracked: a document ID for good) */
++		}
++		ramfs_touch(node, false);
++	}
++}
++
+ static int
+ ramfs_ioctl(struct vnop_ioctl_args *ap)
+ {
+@@ -2363,7 +2479,17 @@ ramfs_ioctl(struct vnop_ioctl_args *ap)
+ 
+ 	switch (ap->a_command) {
+ 	case RAMFS_APFSIOC_MARK_PURGEABLE:
++	case RAMFS_APFSIOC_MAINTAIN_DIR_STATS:
++		return 0;
++	case FSIOC_CAS_BSDFLAGS:
++		lck_mtx_lock(&rm->rm_lock);
++		ramfs_cas_bsdflags(node, (struct fsioc_cas_bsdflags *)(void *)ap->a_data);
++		lck_mtx_unlock(&rm->rm_lock);
+ 		return 0;
++	case RAMFS_APFSIOC_SET_SYNCROOT:
++	case RAMFS_APFSIOC_GET_SYNCROOT:
++	case RAMFS_APFSIOC_PARENT_SYNCROOT:
++		return ramfs_syncroot_ioctl(ap);
+ 	case SPOTLIGHT_IOC_GET_MOUNT_TIME:
+ 		*value = rm->rm_mount_time;
+ 		return 0;
 diff --git a/init/init.c b/init/init.c
 index 3215a5543091217314de9fa36b40106048c18095..799a684e487a44f1a1e7bfc512db807446444a56 100644
 --- a/init/init.c
