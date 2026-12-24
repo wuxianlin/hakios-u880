@@ -66,7 +66,8 @@ film() { # NAME WIDTH HEIGHT FRAMES PIX_FMT ENCODER-OPTIONS... ; then -- THREADS
 		shift
 	done
 	[ $# -lt 2 ] || expected=$2
-	local refkind=$( [ "$pixfmt" = yuv420p10le ] && echo p010le || echo nv12 )
+	local refkind
+	if [ "$pixfmt" = yuv420p10le ]; then refkind=p010le; else refkind=nv12; fi
 	local ivf="$OUT/$name.ivf" ref="$OUT/$name-$refkind.raw"
 	if [ ! -s "$ivf" ] || [ ! -s "$ref" ]; then
 		"$FFMPEG" -y -loglevel error -f lavfi -i "testsrc2=size=${width}x${height}:rate=30" -frames:v "$frames" -pix_fmt "$pixfmt" \

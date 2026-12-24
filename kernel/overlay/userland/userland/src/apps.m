@@ -1,7 +1,7 @@
 /*
  * apps: the user's applications, taken into the system at every boot.
  *
- * The launcher of the hakios-u880 repository puts the applications its user gives it (hackios.py install: an .ipa or a .app, into
+ * The launcher of the hakios-u880 repository puts the applications its user gives it (its `install': an .ipa or a .app, into
  * apps/ beside it) with the tablet's own files for /fw, as one tar archive in the tablet's storage (/data/hakios/fw), under
  * apps/NAME.app/...; the kernel reads the archive at its start (drivers/board/tablet_fw.c) and gives it to read whole at
  * /dev/hakios-tablet-fw.  Here each is taken into the system as an application of the user's (2026-12-23, runs 887 to 912):

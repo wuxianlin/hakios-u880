@@ -1,6 +1,6 @@
 /*
  * The tablet's own files for /fw, read from their archive (drivers/board/tablet_fw.c): the archive the launcher makes of
- * what it reads off the tablet (launcher/hackios.py of the hakios-u880 repository, fw_archive: Python's tarfile, ustar, the
+ * what it reads off the tablet (the hakios-u880 repository's launcher, fw_archive: Python's tarfile, ustar, the
  * files under "sensors/" in order, zeros to a whole block), as the kernel reads it; and what is refused of an archive made
  * otherwise: a name that climbs out of /fw, a file longer than the archive, a second archive.  The headers are made here as
  * tarfile makes them -- and as ustar splits a name longer than its field at a slash --, that what is checked is the reading

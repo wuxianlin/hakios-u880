@@ -4,7 +4,7 @@
  * An image has what every tablet of a board needs.  What is one tablet's own -- the registry its sensors hub keeps of its
  * chips and their calibration, /mnt/vendor/persist/sensors/, which Android's hub wrote on that tablet and board/fastrpc.c
  * serves the DSP's reads of -- a release cannot carry: it is each tablet's.  So it comes separately, as the launcher of the
- * hakios-u880 repository reads it off the tablet at `put' (launcher/hackios.py): one tar archive, ustar, not compressed, the
+ * hakios-u880 repository reads it off the tablet at `put': one tar archive, ustar, not compressed, the
  * files at their places under /fw ("sensors/mnt/vendor/persist/sensors/registry/registry/..."), in a pinned file of
  * userdata's (/data/hakios/fw) that the liblp metadata names "hakios_fw" beside the system image and the data volume.
  *

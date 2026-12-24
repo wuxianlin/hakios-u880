@@ -747,7 +747,7 @@ index b973818c66ca8d9c78a956abad1ca5c0fd1eb3a0..8cc6111e0d231a0355577b1c53b7b04d
  | **Inserted library** | A small library of this project that the kernel puts into a named Darwin process when it starts (`kern.exec_inject`); also called injected. Sources are `darwin/userland/inject_*.c`; the small image's `etc/inject.conf` says which process gets which. |
  | **Loader** | `arch/arm64/boot/`: a UEFI application that plays iBoot's part. It finds the payload in RAM, builds the Apple-format device tree and `boot_args`, names the board and jumps to the kernel; afterwards it receives the kernel's log. |
 diff --git a/Documentation/metal-plugin.md b/Documentation/metal-plugin.md
-index febede283d40634b34a5b81733be21f0a4bc1e8f..3a0a58c093f396b9e66cc299ded484638c1deb47 100644
+index febede283d40634b34a5b81733be21f0a4bc1e8f..5d4f13053a18d644aff586895ab638a838e48a61 100644
 --- a/Documentation/metal-plugin.md
 +++ b/Documentation/metal-plugin.md
 @@ -50,7 +50,9 @@ week before these were 20 frames a second everywhere and 31–36 ms for the home
@@ -768,7 +768,7 @@ index febede283d40634b34a5b81733be21f0a4bc1e8f..3a0a58c093f396b9e66cc299ded48463
 +## The software renderer's snapshot (the Alldocube U880, 2026-12-23)
 +
 +Where the window server draws with its software renderer (a boot with `gpu=0`, or an image without the Metal plug-in: a clean
-+`$IOS/obj` makes one unless `tools/gpu/build.sh`'s step `metal` ran before the small image), opening a second application after
++`$IOS/obj` makes one unless the step `metal` of the device repository's tools/gpu/build.sh ran before the small image), opening a second application after
 +backboardd's start ended backboardd by an assertion of QuartzCore's own, `CA::Context::push_surface`: the window server renders
 +the display's context by the software renderer into a snapshot, and a layer of it more than thirty deep is drawn into a surface
 +of its own that nothing adds to a list. With the Metal renderer the snapshot is the Metal road's (runs 927 and 929). `push_surface_as_found`
@@ -1355,7 +1355,7 @@ index 0fafb7f7f2c9e34f2b2f998d9350041d2fe0789e..72a74ff99c5958a68b7e2c6b1438f745
  		dispatch_queue_t queue = dispatch_queue_create("blue_test", DISPATCH_QUEUE_SERIAL);
  		int seconds;
 diff --git a/darwin/userland/inj26.sh b/darwin/userland/inj26.sh
-index e16c8d8811efcb046192c8118073e33e606c89c6..cf28f1ccecffc72aa3d5f058adfc342181d4986b 100755
+index e16c8d8811efcb046192c8118073e33e606c89c6..f15712bf48f662af97e559fe527b315790479746 100755
 --- a/darwin/userland/inj26.sh
 +++ b/darwin/userland/inj26.sh
 @@ -10,6 +10,9 @@ sed_inplace() {
@@ -1427,7 +1427,7 @@ index e16c8d8811efcb046192c8118073e33e606c89c6..cf28f1ccecffc72aa3d5f058adfc3421
 +IRIS=()
 +if [ -n "${IRIS_ENCODER:-}" ]; then
 +	mkdir -p "$O/include"; cp "$RN/../drivers/board/iris_ioctl.h" "$O/include/"     # (alone in a directory of its own: -I of drivers/board itself would put its time.h in the SDK's place)
-+	IRIS=(-DHAKIOS_IRIS_ENCODER -I"$O/include" -framework VideoToolbox -Wl,-undefined,dynamic_lookup \
++	IRIS=(-DHAKIOS_IRIS_ENCODER -I"$O/include" -framework VideoToolbox "-Wl,-undefined,dynamic_lookup" \
 +		"$RN/../components/camera/src/vt_encoder_iris.c")
 +fi
  $DYN -O2 -DHAKIOS_IOS27 -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation \
@@ -1606,7 +1606,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..773e1e6a4a9f1b9eb51c34737605fc089f683445 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..cf4d88648c0678e41647517c9a885887bee8b7e2 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1630,7 +1630,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..773e1e6a4a9f1b9eb51c34737605fc08
  $DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
  pac_strip "$OBJ/net_test"
 +# the user's applications at the boot: taken out of the tablet's own files (/dev/hakios-tablet-fw) where LaunchServices sees them,
-+# and registered (userland/userland/src/apps.m; launcher/hackios.py install puts them there)
++# and registered (userland/userland/src/apps.m; the launcher's `install' puts them there)
 +$DYN -fobjc-arc -Wall -framework Foundation -o "$OBJ/apps" "$US/src/apps.m"
 +pac_strip "$OBJ/apps"
 +"$LDID" -S"$US/src/apps.entitlements" "$OBJ/apps"
@@ -1730,10 +1730,23 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..773e1e6a4a9f1b9eb51c34737605fc08
  [ -f "$T/fw/network" ] && secrets="$secrets fw/network (the name and passphrase of your Wi-Fi)"
  [ -f "$T/etc/ssh/dropbear_ed25519_host_key" ] && secrets="$secrets /etc/ssh/dropbear_ed25519_host_key (a private key)"
 diff --git a/userland/userland/src/board/audio.h b/userland/userland/src/board/audio.h
-index d37ed54a4a9b3c4ab7764422f2dfd4a53771a3f6..c77dc8c2a0399e87afcf855d3f7691186b6921c2 100644
+index d37ed54a4a9b3c4ab7764422f2dfd4a53771a3f6..c1a15a40f44dcaac4f67306364c72409587f50fb 100644
 --- a/userland/userland/src/board/audio.h
 +++ b/userland/userland/src/board/audio.h
-@@ -63,6 +63,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
+@@ -23,6 +23,12 @@
+ #define HAKIOS_AUDIO_CHANNELS  2
+ #define HAKIOS_AUDIO_FRAME     4       /* bytes */
+ 
++/* The tablet's own files for /fw (board/tablet_fw.c): what no image has of the tablet it runs on -- its sensors' registry
++ * --, read off it by the launcher into a pinned file the metadata names hakios_fw, as a tar archive.  No such file longer
++ * than this is read (the registry is 1.3 MB) */
++/* (the user's applications ride in the archive too since 2026-12-23: a few of them are hundreds of MB) */
++#define TABLET_FW_MAX   (1024u << 20)
++
+ /*
+  * ioctl(HAKIOS_AUDIO_SET_VOLUME): the speakers' volume, as Darwin sets it on the plug-in's volume
+  * control -- how many eighths of a dB under the loudest they may play, and whether they are
+@@ -63,6 +69,7 @@ bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found,
  bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
  bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
  bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */

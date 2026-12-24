@@ -1012,3 +1012,10 @@ changelog is no feature), newest first, as they are in the tree's.
   received in, was zeroed to say that no payload is there any more before the piece was written to the storage
   (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
   the header is zeroed after the piece is written.
+- `make check` lints again, and the CI's check job runs the tree's lint (`tools/lint.sh`) on the tree it assembles:
+  three failures had collected that nobody ran (the check job parsed the scripts only) -- the userland's copy of
+  `board/audio.h` did not say `TABLET_FW_MAX`; five comments named the device repository's launcher by the project's
+  old name, which `check-publishable.sh` refuses; `metal-plugin.md` named a path of the device repository as the
+  tree's (2026-12-24).  `make docs-check` still fails, on `boot-args.md`: `tools/bootargs.py` takes the first comment
+  that says "boot-arg NAME=" for the argument's own, and the text it makes differs between two checkouts of one tree
+  -- to be mended in the tool.

@@ -2,7 +2,7 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 46.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 47.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (3 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
@@ -10402,6 +10402,18 @@ index a22ca911a6f3882fd7f5156749fbc16c0d9469b9..057046c7a76f556f433f6359a4ce7f91
  };
  
  constexpr size_t width_id_bc_size = sizeof width_id_bc;
+diff --git a/components/metal/plugin/tools/mk-mesa.sh b/components/metal/plugin/tools/mk-mesa.sh
+index 7486dbb053e2db74622c875855a26595e78c7edd..aec27b8fbb9af6a897d726677cf010cdb56e8909 100755
+--- a/components/metal/plugin/tools/mk-mesa.sh
++++ b/components/metal/plugin/tools/mk-mesa.sh
+@@ -32,6 +32,7 @@ B=$XNUDEPS/build/mesa
+ mkdir -p "$B"
+ cd "$B"
+ 
++# shellcheck disable=SC2120               # (named no file, it reads its input: cat ... | hash256, below)
+ hash256() {
+ 	if [ "$(uname -s)" = Darwin ]; then shasum -a 256 "$@"; else sha256sum "$@"; fi
+ }
 diff --git a/drivers/board/adreno.c b/drivers/board/adreno.c
 index 1ebc7a629dcd496f86323aecf89e7bc15022bca8..125e00fcc5df9016528e865bd88a3bf51010d1c4 100644
 --- a/drivers/board/adreno.c

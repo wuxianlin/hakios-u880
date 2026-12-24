@@ -8,7 +8,7 @@ in a patch: they are kernel/overlay/, laid over the tree as they are (0 of them 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
 diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
-index db77a76771d1aabc516f25d68d60ebd4365ee475..7b4c4a497f4b5dcf49edcc14ac9e7f62ec0d5f86 100644
+index db77a76771d1aabc516f25d68d60ebd4365ee475..f87fc3cfc366240e4877daf6360070d8f23c904b 100644
 --- a/drivers/board/ufs.c
 +++ b/drivers/board/ufs.c
 @@ -32,6 +32,15 @@
@@ -1357,7 +1357,7 @@ index db77a76771d1aabc516f25d68d60ebd4365ee475..7b4c4a497f4b5dcf49edcc14ac9e7f62
 +		if (ufshc_read_spin(lun, base + best_at, blob, room, 2000) != 0) {
 +			printf("ufs: var: the metadata at %llu is not read again for the tablet's own files\n", (unsigned long long)best_at);
 +		} else if (!var_lp_parse(blob, room, userdata_blocks, fw_partition, cur, &fw_count, &fw_bytes)) {
-+			printf("ufs: var: the metadata names no %s: this tablet has no files of its own for /fw here (launcher/hackios.py put "
++			printf("ufs: var: the metadata names no %s: this tablet has no files of its own for /fw here (the launcher's `put' "
 +			    "reads them off it)\n", fw_partition);
 +		} else if (fw_bytes > TABLET_FW_MAX) {
 +			printf("ufs: var: the tablet's own files for /fw are %llu MB: more than the %u MB taken: not read\n",
