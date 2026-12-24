@@ -999,6 +999,30 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **A film in Safari plays on and the camera's preview moves: the window server is told of each frame shown (2026-12-24,
+  the Alldocube U880; runs 953, 954, 955, 958 and 961 without, 962 with).**  The owner's first evening with the CI's image:
+  Safari's video and the camera's preview stood still.  The decoder answered 120 calls in 1.4 s and dropped every picture
+  after ("40 of the session's surfaces were still held by others after 40 ms"); the 40 were held by backboardd and
+  mediaplaybackd with every use count at 0 -- Apple's image queue: the player registers each picture with the window server
+  (QuartzCore's `CAXPCImageQueue`), which keeps it until the player unregisters it, and the player waits for the queue's
+  word that the picture was shown.  The word never came: the window server ends a frame only when the display tells it that
+  the frame is on the glass -- IOMobileFramebuffer's frame information, notification type 3, for which QuartzCore takes a
+  run loop source only when the connection answers which entries it has (selector 74) --, and this port's driver answered
+  "none" (run 961: selector 74 answered 0, no port of type 3, callbacks for types 7 and 9 only; read in
+  IOMobileFramebuffer.framework 27.2 at 0x18451d784 and 0x22cc1eea8).  The driver now answers three entries
+  (`Presentation_time`, `Requested_presentation`, `Last_Fence_or_Event_Time`) and, at the first refresh after each swap,
+  tells the window server the swap's number and its times in the framework's shape (64-bit words: the mask of the entries,
+  the swap, a word an entry).  The callback that reaches (0x184307ab4) is the one caller of `Render::ImageQueue::did_display`,
+  which reports pictures shown ("IQDidPresent"): the player and the camera's sink let theirs go.  A second thing kept
+  Apple's pools from taking a buffer back: the port a pixel buffer pool makes of each of its buffers (its wiring assertion,
+  `IOSurfaceClientCreateMachPortWithOptions` with option 1) was counted a use, as every other port is, and a pool asks
+  `IOSurfaceIsInUse` before it takes a buffer back; that port is a hold and no use now.  Run 962: the film at 5.867 s,
+  10.167 s and 14.567 s in three pictures (176, 305 and 437: thirty a second), the pool's ten buffers going round where 82
+  surfaces were made before, the camera's preview moving, the queue's own log (CA_LOG_IMAGE_QUEUE_FRAMES, in the process
+  that owns the queue: mediaplaybackd) 456 pictures "used 1", and nothing crashed.  A diagnostic stays with it, behind
+  `surftrace_of=`: the user stack of whoever makes a port of a traced surface, and the process a port's last right dies in.
+  (The test page's HEVC film carries the tag `hev1`, which Safari does not play: it showed that it cannot before and
+  after.)
 - **The launcher waits for Android with the host's adb server kept honest (2026-12-24, run 959).**  After a run the tablet
   was up as a whole and the launcher said it was not: `adb devices` held it "offline" for minutes, after the tablet had been
   the loader, the firmware's fastboot and Android in one session; a new adb server sees it at once.  When the state is

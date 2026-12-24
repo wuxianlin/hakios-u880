@@ -11594,10 +11594,10 @@ index c2f0a17f83a4082b6a8bcb9b07841759a45b7370..7b17055ac5801d434e209ff8bd454464
 +
  #endif /* _IOKIT_MINIDRIVERS_H */
 diff --git a/drivers/iokit/MiniIOMobileFramebuffer.cpp b/drivers/iokit/MiniIOMobileFramebuffer.cpp
-index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b4572cd02a6 100644
+index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..0759780ef58d72ea1689441af9e5d19879c186a1 100644
 --- a/drivers/iokit/MiniIOMobileFramebuffer.cpp
 +++ b/drivers/iokit/MiniIOMobileFramebuffer.cpp
-@@ -54,6 +54,7 @@ enum {
+@@ -54,11 +54,13 @@ enum {
  	kFBMethodSwapWait               = 6,
  	kFBMethodGetID                  = 7,
  	kFBMethodGetDisplaySize         = 8,
@@ -11605,7 +11605,13 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	kFBMethodRequestPowerChange     = 12,
  	kFBMethodSwapSignal             = 20,
  	kFBMethodGetDigitalOutState     = 25,
-@@ -68,6 +69,7 @@ enum {
+ 	kFBMethodGetDotPitch            = 28,
+ 	kFBMethodGetDisplayArea         = 29,
++	kFBMethodSetFrameInfo           = 51,   /* in: the mask of the entries the client wants (Darwin 27's IOMobileFramebuffer) */
+ 	kFBMethodSwapCancel             = 52,
+ 	kFBMethodGetColorRemapMode      = 57,
+ 	kFBMethodNotifications          = 72,
+@@ -68,6 +70,7 @@ enum {
  	kFBMethodGetBlock               = 79,
  	kFBMethodSwapCancelAll          = 81,
  	kFBMethodGetProtectionOptions   = 82,
@@ -11613,7 +11619,48 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  };
  
  /* The swap request (IOMobileFramebufferSwapEnd): 0x46c bytes, of which we read these. */
-@@ -98,6 +100,16 @@ enum {
+@@ -84,7 +87,39 @@ enum {
+ #define SWAP_LAYERS             4
+ 
+ #define kFBNotifyVSync          5
+-#define kFBNotifyTypes          8
++#define kFBNotifyFrameInfo      3
++/*
++ * (2026-12-24: Safari's film stopped after 40 pictures and the Camera's preview stood)  The window server learns that a frame
++ * it swapped is on the glass from the display's FRAME INFORMATION, notification type 3: IOMobileFramebuffer.framework asks the
++ * connection which entries there are (kFBMethodSupportedFrameInfo), takes a run loop source for type 3 and gives its callback
++ * (QuartzCore 27.2 0x18451d784..0x18451d800); the callback (0x184307ab4) is where each frame's users are told it was shown --
++ * an image queue's pictures among them (Render::ImageQueue::did_display 0x1844467a4: "IQDidPresent"), which is the word a player
++ * (mediaplaybackd) waits for before it lets a picture go.  None of the entries were answered here, so the source was never
++ * taken (run 961: selector 74 answered 0, no port of type 3) and no picture was ever reported shown: 40 registered, none let go.
++ *
++ * What is sent, per refresh with a new swap in it, is what the framework's own FrameInfoNotifyFunc (0x22cc1eea8) takes apart:
++ * 64-bit words [the mask of the entries that follow (bit 31 clear: a word per value), the swap's number, one word per entry].
++ * It names the values by the entry's name (the answer to selector 74), takes the kernel's times on the continuous clock and
++ * moves them to mach_absolute_time itself (0x22cbe8dc0, 0x22cc1c840), and calls the client's callback
++ * (client, the swap's number, the dictionary, the argument it gave).  QuartzCore reads "Presentation_time",
++ * "Requested_presentation" and "Last_Fence_or_Event_Time" by name (0x184307b58..0x184307b80), finds its record of that swap by
++ * the number (0x18430ac10) and ends the frame there.  The names are the framework's own (0x268b4fd18: its table for a display
++ * without a display controller has Dither_CRC, Blend_CRC, Presentation_time, Requested_presentation, Performance_headroom).
++ */
++#define kFBFrameInfoEntries     3
++#define kFBFrameInfoNameSize    64
++static const char * const kFBFrameInfoNames[kFBFrameInfoEntries] = {
++	"Presentation_time", "Requested_presentation", "Last_Fence_or_Event_Time",
++};
++/*
++ * The notification types IOMobileFramebuffer.framework (27.2) numbers, by what its Enable/Disable wrappers pass to the
++ * connection: 0 hot plug, 1 power, 2 HDCP, 3 the dispatch queue's data queue (frame information), 4 CRC, 5 the refresh (vsync),
++ * 6 "need swap", 9 "the display controller asks to be reset", 0xb genlock error; IOMobileFramebufferGetRunLoopSource takes 0 to
++ * 0xb.  Eight were known here, so the window server's registration of type 9 was refused twice, without a word (run 954: selector
++ * 72 with {handler, the client, 9, 0} and "notification port for type 9"), and the report said "callbacks 0" as if nothing had
++ * been asked.  Kept, and what is still refused is said.
++ */
++#define kFBNotifyTypes          12
+ #define kFBRefreshHz            60                      /* matches the 60 Hz hardware scanout left by DisplayDxe; overridable via fb_hz */
+ 
+ #define FRAME_TIMES             64                      /* milliseconds told apart between two frames */
+@@ -98,6 +133,16 @@ enum {
  
  static uint64_t gFBLogged[2];           /* selectors already reported */
  static uint8_t  gFBCalls[128];          /* how many calls of each selector were traced */
@@ -11630,7 +11677,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  
  /*
   * The display user space is told about. The system carries the identity of an iPhone (the loader's
-@@ -122,6 +134,13 @@ static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBNotGiven);
+@@ -122,6 +167,13 @@ static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBNotGiven);
   */
  #define kFBDefaultScale         3
  static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
@@ -11644,7 +11691,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
  static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
  
-@@ -172,6 +191,25 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 0);
+@@ -172,6 +224,25 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 0);
   * frames took over 16.7 ms, the copy's memory traffic beside the GPU's. Off by default.
   */
  static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
@@ -11670,7 +11717,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  /*
   * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
   * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
-@@ -249,6 +287,22 @@ static TUNABLE(uint32_t, gFps, "fb_fps", 1);
+@@ -249,6 +320,22 @@ static TUNABLE(uint32_t, gFps, "fb_fps", 1);
  static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
  #define FLIP_BUFFERS            3
  #define FLIP_NONE               (~0u)
@@ -11693,7 +11740,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  #define SSPP_SRC0_ADDR          0x14
  #define CTL_FLUSH               0x18
  #define INTF_INTR_STATUS        0x1c4                   /* (DPU 7's interface interrupts, dpu_hw_interrupts.c: bit 0 an underrun) */
-@@ -283,6 +337,10 @@ extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_
+@@ -283,6 +370,10 @@ extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_
  extern "C" void hakios_mmio_watch(const char * name, uint32_t phys);
  extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" */
  #define CTL_INTF_FLUSH          0x110
@@ -11704,7 +11751,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
  class IOMobileFramebuffer;
  static IOMobileFramebuffer * gFlipping;         /* the one that flips, for hakios_display_quiesce() */
-@@ -557,6 +615,8 @@ public:
+@@ -557,6 +648,8 @@ public:
  	/* how the display is doing: frames and time spent drawing them here since fStatSince */
  	uint32_t        fStatFrames;
  	uint64_t        fStatSince, fStatDrawing;
@@ -11713,7 +11760,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	/* ... and how evenly: the time from each frame to the next, counted by the millisecond (the last count: longer) */
  	uint64_t        fLastFrame;
  	uint32_t        fFrameTimes[FRAME_TIMES + 1], fFramePauses, fFrameLongest;
-@@ -577,6 +637,13 @@ public:
+@@ -577,6 +670,13 @@ public:
  	uint32_t        fPipePhys, fCtlPhys, fIntfPhys, fIntfIndex;
  	IOBufferMemoryDescriptor * fFlipMemory[FLIP_BUFFERS];
  	uint32_t        fFlipBit;
@@ -11727,7 +11774,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	uint32_t        fStatFlips, fStatFlipsOver, fStatUnderruns, fFlipChecks, fStatFlushPending;
  	/* scanout (gScanout): the window server's surface on the panel, or flushed and not yet taken (each held, and its
  	 * shownReading up, so that no GPU work draws into it while the controller may fetch it); the pipe as the firmware left it,
-@@ -605,6 +672,13 @@ public:
+@@ -605,6 +705,13 @@ public:
  	bool            fRecWrapped;            /* (rec_ring) the memory has been full once: frames go over the oldest */
  
  	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
@@ -11741,7 +11788,19 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	void publishModes(void);
  	MiniIOSurface * defaultSurface(void);
  	void present(const uint8_t * swap);
-@@ -637,6 +711,7 @@ public:
+@@ -631,12 +738,19 @@ public:
+ 	uint32_t *      fHelperBlend[7];
+ 	/* the panel's readout this frame is written for (0: no model, write at once), and how far ahead */
+ 	uint64_t        fScanTarget, fScanLastTarget;
++	/* The frame last put on the panel (show(): after the flip): its swap's number, when, and how many since the user client
++	 * told the window server of them -- for the frame information (kFBNotifyFrameInfo).  One writer (the presenter), one
++	 * reader (the user client's refresh): the count is read before and cleared after, so a frame that comes between is told next. */
++	uint32_t        fInfoSwapID;
++	uint64_t        fInfoShown;
++	volatile SInt32 fInfoPending;
+ 	uint64_t        fScanLead;
+ 	volatile uint32_t fScanLate;            /* bands of the frame written too late for their readout */
+ 	uint32_t        fScanCleanFrames, fStatScanLate, fStatScanFrames;
  	void scanCalibrate(void);
  	void record(MiniIOSurface * s);
  	void flipStart(void);
@@ -11749,7 +11808,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	unsigned flipBack(void);
  	void flipSettle(void);
  	void flipShow(unsigned buffer);
-@@ -976,6 +1051,50 @@ mapPhysical(uint64_t phys, uint64_t length, IOOptionBits cache)
+@@ -976,6 +1090,50 @@ mapPhysical(uint64_t phys, uint64_t length, IOOptionBits cache)
  	return map != NULL ? (void *) map->getVirtualAddress() : NULL;     /* (the map is kept: never released) */
  }
  
@@ -11800,7 +11859,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  /*
   * Flipping's buffers and registers (gFlip), once the panel's geometry is known. Off -- frames written into the one buffer
   * as before -- unless the board names the pipe, the control path and the reservation, and the pipe is seen fetching the
-@@ -1047,11 +1166,20 @@ IOMobileFramebuffer::flipStart(void)
+@@ -1047,11 +1205,20 @@ IOMobileFramebuffer::flipStart(void)
  	 * each and below 4 GB, for the pipe's 32-bit address; whether the display controller may fetch from it is seen at the
  	 * first flips: an underrun at the interface, and flipping is undone, the firmware's buffer shown again.)
  	 */
@@ -11825,7 +11884,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		if (fFlipVirt[i] == NULL || fFlipPhys[i] == 0 || fFlipPhys[i] + frame > 0x100000000ULL) {
  			IOLog("MiniIOMobileFramebuffer: flipping: no %zu KB in one piece below 4 GB for buffer %u (%#llx)%s\n", frame >> 10, i,
  			    (unsigned long long) fFlipPhys[i], scanSlots != 0 ? ": the window server's frames shown as they are, and the firmware's "
-@@ -1096,6 +1224,8 @@ IOMobileFramebuffer::flipStart(void)
+@@ -1096,6 +1263,8 @@ IOMobileFramebuffer::flipStart(void)
  		    "%#x, scaler %#x\n", fPipeSaved[0], fPipeSaved[1], fPipeSaved[2], fPipeSaved[3], fPipeSaved[4], fPipeSaved[5], fPipeSaved[12]);
  	}
  	fScanoutOK = scanSlots != 0;
@@ -11834,7 +11893,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through the pipe at %#x (its flush bit "
  	    "%u in the control path at %#x)\n", count, frame >> 10, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1],
  	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), board->display.scanout_pipe, fFlipBit, board->display.ctl0);
-@@ -1193,7 +1323,7 @@ IOMobileFramebuffer::flipSettle(void)
+@@ -1193,7 +1362,7 @@ IOMobileFramebuffer::flipSettle(void)
  
  		for (uint32_t waited = 0; waited < 250 && !taken; waited++) {          /* (25 ms: three refreshes) */
  			hakios_mmio_watch("ctl0 CTL_FLUSH (flipSettle)", fCtlPhys + CTL_FLUSH);
@@ -11843,7 +11902,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  			hakios_mmio_watch(NULL, 0);
  			if (!taken) {
  				delay_for_interval(100, NSEC_PER_USEC);
-@@ -1222,8 +1352,11 @@ IOMobileFramebuffer::flipSettle(void)
+@@ -1222,8 +1391,11 @@ IOMobileFramebuffer::flipSettle(void)
  			    "again\n", fFlipChecks, fFrontSurface != NULL ? "the window server's surface" : "a buffer of this driver's");
  			pipeUnscaled();
  			fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[0];
@@ -11856,7 +11915,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  			fBase = fFlipVirt[0];
  			fFlipCount = 0;
  			loader_screen_shown(0);
-@@ -1250,7 +1383,7 @@ IOMobileFramebuffer::flipBack(void)
+@@ -1250,7 +1422,7 @@ IOMobileFramebuffer::flipBack(void)
  /* the new address into the pipe and its flush: the pipe's bit and the interface's (a video interface takes the flush at
   * its frame start: dpu_encoder_phys_vid flushes its interface with every frame, CTL_INTF_FLUSH first, then CTL_FLUSH) */
  static inline void
@@ -11865,7 +11924,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
      uint32_t intf)
  {
  	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
-@@ -1259,17 +1392,153 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
+@@ -1259,17 +1431,153 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
  	hakios_mmio_watch("ctl0 CTL_INTF_FLUSH", ctlPhys + CTL_INTF_FLUSH);
  	ctl[CTL_INTF_FLUSH / 4] = 1u << intf;
  	hakios_mmio_watch("ctl0 CTL_FLUSH", ctlPhys + CTL_FLUSH);
@@ -12021,7 +12080,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	fPending = buffer;
  	fPendingSurface = NULL;
  	fStatFlips++;
-@@ -1288,7 +1557,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
+@@ -1288,7 +1596,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
  	}
  	OSIncrementAtomic((volatile SInt32 *) &held->shownReading);
  	pipeScaled(held);
@@ -12030,7 +12089,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	fPending = FLIP_NONE;
  	fPendingSurface = held;
  	fStatFlips++;
-@@ -1878,7 +2147,9 @@ IOMobileFramebuffer::drawYUV(MiniIOSurface * s, const int32_t * src, const int32
+@@ -1878,7 +2186,9 @@ IOMobileFramebuffer::drawYUV(MiniIOSurface * s, const int32_t * src, const int32
  {
  	const struct minisurf_plane * luma = &s->planes[0], * chroma = &s->planes[1];
  	const uint8_t * base = s->pixels();
@@ -12041,7 +12100,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	int32_t sx = src[0], sy = src[1], sw = src[2], sh = src[3];
  	int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
  	int32_t px0, py0, px1, py1;
-@@ -2227,7 +2498,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2227,7 +2537,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  {
  	hakios_cpufreq_hint();                  /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
  	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
@@ -12050,7 +12109,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	uint32_t layers = 0;
  	MiniIOSurface * recorded = NULL;
  	bool report;
-@@ -2423,7 +2694,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2423,7 +2733,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  			whole = whole || (dst[0] <= 0 && dst[1] <= 0 && dst[2] >= (int32_t) fWidth && dst[3] >= (int32_t) fHeight) ||
  			    (dst[2] <= 0 || dst[3] <= 0);
  		}
@@ -12062,7 +12121,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  			IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
  			    (vm_size_t) fPanelHeight * fRowBytes, 64);
  
-@@ -2435,7 +2709,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2435,7 +2748,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  				    (unsigned) (((size_t) fPanelHeight * fRowBytes) >> 10));
  			}
  		}
@@ -12071,7 +12130,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  			fComposing = true;
  			fBackBuffer = fComposeBuffer;
  			if (!whole) {
-@@ -2560,6 +2834,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2560,6 +2873,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  	if (scanned == NULL) {
  		copyBackBuffer();
  	}
@@ -12079,7 +12138,18 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	if (fComposing) {
  		fBackBuffer = NULL;
  		fComposing = false;
-@@ -2612,25 +2887,34 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2569,6 +2883,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ 	} else if (flipTo != FLIP_NONE) {
+ 		flipShow(flipTo);
+ 	}
++	/* the swap is on the panel from the readout that begins after this (the frame information tells the window server then) */
++	fInfoSwapID = swapWord(swap, SWAP_ID);
++	fInfoShown = mach_absolute_time();
++	OSIncrementAtomic(&fInfoPending);
+ 	if (fScanTarget != 0) {
+ 		uint64_t up = usToAbs(500), down = usToAbs(100), floor = usToAbs(1000), ceiling = usToAbs(8000);
+ 
+@@ -2612,25 +2930,34 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  	/* every five seconds in which something was drawn: how many frames, and what each cost here */
  	fStatFrames++;
  	fStatDrawing += mach_absolute_time() - began;
@@ -12116,7 +12186,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		if (fFlipCount != 0) {
  			IOLog("MiniIOMobileFramebuffer: flipping: %u frames shown by address, %u of them the window server's surfaces as they are "
  			    "(scanout); %u flushes not taken in 25 ms; %u underruns\n", fStatFlips, fStatScanned, fStatFlushLate, fStatUnderruns);
-@@ -2673,6 +2957,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2673,6 +3000,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  
  			/* (CoreAnimation has made itself a new surface for every frame: see "the frames' surfaces" above) */
  			MiniIOSurfaceCost(&made, &making, &freed, &freeing, &again);
@@ -12124,7 +12194,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  			IOLog("MiniIOMobileFramebuffer: the frames came in surfaces %u, %u, %u, %u, %u and on, none twice; in that time "
  			    "%u surfaces of all kinds were made, in %llu us each (%u of them of memory kept from one before), and %u "
  			    "freed, in %llu us each\n", fStatSurfaces[0], fStatSurfaces[1], fStatSurfaces[2], fStatSurfaces[3],
-@@ -2691,6 +2976,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+@@ -2691,6 +3019,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
  		}
  		fStatFrames = 0;
  		fStatDrawing = 0;
@@ -12132,7 +12202,23 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		fStatSince = 0;
  	}
  	IOLockUnlock(fLock);
-@@ -2726,6 +3012,7 @@ public:
+@@ -2712,11 +3041,15 @@ class IOMobileFramebufferUserClient : public IOUserClient
+ 	uint64_t                fVSyncCount;
+ 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
+ 	bool                    fVSyncRunning;
++	uint32_t                fFrameInfoWanted;       /* the mask the client asked of the entries (kFBMethodSetFrameInfo) */
++	uint32_t                fFrameInfoSaid;         /* the first frame informations, said */
+ 	bool                    fClosed;
+ 
+ 	static void vsyncFired(thread_call_param_t self, thread_call_param_t unused);
+ 	void vsync(void);
+ 	void armVSync(void);
++	bool refreshWanted(void);
++	void frameInfo(uint64_t shown);
+ 
+ public:
+ 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
+@@ -2726,6 +3059,7 @@ public:
  	virtual IOReturn registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;
  	virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments * args,
  	    IOExternalMethodDispatch * dispatch, OSObject * target, void * reference) APPLE_KEXT_OVERRIDE;
@@ -12140,15 +12226,153 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  private:
  	IOReturn method(uint32_t selector, IOExternalMethodArguments * args);
  };
-@@ -2887,6 +3174,7 @@ IOMobileFramebufferUserClient::vsync(void)
+@@ -2811,14 +3145,15 @@ IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32
+ {
+ 	mach_port_t old;
+ 
+-	IOLog("MiniIOMobileFramebuffer: notification port for type %u\n", (unsigned) type);
++	IOLog("MiniIOMobileFramebuffer: notification port for type %u%s\n", (unsigned) type,
++	    type >= kFBNotifyTypes ? ": REFUSED (the types are 0 to 0xb)" : "");
+ 	if (type >= kFBNotifyTypes) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	IOLockLock(fLock);
+ 	old = fPorts[type];
+ 	fPorts[type] = port;
+-	if (type == kFBNotifyVSync && port != NULL && fCallbacks[type] != 0 && !fVSyncRunning && !fClosed) {
++	if (port != NULL && fCallbacks[type] != 0 && (type == kFBNotifyVSync || type == kFBNotifyFrameInfo) && !fVSyncRunning && !fClosed) {
+ 		/* (the refreshes asked for before there was a port to send them to stopped at the first: started again) */
+ 		fVSyncRunning = true;
+ 		armVSync();
+@@ -2869,9 +3204,26 @@ IOMobileFramebufferUserClient::armVSync(void)
+ 	thread_call_enter_delayed(fVSyncCall, fVSyncTime);
+ }
+ 
++/*
++ * Whether anybody is told of a refresh: the client of type 5 (the refresh itself) or of type 3 (the frame information, which
++ * goes with the refresh that shows the frame).  With the lock held.
++ */
++bool
++IOMobileFramebufferUserClient::refreshWanted(void)
++{
++	if (fClosed) {
++		return false;
++	}
++	return (fCallbacks[kFBNotifyVSync] != 0 && fPorts[kFBNotifyVSync] != NULL) ||
++	    (fCallbacks[kFBNotifyFrameInfo] != 0 && fPorts[kFBNotifyFrameInfo] != NULL);
++}
++
+ /*
+  * One refresh: tell the client, which gets three 64-bit numbers as six 32-bit halves --
+  * the time of this refresh, the same again (the time it was presented), and a counter.
++ * And, for each swap made since the last refresh (the last of them: QuartzCore ends every frame up to the one it is told of,
++ * 0x18430ac10), the frame information: the mask of the entries, the swap's number, and the three times -- the readout that
++ * begins now, which is the first to show it.  Both sent with the lock held, as below.
+  */
+ void
+ IOMobileFramebufferUserClient::vsync(void)
+@@ -2879,29 +3231,40 @@ IOMobileFramebufferUserClient::vsync(void)
+ 	OSAsyncReference64 ref;
+ 	io_user_reference_t args[6];
+ 	uint64_t now;
+-	bool send = false;
++	bool send = false, wanted, vsyncArmed, stopped = false;
+ 
+ 	IOLockLock(fLock);
+ 	now = fVSyncTime;
+-	if (fClosed || fCallbacks[kFBNotifyVSync] == 0 || fPorts[kFBNotifyVSync] == NULL) {
++	wanted = refreshWanted();
++	vsyncArmed = wanted && fCallbacks[kFBNotifyVSync] != 0 && fPorts[kFBNotifyVSync] != NULL;
++	if (!wanted) {
  		fVSyncRunning = false;
++		stopped = true;
  	} else {
- 		fVSyncCount++;
-+	__sync_fetch_and_add(&gVSyncTold, 1);
- 		setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
- 		args[0] = (uint32_t) now;
- 		args[1] = now >> 32;
-@@ -2948,6 +3236,23 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+-		fVSyncCount++;
+-		setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
+-		args[0] = (uint32_t) now;
+-		args[1] = now >> 32;
+-		args[2] = (uint32_t) now;
+-		args[3] = now >> 32;
+-		args[4] = (uint32_t) fVSyncCount;
+-		args[5] = fVSyncCount >> 32;
+-		send = true;
++		if (vsyncArmed) {
++			fVSyncCount++;
++			__sync_fetch_and_add(&gVSyncTold, 1);
++			setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
++			args[0] = (uint32_t) now;
++			args[1] = now >> 32;
++			args[2] = (uint32_t) now;
++			args[3] = now >> 32;
++			args[4] = (uint32_t) fVSyncCount;
++			args[5] = fVSyncCount >> 32;
++			send = true;
++		}
++		if (fCallbacks[kFBNotifyFrameInfo] != 0 && fPorts[kFBNotifyFrameInfo] != NULL) {
++			frameInfo(now);
++		}
+ 		armVSync();
+ 		/*
+ 		 * sent with the lock held: registerNotificationPort() swaps the port under it and lets the old one go after, and
+ 		 * a send after the lock was let go could be to a port freed meanwhile. (The send drops rather than waits: it does
+ 		 * not hold the lock for long.)
+ 		 */
+-		sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
++		if (send) {
++			sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
++		}
+ 	}
+ 	IOLockUnlock(fLock);
+ 	if (send) {
+@@ -2912,11 +3275,46 @@ IOMobileFramebufferUserClient::vsync(void)
+ 			/* tl: y COUNT due DUE late US: a refresh told to the window server over a millisecond late */
+ 			hakios_tl("tl: y %llu due %llu late %llu\n", fVSyncCount, micros(now), late / NSEC_PER_USEC);
+ 		}
+-	} else if (gTouchLat) {
++	} else if (stopped && gTouchLat) {
+ 		hakios_tl("tl: Y off at %llu\n", micros(mach_absolute_time()));
+ 	}
+ }
+ 
++/*
++ * The frame information of the swaps made before this refresh (SHOWN = the readout that begins now), if any: with the lock held.
++ */
++void
++IOMobileFramebufferUserClient::frameInfo(uint64_t shown)
++{
++	OSAsyncReference64 ref;
++	io_user_reference_t args[2 + kFBFrameInfoEntries];
++	uint64_t continuous, absolute;
++	SInt32 pending;
++	uint32_t id;
++
++	pending = fOwner->fInfoPending;
++	if (pending == 0 || fOwner->fInfoShown > shown) {
++		return;                         /* none, or made in the readout that is going: the next one shows it */
++	}
++	id = fOwner->fInfoSwapID;
++	setAsyncReference64(ref, fPorts[kFBNotifyFrameInfo], fCallbacks[kFBNotifyFrameInfo], fRefcons[kFBNotifyFrameInfo], fTask);
++	continuous = mach_continuous_time();
++	absolute = mach_absolute_time();
++	args[0] = (1u << kFBFrameInfoEntries) - 1;      /* every entry: the client's callback takes what it reads by name */
++	args[1] = id;
++	for (unsigned i = 0; i < kFBFrameInfoEntries; i++) {
++		/* the framework moves a time it is given on the continuous clock to mach_absolute_time's (0x22cbe8dc0) */
++		args[2 + i] = continuous - (absolute - shown);
++	}
++	sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 2 + kFBFrameInfoEntries, kIOUserNotifyOptionCanDrop);
++	OSAddAtomic(-pending, &fOwner->fInfoPending);
++	if (fFrameInfoSaid < 8) {
++		fFrameInfoSaid++;
++		IOLog("MiniIOMobileFramebuffer: the frame information of swap %u told (its readout began %llu us ago; wanted 0x%x)\n", id,
++		    micros(mach_absolute_time() - shown), fFrameInfoWanted);
++	}
++}
++
+ /*
+  * A call made asynchronously hands over a send right to its wake port, which is the driver's once the call succeeds
+  * (MIG takes it back only on an error). None of these calls keeps it -- the answers go to the notification ports -- so it
+@@ -2948,6 +3346,23 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  	return result;
  }
  
@@ -12172,7 +12396,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  IOReturn
  IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArguments * args)
  {
-@@ -2960,14 +3265,14 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
+@@ -2960,14 +3375,14 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
  
  		gFBCalls[selector]++;
  		proc_selfname(procname, sizeof(procname));
@@ -12193,7 +12417,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	}
  
  	switch (selector) {
-@@ -2988,11 +3293,27 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
+@@ -2988,11 +3403,27 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
  		args->scalarOutputCount = 1;
  		return kIOReturnSuccess;
  
@@ -12222,7 +12446,29 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		args->scalarOutputCount = 1;
  		return kIOReturnSuccess;
  
-@@ -3057,6 +3378,10 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
+@@ -3051,30 +3482,76 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
+ 		return kIOReturnSuccess;
+ 
+ 	case kFBMethodNotifications:                    /* in: callback (0 = off), its argument, type, 0 */
+-		if (args->scalarInputCount < 3 || in[2] >= kFBNotifyTypes) {
++		if (args->scalarInputCount < 3) {
++			return kIOReturnBadArgument;
++		}
++		if (in[2] >= kFBNotifyTypes) {
++			/* (said, each type once: run 954's log had this refusal and no word of it) */
++			static uint32_t refused[2];
++
++			if (in[2] < 64 && !(refused[in[2] / 32] & (1u << (in[2] % 32)))) {
++				char procname[32] = "?";
++
++				refused[in[2] / 32] |= 1u << (in[2] % 32);
++				proc_selfname(procname, sizeof(procname));
++				IOLog("MiniIOMobileFramebuffer: %s[%d] asks a notification of type %llu (callback %#llx, its argument %#llx): "
++				    "REFUSED, the types are 0 to 0xb\n", procname, proc_selfpid(), (unsigned long long) in[2],
++				    (unsigned long long) in[0], (unsigned long long) in[1]);
++			}
+ 			return kIOReturnBadArgument;
+ 		}
  		IOLockLock(fLock);
  		fCallbacks[in[2]] = in[0];
  		fRefcons[in[2]] = in[1];
@@ -12233,7 +12479,57 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		if (in[2] == kFBNotifyVSync && gTouchLat) {
  			hakios_tl("tl: Y %s at %llu\n", in[0] != 0 ? (fVSyncRunning ? "on-running" : "on") : "asked-off",
  			    micros(mach_absolute_time()));
-@@ -3179,9 +3504,31 @@ publishDisplayNode(void)
+ 		}
+-		if (in[2] == kFBNotifyVSync && in[0] != 0 && !fVSyncRunning && !fClosed) {
++		if ((in[2] == kFBNotifyVSync || in[2] == kFBNotifyFrameInfo) && in[0] != 0 && fPorts[in[2]] != NULL && !fVSyncRunning && !fClosed) {
+ 			fVSyncRunning = true;
+ 			armVSync();
+ 		}
+ 		IOLockUnlock(fLock);
+ 		return kIOReturnSuccess;
+ 
+-	case kFBMethodSupportedFrameInfo:               /* in: type; out: how many, and their tags: none */
+-		if (args->scalarOutputCount >= 1) {
+-			out[0] = 0;
+-			args->scalarOutputCount = 1;
++	case kFBMethodSetFrameInfo:                     /* in: the mask of the entries wanted */
++		if (args->scalarInputCount >= 1) {
++			fFrameInfoWanted = (uint32_t) in[0];
++		}
++		return kIOReturnSuccess;
++
++	case kFBMethodSupportedFrameInfo:               /* in: the entry asked of; out: how many entries there are, 0 (the entries
++	                                                 * come as messages on the port, not from a data queue), and its name */
++		if (args->scalarOutputCount >= 2) {
++			out[0] = kFBFrameInfoEntries;
++			out[1] = 0;
++			args->scalarOutputCount = 2;
+ 		}
+ 		if (args->structureOutput != NULL) {
+ 			bzero(args->structureOutput, args->structureOutputSize);
++			if (args->scalarInputCount >= 1 && in[0] < kFBFrameInfoEntries) {
++				size_t n = strlcpy((char *) args->structureOutput, kFBFrameInfoNames[in[0]], args->structureOutputSize);
++
++				if (n >= kFBFrameInfoNameSize) {
++					/* the framework keeps 0x40 bytes of a name (0x22cc19bf4..0x22cc19c08): one byte longer is cut there the same */
++					((char *) args->structureOutput)[kFBFrameInfoNameSize - 1] = 0;
++				}
++			}
++		}
++		{
++			static unsigned asked;
++
++			if (asked++ < kFBFrameInfoEntries + 1) {
++				char procname[32] = "?";
++
++				proc_selfname(procname, sizeof(procname));
++				IOLog("MiniIOMobileFramebuffer: %s[%d] asks the frame information's entry %llu: %u entries, told as messages\n",
++				    procname, proc_selfpid(), args->scalarInputCount > 0 ? in[0] : 0, (unsigned) kFBFrameInfoEntries);
++			}
+ 		}
+ 		return kIOReturnSuccess;
+ 
+@@ -3179,9 +3656,31 @@ publishDisplayNode(void)
  /* Metal's step 2 reads exactly these two, in this order, off this service (docs/metal.md 1). */
  #define kAcceleratorPluginNameKey      "MetalPluginName"
  #define kAcceleratorPluginClassNameKey "MetalPluginClassName"
@@ -12266,7 +12562,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  
  static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
  
-@@ -3224,10 +3571,11 @@ OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+@@ -3224,10 +3723,11 @@ OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
   *
   * Everything else is refused, and refused whole, before anything is set: every process on the
   * machine can reach this method and the only thing it exists for is this one switch. That goes for
@@ -12282,7 +12578,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
   */
  IOReturn
  IOAcceleratorES::setProperties(OSObject * properties)
-@@ -3272,14 +3620,54 @@ IOAcceleratorES::setProperties(OSObject * properties)
+@@ -3272,14 +3772,54 @@ IOAcceleratorES::setProperties(OSObject * properties)
  			keys->release();
  			return kIOReturnBadArgument;
  		}
@@ -12341,7 +12637,7 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  	keys->reset();
  	while ((next = keys->getNextObject()) != NULL) {
  		const OSSymbol * key = OSDynamicCast(OSSymbol, next);
-@@ -3312,11 +3700,26 @@ publishAccelerator(IOService * provider)
+@@ -3312,11 +3852,26 @@ publishAccelerator(IOService * provider)
  		accelerator->setName("sgx");
  		/* (before registerService: whoever finds the service finds it with them) */
  		if (gAcceleratorTakesProperties) {
@@ -12373,10 +12669,18 @@ index 71ff88f87f6c2ed09a5117c0b3be7bb042443c46..2e51b00edaf2d7448d1d94f2e1081b45
  		accelerator->registerService();
  	}
 diff --git a/drivers/iokit/MiniIOSurface.cpp b/drivers/iokit/MiniIOSurface.cpp
-index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a78b1b5738 100644
+index 2c882e7032f889578df1451c86fa13a1381f7364..c293ba9c78a38d922971ef199c623ac0c4f70780 100644
 --- a/drivers/iokit/MiniIOSurface.cpp
 +++ b/drivers/iokit/MiniIOSurface.cpp
-@@ -56,6 +56,11 @@ enum {
+@@ -28,6 +28,7 @@
+ #include <libkern/c++/OSString.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <kern/thread_call.h>
++#include <kern/backtrace.h>                  /* backtrace_user: the maker of a port, by its stack (a diagnostic) */
+ #include <sys/systm.h>
+ #include <sys/proc.h>
+ #include <sys/sysctl.h>
+@@ -56,6 +57,11 @@ enum {
  	kSurfaceMethodRemoveValue       = 11,
  	kSurfaceMethodBindAccel         = 12,
  	kSurfaceMethodInit              = 13,
@@ -12388,7 +12692,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	kSurfaceMethodLog               = 19,
  	kSurfaceMethodSetPurgeable      = 20,
  	kSurfaceMethodSetOwnership      = 21,
-@@ -73,6 +78,9 @@ enum {
+@@ -73,6 +79,9 @@ enum {
  	kSurfaceMethodEventRemoveListener = 41, /* in the listener */
  	kSurfaceMethodDetachModeCode    = 43,
  	kSurfaceMethodSetOwnershipIdentity = 44,
@@ -12398,7 +12702,15 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	kSurfaceMethodSetCoreVideoBridgedKeys = 54,     /* in: 12 bytes, then the keys as a binary-serialized array */
  	kSurfaceMethodQueryTransactionList = 58,        /* in: surface, the list's address, its room, 2 more; out: 3 counts */
  };
-@@ -132,12 +140,31 @@ static uint64_t         gSurfaceLogged[2];                      /* selectors alr
+@@ -124,6 +133,7 @@ static uint32_t         gSurfaceNext = 1;
+ extern "C" uint64_t     hakios_gpu_trim_all(void);     /* (BoardGPU.cpp) */
+ static uint32_t         gSurfaceCount;
+ static uint64_t         gSurfaceBytes;
++static uint32_t         gNoMemory;             /* the surfaces that could not get their memory, the run long */
+ static uint32_t         gSurfaceUnheld;         /* surfaces around client memory that could not be made (said a few times) */
+ /* what making surfaces and taking them away has cost since it was last asked (MiniIOSurfaceCost()) */
+ static uint64_t         gSurfaceMaking, gSurfaceFreeing;
+@@ -132,12 +142,31 @@ static uint64_t         gSurfaceLogged[2];                      /* selectors alr
  /* Boot-arg surftrace=N: log the first N surfaces created (default 24). */
  static TUNABLE(uint32_t, gSurfaceTrace, "surftrace", 24);
  static uint32_t         gSurfaceTraced;                         /* (a tunable is read-only after boot) */
@@ -12431,7 +12743,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  
  extern "C" void loader_log_line(const char *line);
  
-@@ -157,6 +184,24 @@ traceLine(const char * format, ...)
+@@ -157,6 +186,24 @@ traceLine(const char * format, ...)
  	IOLog("%s", line);
  }
  
@@ -12456,7 +12768,24 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
  OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
-@@ -1039,6 +1084,37 @@ surfaceUnhold(MiniIOSurface * s)
+@@ -893,8 +940,14 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
+ 		s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc));
+ 	}
+ 	if (s->memory == NULL) {
+-		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
+-		    gSurfaceBytes >> 20);
++		/*
++		 * (said of the first failure and then of one in 128: the camera's preview, whose frames never come back, made
++		 * two lines a frame here -- a run's whole log in twenty seconds, 2026-12-24, runs 958 and 959)
++		 */
++		if (gNoMemory++ % 128 == 0) {
++			IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use%s)\n", alloc, gSurfaceCount,
++			    gSurfaceBytes >> 20, gNoMemory == 1 ? "" : "; one failure in 128 said");
++		}
+ 		s->release();
+ 		*error = kIOReturnNoMemory;
+ 		return NULL;
+@@ -1039,6 +1092,37 @@ surfaceUnhold(MiniIOSurface * s)
  	s->release();
  }
  
@@ -12494,7 +12823,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  MiniIOSurface *
  MiniIOSurfaceCopy(uint32_t sid)
  {
-@@ -1117,8 +1193,7 @@ MiniIOSurfaceVolatile(uint32_t * idle, uint64_t * idleBytes, uint32_t * marked,
+@@ -1117,8 +1201,7 @@ MiniIOSurfaceVolatile(uint32_t * idle, uint64_t * idleBytes, uint32_t * marked,
  		}
  		(*marked)++;
  		*markedBytes += s->info.allocSize;
@@ -12504,7 +12833,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  			(*idle)++;
  			*idleBytes += s->info.allocSize;
  		}
-@@ -1217,7 +1292,7 @@ struct mini_event_wait {
+@@ -1217,7 +1300,7 @@ struct mini_event_wait {
  static IOLock * gEventLock;
  static struct mini_event_wait gEventWaits[MINI_EVENT_WAITS];
  static uint64_t gEventIds;
@@ -12513,17 +12842,18 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  class IOSurfaceSendRight : public OSObject
  {
  	OSDeclareDefaultStructors(IOSurfaceSendRight);
-@@ -1225,7 +1300,8 @@ class IOSurfaceSendRight : public OSObject
+@@ -1225,7 +1308,9 @@ class IOSurfaceSendRight : public OSObject
  public:
  	MiniIOSurface * surface;
  	struct mini_event_data * ev;            /* an IOSurfaceSharedEvent's, not a surface's */
 -
++	bool uncounted;                         /* a pool's wiring assertion (IOSurfaceClientCreateMachPortWithOptions, option 1): a hold, not a use */
 +	/* A memory pool's right (23G90's selector 46) is neither: ev holds the pool's id with its lowest bit set -- an event's is a
 +	 * pointer, 8 bytes aligned. Not a class of its own: one more kalloc type of this size was one too many once (above). */
  	virtual bool
  	init(void) APPLE_KEXT_OVERRIDE
  	{
-@@ -1236,23 +1312,9 @@ public:
+@@ -1236,23 +1321,9 @@ public:
  
  OSDefineMetaClassAndStructors(IOSurfaceSendRight, OSObject);
  
@@ -12550,7 +12880,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
-@@ -1289,6 +1351,7 @@ MiniIOSurfaceStart(IOService * provider)
+@@ -1289,6 +1360,7 @@ MiniIOSurfaceStart(IOService * provider)
  	if (!PE_parse_boot_arg_str("surftrace_of", gSurfaceTraceOf, sizeof(gSurfaceTraceOf))) {
  		gSurfaceTraceOf[0] = 0;
  	}
@@ -12558,7 +12888,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	gSurfaceClearing = thread_call_allocate(surfaceMemoryClear, NULL);
  	root = OSTypeAlloc(IOCoreSurfaceRoot);
  	if (root == NULL || !root->init() || !root->attach(provider)) {
-@@ -1352,6 +1415,15 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1352,6 +1424,15 @@ class IOSurfaceRootUserClient : public IOUserClient
  		mach_port_t             port;
  	}                               fListeners[16];
  	OSArray *                       fEventMaps;     /* the event pages mapped into the task */
@@ -12574,7 +12904,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  
  	struct minisurf_client_ref * findRef(uint32_t sid, bool detached);
  	struct minisurf_client_ref * addRef(MiniIOSurface * surface);
-@@ -1369,7 +1441,8 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1369,7 +1450,8 @@ class IOSurfaceRootUserClient : public IOUserClient
  	IOReturn methodCopyValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize);
  	IOReturn methodRemoveValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize);
  	IOReturn methodSetBulkAttachments(const uint8_t * in, size_t inSize);
@@ -12584,7 +12914,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	IOReturn trapIncrementUseCount(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
  	IOReturn trapDecrementUseCount(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
  	IOReturn trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
-@@ -1392,8 +1465,15 @@ class IOSurfaceRootUserClient : public IOUserClient
+@@ -1392,8 +1474,15 @@ class IOSurfaceRootUserClient : public IOUserClient
  	IOReturn methodEventRemoveListener(IOExternalMethodArguments * args);
  	void forgetEventWaits(void);
  	static void eventTell(MiniSharedEvent * event, uint64_t value);
@@ -12600,10 +12930,12 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  
  public:
  	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
-@@ -1404,10 +1484,37 @@ public:
+@@ -1403,11 +1492,38 @@ public:
+ 	virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments * args,
  	    IOExternalMethodDispatch * dispatch, OSObject * target, void * reference) APPLE_KEXT_OVERRIDE;
  	virtual IOExternalTrap * getTargetAndTrapForIndex(IOService ** targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
- 	static mach_port_name_t makeSendRight(task_t task, MiniIOSurface * surface);
+-	static mach_port_name_t makeSendRight(task_t task, MiniIOSurface * surface);
++	static mach_port_name_t makeSendRight(task_t task, MiniIOSurface * surface, bool counted);
 +	/* (2026-12-12, MiniM2Scaler.cpp) an event of any task, by the name the task has for it: waited for, signalled */
 +	static MiniSharedEvent * eventInTask(task_t task, mach_port_name_t name);
 +	static IOReturn waitSharedEventInTask(task_t task, mach_port_name_t name, uint64_t target, uint64_t milliseconds);
@@ -12638,7 +12970,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  bool
  IOSurfaceRootUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
  {
-@@ -1451,22 +1558,35 @@ IOSurfaceRootUserClient::start(IOService * provider)
+@@ -1451,22 +1567,35 @@ IOSurfaceRootUserClient::start(IOService * provider)
  	for (unsigned i = 0; i < kSurfaceTrapCount; i++) {
  		fTraps[i].object = this;
  	}
@@ -12674,7 +13006,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	if (!isInactive()) {
  		terminate();
  	}
-@@ -1476,13 +1596,21 @@ IOSurfaceRootUserClient::clientClose(void)
+@@ -1476,13 +1605,21 @@ IOSurfaceRootUserClient::clientClose(void)
  void
  IOSurfaceRootUserClient::free(void)
  {
@@ -12696,7 +13028,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  		}
  		IODelete(fRefs, struct minisurf_client_ref, fRefCapacity);
  		fRefs = NULL;
-@@ -1496,7 +1624,223 @@ IOSurfaceRootUserClient::free(void)
+@@ -1496,7 +1633,223 @@ IOSurfaceRootUserClient::free(void)
  	IOUserClient::free();
  }
  
@@ -12920,7 +13252,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  struct minisurf_client_ref *
  IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
  {
-@@ -1508,6 +1852,20 @@ IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
+@@ -1508,6 +1861,20 @@ IOSurfaceRootUserClient::findRef(uint32_t sid, bool detached)
  	return NULL;
  }
  
@@ -12941,7 +13273,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  struct minisurf_client_ref *
  IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
  {
-@@ -1541,6 +1899,7 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
+@@ -1541,6 +1908,7 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
  		ref->pixelMap = surface->client->createMappingInTask(fTask, 0, kIOMapAnywhere);
  	}
  	surfaceHold(surface);
@@ -12949,7 +13281,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	return ref;
  }
  
-@@ -1554,14 +1913,27 @@ IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
+@@ -1554,14 +1922,27 @@ IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
  		s->writers -= ref->writers;
  		IOLockUnlock(s->snapshotLock);
  	}
@@ -12978,7 +13310,22 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  }
  
  static uint32_t
-@@ -1781,7 +2153,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1769,9 +2150,11 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+ 	s = surfaceCreate(props, &ret);
+ 	made_at = mach_absolute_time() - made_at;
+ 	if (s == NULL) {
+-		IOLog("MiniIOSurface: create failed 0x%x: %ux%u format 0x%x alloc %u\n", ret,
+-		    dictNumber(props, "IOSurfaceWidth", 0), dictNumber(props, "IOSurfaceHeight", 0),
+-		    dictNumber(props, "IOSurfacePixelFormat", 0), dictNumber(props, "IOSurfaceAllocSize", 0));
++		if (ret != kIOReturnNoMemory || (gNoMemory - 1) % 128 == 0) {
++			IOLog("MiniIOSurface: create failed 0x%x: %ux%u format 0x%x alloc %u\n", ret,
++			    dictNumber(props, "IOSurfaceWidth", 0), dictNumber(props, "IOSurfaceHeight", 0),
++			    dictNumber(props, "IOSurfacePixelFormat", 0), dictNumber(props, "IOSurfaceAllocSize", 0));
++		}
+ 		props->release();
+ 		return ret;
+ 	}
+@@ -1781,7 +2164,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  
  		proc_selfname(procname, sizeof(procname));
  		/* what a traced program asks for, key by key (the first few surfaces) */
@@ -12987,7 +13334,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  			OSCollectionIterator * keys = OSCollectionIterator::withCollection(props);
  			char line[512];
  			size_t used = 0;
-@@ -1813,14 +2185,14 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1813,14 +2196,14 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  		char procname[32] = "?";
  
  		proc_selfname(procname, sizeof(procname));
@@ -13005,7 +13352,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  		char procname[32] = "?";
  
  		gSurfaceTraced++;
-@@ -1873,6 +2245,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
+@@ -1873,6 +2256,7 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
  			all = making = mapping = 0;
  		}
  	}
@@ -13013,16 +13360,106 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	return ret;
  }
  
-@@ -1986,6 +2359,8 @@ IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s)
+@@ -1973,8 +2357,54 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
+ 	return ret;
+ }
+ 
++/*
++ * (a diagnostic, 2026-12-24: the film froze after 40 pictures) Of a traced surface's port, the user stack of its maker: run 954
++ * showed videocodecd making two ports of every picture, one before the decode and one after, and the first living as long as the
++ * pool held the buffer -- a live port is a use of the surface (usesOf), so such a port keeps a pool's buffer from being taken
++ * back whoever else let go of it.  Said for the first so many ports, as the addresses of the stack (the shared cache is mapped
++ * where the tools of the host read it: each is a function of an image there); a kernel thread has no user stack, and then
++ * the error says so.  With gSurfaceLock NOT held (it reads user memory).
++ */
++#define MINISURF_PORT_MAKERS_SAID 96
++static uint32_t gPortMakersSaid;
++
++static void
++portMaker(MiniIOSurface * s, task_t task)
++{
++	uintptr_t frames[12];
++	struct backtrace_user_info info = {};     /* (what the header's BTUINFO_INIT is: no C compound literal in this C++) */
++	char line[420], name[32] = "?";
++	size_t at;
++	unsigned n;
++	pid_t pid;
++
++	if (gPortMakersSaid >= MINISURF_PORT_MAKERS_SAID || task == NULL || task != current_task()) {
++		return;
++	}
++	gPortMakersSaid++;
++	pid = proc_selfpid();
++	(void) proc_name(pid, name, sizeof(name));
++	n = backtrace_user(frames, 12, NULL, &info);
++	at = (size_t) snprintf(line, sizeof(line), "MiniIOSurface: %s[%d] makes a port for surface %u; its stack:", name, pid, s->sid);
++	if (n == 0 && at < sizeof(line)) {
++		at += (size_t) snprintf(line + at, sizeof(line) - at, " none (%d)", info.btui_error);
++	}
++	for (unsigned i = 0; i < n && i < 12 && at < sizeof(line); i++) {
++		at += (size_t) snprintf(line + at, sizeof(line) - at, " %llx", (unsigned long long) frames[i]);
++	}
++	if (at < sizeof(line)) {
++		line[at++] = '\n';
++	}
++	if (at < sizeof(line)) {
++		line[at] = 0;
++	} else {
++		line[sizeof(line) - 1] = 0;
++	}
++	traceLine("%s", line);
++}
++
+ mach_port_name_t
+-IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s)
++IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s, bool counted)
+ {
+ 	IOSurfaceSendRight * right;
+ 	mach_port_name_t name = 0;
+@@ -1986,7 +2416,15 @@ IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s)
  	}
  	IOLockLock(gSurfaceLock);
  	surfaceHold(s);                         /* for as long as the send right exists */
-+	s->sendRights++;                        /* (a use of its own: usesOf()) */
-+	publishUses(s);
++	if (counted) {
++		s->sendRights++;                    /* (a use of its own: usesOf()) */
++		publishUses(s);
++	}
  	IOLockUnlock(gSurfaceLock);
++	right->uncounted = !counted;
++	if (s->traced) {
++		portMaker(s, task);
++	}
  	right->surface = s;
  	copyPortNameForObjectInTask(task, right, &name);
-@@ -2046,6 +2421,82 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+ 	right->release();
+@@ -1996,7 +2434,7 @@ IOSurfaceRootUserClient::makeSendRight(task_t task, MiniIOSurface * s)
+ mach_port_name_t
+ MiniIOSurfaceMakeSendRight(task_t task, MiniIOSurface * surface)
+ {
+-	return IOSurfaceRootUserClient::makeSendRight(task, surface);
++	return IOSurfaceRootUserClient::makeSendRight(task, surface, true);
+ }
+ 
+ IOReturn
+@@ -2022,7 +2460,16 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+ 		}
+ 		return kIOReturnNotFound;
+ 	}
+-	name = makeSendRight(fTask, s);
++	/*
++	 * (2026-12-24: the film's pictures were never let go)  The second scalar is the option of IOSurfaceClientCreateMachPortWithOptions:
++	 * 0 of every port a program makes to hand a surface on, and 1 of ONE caller in IOSurface.framework (27.2), the method that keeps the
++	 * port in an object of IOSurfaceWiringAssertion's (0x1c3094cc8) -- CVPixelBufferPool's wiring assertion for each buffer it makes
++	 * (CoreVideo 0x1b0f1ada8, under CVPixelBufferPoolCreatePixelBuffer).  The pool holds that port as long as it holds the buffer,
++	 * and asks IOSurfaceIsInUse of a buffer before it takes it back (CoreVideo 0x1b0f36fc4); the window server asks it of an image
++	 * queue's older pictures before it reports them consumed (QuartzCore 0x184446a20).  So on the stock that port is a hold and not
++	 * a use: else no pool of Apple's could ever take a buffer back, and here every pooled picture read "use 0/0, ports 1" for ever.
++	 */
++	name = makeSendRight(fTask, s, args->scalarInputCount < 2 || (args->scalarInput[1] & 1) == 0);
+ 	{
+ 		static unsigned made;
+ 
+@@ -2046,6 +2493,82 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
  	return name != 0 ? kIOReturnSuccess : kIOReturnNoMemory;
  }
  
@@ -13105,7 +13542,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  /*
   * Requests about values start with a header of 12 bytes, the surface number in the first 4 (iOS 27's IOSurface: Apple's
   * framework leaves the rest unwritten, or puts a flag at 8 in a copy); the serialized value or the key follows. The reply
-@@ -2308,7 +2759,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -2308,7 +2831,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		return kIOReturnNotOpen;
  	}
  	ret = method(selector, args);
@@ -13117,7 +13554,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  		releaseAsyncReference64(args->asyncReference);
  	}
  	return ret;
-@@ -2385,6 +2839,10 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2385,6 +2911,10 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  	switch (selector) {
  	case kSurfaceMethodInit:
  		return methodInit(args);
@@ -13128,7 +13565,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	case kSurfaceMethodCreate:
  		return methodCreate(args);
  	case kSurfaceMethodLookup:
-@@ -2393,6 +2851,11 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2393,6 +2923,11 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  		return methodLookupFromPort(args);
  	case kSurfaceMethodCreatePort:
  		return methodCreatePort(args);
@@ -13140,7 +13577,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	case kSurfaceMethodEventCreate:
  		return methodEventCreate(args);
  	case kSurfaceMethodEventMap:
-@@ -2522,23 +2985,85 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+@@ -2522,23 +3057,85 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  /* IOSurfaceSharedEvent (MiniSharedEvent above) */
  
@@ -13229,7 +13666,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  /* The event's page, read-only, in this client's task (kept until the client goes): its value's address there. */
  IOReturn
  IOSurfaceRootUserClient::mapEvent(MiniSharedEvent * event, uint64_t * address)
-@@ -2847,44 +3372,13 @@ IOSurfaceRootUserClient::forgetEventWaits(void)
+@@ -2847,44 +3444,13 @@ IOSurfaceRootUserClient::forgetEventWaits(void)
  IOReturn
  IOSurfaceRootUserClient::trapEventSignal(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
  {
@@ -13276,7 +13713,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  }
  
  /* The bridged values off surface P1; its values seed, changed or not, to P2. */
-@@ -2944,6 +3438,8 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
+@@ -2944,6 +3510,8 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
  	if (category > 1) {
  		return kIOReturnBadArgument;
  	}
@@ -13285,7 +13722,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	IOLockLock(gSurfaceLock);
  	ref = findRef(sid, false);
  	if (ref != NULL) {
-@@ -2952,11 +3448,29 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
+@@ -2952,11 +3520,29 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
  		if (delta > 0 || ref->use[category] != 0) {
  			ref->use[category] += delta;
  			s->useCount[category] += delta;
@@ -13316,7 +13753,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	return ret;
  }
  
-@@ -2972,6 +3486,247 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3,
+@@ -2972,6 +3558,266 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3,
  	return useCountCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, -1);
  }
  
@@ -13457,7 +13894,16 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
 +
 +		/* (the right's hold, taken by makeSendRight(): not one of the kernel's, which MiniIOSurfaceDrop() would count off) */
 +		IOLockLock(gSurfaceLock);
-+		if (surface->sendRights != 0) {
++		if (uncounted) {
++			if (surface->traced) {
++				char name[32] = "?";
++				pid_t pid = proc_selfpid();
++
++				(void) proc_name(pid, name, sizeof(name));
++				(void) snprintf(said, sizeof(said), "MiniIOSurface: a wiring assertion of surface %u is gone in %s[%d]: use %u/%u",
++				    surface->sid, name, pid, surface->useCount[0], surface->useCount[1]);
++			}
++		} else if (surface->sendRights != 0) {
 +			surface->sendRights--;
 +			publishUses(surface);
 +			if (noUses(surface)) {
@@ -13465,8 +13911,18 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
 +			}
 +			tell = gZeroUseCount != 0;
 +			if (surface->traced) {
-+				(void) snprintf(said, sizeof(said), "MiniIOSurface: a port of surface %u is gone: %u live, use %u/%u", surface->sid,
-+				    surface->sendRights, surface->useCount[0], surface->useCount[1]);
++				char name[32] = "?";
++				pid_t pid = proc_selfpid();
++
++				/* (2026-12-24: in whose name space the last right of the port lived -- whose deallocation, or exit, this is) */
++				if (pid > 0) {
++					(void) proc_name(pid, name, sizeof(name));
++					(void) snprintf(said, sizeof(said), "MiniIOSurface: a port of surface %u is gone in %s[%d]: %u live, use %u/%u",
++					    surface->sid, name, pid, surface->sendRights, surface->useCount[0], surface->useCount[1]);
++				} else {
++					(void) snprintf(said, sizeof(said), "MiniIOSurface: a port of surface %u is gone in the kernel: %u live, use %u/%u",
++					    surface->sid, surface->sendRights, surface->useCount[0], surface->useCount[1]);
++				}
 +			}
 +		}
 +		surfaceUnhold(surface);
@@ -13564,7 +14020,7 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  /*
   * Lock and unlock do not exclude anybody: the memory is shared and always mapped.
   * What matters is the seed, which tells readers that the pixels may have changed.
-@@ -3110,9 +3865,35 @@ IOSurfaceRootUserClient::trapRelease(void * p1, void * p2, void * p3, void * p4,
+@@ -3110,9 +3956,35 @@ IOSurfaceRootUserClient::trapRelease(void * p1, void * p2, void * p3, void * p4,
  	if (ref == NULL) {
  		ref = findRef(sid, false);
  	}
@@ -13601,21 +14057,22 @@ index 2c882e7032f889578df1451c86fa13a1381f7364..ea0f1fd0225d129d816ce6a62240f0a7
  	return ref ? kIOReturnSuccess : kIOReturnNotFound;
  }
 diff --git a/drivers/iokit/MiniIOSurface.h b/drivers/iokit/MiniIOSurface.h
-index dab9c66beba8d89ad07be8f848b535959e404945..6c51aefbaad2379f4f8941c436a545cf7d7624c3 100644
+index dab9c66beba8d89ad07be8f848b535959e404945..ce00c3f62b6a64564206383d1cccc98cfcc604ea 100644
 --- a/drivers/iokit/MiniIOSurface.h
 +++ b/drivers/iokit/MiniIOSurface.h
-@@ -158,6 +158,10 @@ public:
+@@ -158,6 +158,11 @@ public:
  	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
  	OSDictionary *                  values;
  	uint32_t                        useCount[2];
 +	/* Send rights made of the surface (IOSurfaceCreateMachPort) that live: each is a use to whoever asks whether the surface is
 +	 * in use, as the stock's IOSurface counts it (IOSurfaceRef.h: "Any live mach ports created from an IOSurfaceRef implicitly increase
-+	 * the IOSurface's global use count by one until the port is deleted"). */
++	 * the IOSurface's global use count by one until the port is deleted") -- except a pool's wiring assertion (the option 1 of
++	 * IOSurfaceClientCreateMachPortWithOptions), which holds the surface and is no use (makeSendRight()). */
 +	uint32_t                        sendRights;
  	/* the physical address of `memory` when it is one piece below 4 GB, for the display controller to fetch the pixels
  	 * from itself (MiniIOSurfaceSetScanout); 0 otherwise */
  	uint64_t                        scanoutPhys;
-@@ -219,6 +223,8 @@ MiniIOSurface * MiniIOSurfaceCopy(uint32_t sid);
+@@ -219,6 +224,8 @@ MiniIOSurface * MiniIOSurfaceCopy(uint32_t sid);
   * each; how many got memory that was kept from one before.
   */
  void            MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t * freed, uint64_t * freeing, uint32_t * again);
@@ -13624,7 +14081,7 @@ index dab9c66beba8d89ad07be8f848b535959e404945..6c51aefbaad2379f4f8941c436a545cf
  /*
   * The surfaces of our own memory their makers have marked volatile (IOSurfaceSetPurgeable): how many and how many bytes are
   * idle -- no use count, no other part of the kernel holding them, none for a few seconds -- and how many are marked at all.
-@@ -233,7 +239,9 @@ void            MiniIOSurfaceLockReport(uint64_t * syncs, uint64_t * waits, uint
+@@ -233,7 +240,9 @@ void            MiniIOSurfaceLockReport(uint64_t * syncs, uint64_t * waits, uint
  void            MiniIOSurfaceClearKept(void);
  /* Wait, for so many milliseconds at most, until the GPU is done with a surface's pixels (BoardGPU.cpp). */
  bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);
