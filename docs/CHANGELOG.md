@@ -3,6 +3,26 @@
 The port's entries as they were written into the tree's CHANGELOG.md (kept out of the patch series: a change of upstream's
 changelog is no feature), newest first, as they are in the tree's.
 
+- **The CI with an 11.5 GB image: the disk's order, theos pinned, the image's manifest -- and the run's output is its
+  artifact (2026-12-24, the repository's workflow; run 51485797726).**  The first run of the whole image built it (20.9
+  minutes for the step on the runner, 18 GB free before it and 3.8 after) and lost the disk making the zip: the unpacked
+  IPSW was dropped in the background while the package was made, as it was with 5 GB, and 11.6 GB of zip did not wait for
+  the dropping.  Now the dropping is waited for before the zip, and the zip goes once it is split (the parts are what the
+  artifact carries, and its upload wants the room).  Theos, its toolchain and the SDK's repository were taken at their
+  latest; they are pinned -- a commit, a release and its hash, named beside the IPSW's.  And `mkimage26.py` writes a
+  manifest beside the image, every file's digest, which the run keeps as an artifact: the CI's image and a workstation's,
+  of inputs thought the same, came out with two identities (B4AE1B25-... and 668B7CE4-...), and nothing said which file --
+  TrollStore's application was built again with the CI's theos and was the same; the manifests will say.
+  No GitHub Release is made any more (the owner's decision): the pre-release `ci-latest` of a dispatch and the Release of a
+  tag are gone from the workflow, and the image job's output is its artifacts: the zip in parts of 1900 MB, an artifact
+  a part (`hakios-u880-image.00`, `.01`, ...: the order of a run's artifact's entries is not promised, and of the parts of
+  one zip it is everything), and `hakios-u880-image.text` with HOW-TO-JOIN.txt and SHA256SUMS -- uploaded as they are, the
+  run before's gone first (the artifacts' storage is the account's, and one build is 11.6 GB; where the quota is spent
+  the upload fails, and the job fails with it).  The system image is in no cache: 11.5 GB is more than a repository's 10 GB in
+  `actions/cache`, and an entry of the image's size would turn the kernel's, the UEFI's and the GPU's out at every save and
+  be turned out by theirs; every image run builds it.  `tools/unzip-stream.py` reads a zip's entries out of a byte stream
+  that cannot be sought in -- a zip in parts, a part fetched at a time and never kept --, which is how an 11.5 GB image is
+  taken off an artifact by a machine that has not the room for the parts beside it.
 - **The CI: what is slow kept in caches by what it is made of, and what needs nothing of each other done at once
   (2026-12-23 and 24, the repository's workflow; the runs are named).**  The image job took 69 to 70 minutes on a runner of
   the private repository -- 2 cores and 8 GB of memory (51141214914, 51223860084; 51383036781, the workflow before on the

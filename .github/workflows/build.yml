@@ -16,6 +16,14 @@ env:
   # (the build stops on a byte that differs: a system volume is what every later boot reads).
   IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/5312c473-c055-431a-a4cb-0d64aebe0413/iPad16,1,iPad16,2_27.2_24B119_Restore.ipsw
   IPSW_SHA256: 63bd5e2399cff594e6da1f1eef69b3b3d9f364678dd8101f045923c13b2d136f
+  # Theos (the iPhoneOS 16.5 SDK the user space is built against), its toolchain and the SDK's repository: pinned, as everything
+  # a build takes from elsewhere is -- a commit, a release and its hash --, that a build be the same on any machine and at any
+  # time.  (Until 2026-12-24 each was taken at its latest; a change of a pin is a change of what is built, and is to change
+  # what names the system image's key below.)
+  THEOS_COMMIT: 441d7a27baa9c1468f8d886cfb1dd593d668a34e
+  THEOS_SDKS_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
+  TOOLCHAIN_URL: https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz
+  TOOLCHAIN_SHA256: a72a7a577e2fbe2838b6b5e9c72034fa7d114af96f0e1d4b016f18730ce4056e
 
 jobs:
   # What is kept here makes what it says: minutes, on every push.  The kernel's tree from its patches and the overlay, the UEFI's
@@ -32,6 +40,11 @@ jobs:
           test -f /tmp/kernel/drivers/board/adreno7.c
           test -f /tmp/kernel/darwin/userland/vt26.sh
           test -f /tmp/kernel/arch/arm64/configs/phone_u880_defconfig
+      # The tree's own checks of what it keeps: every link and every path in a document, nothing of the project's old name, of a
+      # home path, of a secret or of a tool of another's (tools/lint.sh; its host tests are `make test`, which needs the
+      # cross toolchains).
+      - name: the kernel's tree's own lint
+        run: cd /tmp/kernel && tools/lint.sh
       - name: the UEFI's tree from the patches and the overlay
         run: |
           HAKIOS_MU_NOSUBMODULES=1 uefi/apply.sh /tmp/uefi
@@ -63,11 +76,14 @@ jobs:
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
         run: |
           git clone -q https://github.com/theos/theos.git "$HOME/theos"
+          git -C "$HOME/theos" checkout -q "$THEOS_COMMIT"
           mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
-            | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$TOOLCHAIN_URL" -o /tmp/toolchain.tar.xz
+          echo "$TOOLCHAIN_SHA256  /tmp/toolchain.tar.xz" | sha256sum -c --quiet
+          tar -xJf /tmp/toolchain.tar.xz -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2 && rm -f /tmp/toolchain.tar.xz
           "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks fetch -q --depth 1 origin "$THEOS_SDKS_COMMIT" && git -C /tmp/sdks checkout -q FETCH_HEAD
           git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
           mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
           .github/epoch.sh "$HOME/theos"     # (dated to the epoch, that a build put back from a cache is the newer for it)
@@ -78,7 +94,7 @@ jobs:
       # back keeps the times it was built with, and within a run nothing it was made of is dated after it (the toolchain and
       # the tree's checkout are dated to the epoch as they come: epoch.sh), so kernel/build.sh, whose steps are each skipped
       # when their result is there, makes nothing: seconds, where the kernel was eleven minutes.  The theos fetched above is
-      # not in the key (it is fetched at its latest).
+      # not in the kernel's key (no step of the kernel's is built with it).
       - name: the kernel's tree and build (cache)
         id: kernel-cache
         uses: actions/cache/restore@v4
@@ -117,7 +133,7 @@ jobs:
             build/xnu-12377-hakios
             build/xnu-12377-hakios-deps
           key: kernel-${{ hashFiles('kernel/**', 'board.dts', 'soc.dtsi', 'docker/Dockerfile', 'docker/env.sh') }}
-      # (not fatal: the artifacts' storage is the account's, and the kernel is in the image job's ci-latest as kernel.bin too)
+      # (not fatal: the artifacts' storage is the account's, and the kernel is in the image job's artifact as kernel.bin too)
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
@@ -125,19 +141,19 @@ jobs:
           path: build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
           if-no-files-found: error
 
-  # The release: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
-  # launcher: on a tag (the tag becomes a GitHub Release), or by hand.  Three quarters of an hour where nothing is cached
-  # yet (the first run after a change of the kernel, of the GPU's user space or of the system image's inputs; 69 before),
-  # and 22 minutes to 47 where all are (55 with the two latter built from nothing: 51389325734; 47 on the slowest of the
-  # runners met, whose unpack alone took 22: 51409533539): the slow parts are cached by what they are made of, and what
-  # needs nothing of each other goes on at once (.github/background.sh) -- the IPSW fetched and unpacked while the kernel
-  # is built.
+  # The image: the kernel, the UEFI, the images (the system volume of the IPSW made here, not kept), the package with the
+  # launcher -- a run's artifact, by a dispatch on main or on a tag (no GitHub Release is made).  Where nothing is cached
+  # the run is the longer (the first run after a change of the kernel, of the GPU's user space or of the system image's
+  # inputs), and the system image, 21 minutes on the runner, is built by every image run: the slow parts that fit a
+  # repository's 10 GB of actions/cache are cached by what they are made of, and what needs nothing of each other goes on
+  # at once (.github/background.sh) -- the IPSW fetched and unpacked while the kernel is built.
   image:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     permissions:
-      contents: write             # the Release of a tag, and ci-latest of a dispatch
+      contents: read
+      actions: write               # the artifact of the run before is deleted before this run's is uploaded
     env:
       # the system volume of the IPSW pinned above, where tools/ios-build.sh puts it (the directory is named by the IPSW's
       # major version: 27.2, here)
@@ -178,11 +194,14 @@ jobs:
       - name: theos (the cctools ld64 and the iPhoneOS 16.5 SDK)
         run: |
           git clone -q https://github.com/theos/theos.git "$HOME/theos"
+          git -C "$HOME/theos" checkout -q "$THEOS_COMMIT"
           mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
-            | tar -xJ -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$TOOLCHAIN_URL" -o /tmp/toolchain.tar.xz
+          echo "$TOOLCHAIN_SHA256  /tmp/toolchain.tar.xz" | sha256sum -c --quiet
+          tar -xJf /tmp/toolchain.tar.xz -C "$HOME/theos/toolchain/linux/iphone" --strip-components=2 && rm -f /tmp/toolchain.tar.xz
           "$HOME/theos/toolchain/linux/iphone/bin/ld" -v | head -1
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks fetch -q --depth 1 origin "$THEOS_SDKS_COMMIT" && git -C /tmp/sdks checkout -q FETCH_HEAD
           git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
           mkdir -p "$HOME/theos/sdks" && mv /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
           .github/epoch.sh "$HOME/theos"     # (dated to the epoch, that a build put back from a cache is the newer for it)
@@ -202,10 +221,10 @@ jobs:
           docker image rm -f rust:1.100.1 >/dev/null 2>&1 || true
           df -h /
 
-      # What the two caches below are keyed by, said once here, on the tree as kernel/apply.sh just made it: the steps that
+      # What the cache below is keyed by, said once here, on the tree as kernel/apply.sh just made it: the steps that
       # restore and the steps that save take the same strings (by then the builds will have written into the tree -- bytecode
       # caches, the plug-in's objects --, and a key figured out again would be another).
-      - name: the keys of the caches (the GPU's user space, the system image)
+      - name: the key of the cache (the GPU's user space)
         id: keys
         env:
           GPU: >-
@@ -213,20 +232,8 @@ jobs:
             'build/hakios-xnu-kernel/include/**', 'build/hakios-xnu-kernel/userland/userland/src/board/**',
             'build/hakios-xnu-kernel/kernel/**', 'build/hakios-xnu-kernel/build.config.*',
             'build/hakios-xnu-kernel/arch/arm64/tools/**', 'build/hakios-xnu-kernel/darwin/userland/env.sh') }}
-          SYSTEM: >-
-            system-${{ env.IPSW_SHA256 }}-${{ hashFiles('tools/rc.jobs', 'tools/ios-build.sh', 'tools/trollstore/**',
-            'docker/Dockerfile', 'docker/env.sh', 'build/hakios-xnu-kernel/darwin/tools/**', 'build/hakios-xnu-kernel/tools/apfs/**',
-            'build/hakios-xnu-kernel/darwin/userland/root26-darwin.sh', 'build/hakios-xnu-kernel/darwin/userland/env.sh',
-            'build/hakios-xnu-kernel/userland/userland/mkjobs.py', 'build/hakios-xnu-kernel/userland/userland/jobinfo.py',
-            'build/hakios-xnu-kernel/userland/userland/launchd/**', 'build/hakios-xnu-kernel/userland/userland/var/**',
-            'build/hakios-xnu-kernel/userland/userland/rc.*', 'build/hakios-xnu-kernel/userland/tools/**',
-            'build/hakios-xnu-kernel/init/**', 'build/hakios-xnu-kernel/lib/**', 'build/hakios-xnu-kernel/include/**',
-            'build/hakios-xnu-kernel/drivers/iokit/**', 'build/hakios-xnu-kernel/arch/arm64/tools/**',
-            'build/hakios-xnu-kernel/kernel/host/**', 'build/hakios-xnu-kernel/kernel/deps/**',
-            'build/hakios-xnu-kernel/kernel/env.sh', 'build/hakios-xnu-kernel/build.config.*') }}
         run: |
           echo "gpu=$GPU" >> "$GITHUB_OUTPUT"
-          echo "system=$SYSTEM" >> "$GITHUB_OUTPUT"
 
       # The kernel's tree and build, as the kernel job caches them (its comment there).  The image job of a dispatch builds
       # the kernel from nothing only where nothing was saved: the kernel job saves it, in the same run.  (The toolchain is
@@ -388,49 +395,23 @@ jobs:
           rm -rf build/gpu                   # the GPU's work (4 GB): what it made is under $D/obj
           rm -rf build/xnu-12377-hakios-deps/build/mesa                  # and the compiler's: the plug-in is linked
           { sudo swapoff /swapfile.hakios && sudo rm -f /swapfile.hakios; } 2>/dev/null || true   # (the disk again: the
-          df -h / | tail -1                                                       #  system image wants 11 GB of it)
+          df -h / | tail -1                                                       #  system image wants 14 GB of it)
           docker/build.sh image small
 
-      # The system image, 5 GB: the IPSW's system volume pruned, our jobs on it -- 12.8 minutes on the runner, most of them
-      # tools/apfs/mkapfs.py compressing 5 GB in Python.  Cached by everything it is made of; the same inputs give the same
-      # bytes on any machine (a build on a workstation and the CI's: one sha256), so the cache gives what the build would.
-      # The key names what mkimage26.py reads: the IPSW (by its hash), our jobs (tools/rc.jobs and the tree's lists), TrollStore
-      # (tools/trollstore: its application goes into /Applications), its own sources and the writer's, stage0's (init/,
-      # lib/libmini) with the cross compiler's, the container.  A file that comes to be read by it is to be named here with
-      # it; a change of any other file of the tree does not touch the image.
-      # (actions/cache keeps 10 GB a repository: this is half, and the entry of the image before goes first when space is
-      # wanted.)
-      - name: the system image (is it cached?)
-        id: system-lookup
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.SYSTEM_IMAGE }}
-          key: ${{ steps.keys.outputs.system }}
-          lookup-only: true             # (the question only: on a yes, room is made for the answer first)
-      # Where the image is cached, the dyld cache as pacstrip made it (5.7 GB) is read by nothing more -- the system image
-      # took it --, and the image's 5 GB want the room: on a runner that came with 13 GB free there is not the room for both.
-      - name: the dyld cache as pacstrip made it dropped (the system image is cached)
-        if: steps.system-lookup.outputs.cache-hit == 'true'
-        run: rm -rf "${SYSTEM_IMAGE%/*}/dyld-strip"
-      - name: the system image (cache)
-        id: system-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.SYSTEM_IMAGE }}
-          key: ${{ steps.keys.outputs.system }}
-      - name: the system image (where the cache gave none), the camera resources, the small image once more, the boot image
+      # The system image: the IPSW's system volume as it is (mkimage26.py --whole --flash: every language, font, sound,
+      # application and framework's resources), our jobs on it.  Built by every image run: the same inputs give the same bytes
+      # on any machine, but the image is 11.5 GB -- more than a repository's 10 GB in actions/cache -- and the run's output is
+      # its artifact alone (no GitHub Release is made: the owner's decision, 2026-12-24).  Its manifest (every file's digest) is
+      # kept as an artifact beside it, that two builds of one tree be compared file by file.
+      # (The disk: after the unpack 31 GB are free on a runner that came with 13.  The image and its tree's own files take
+      # 14, 3.8 being left; the unpacked IPSW -- the root's 17 GB, the dyld cache's copy, the tree -- is dropped before
+      # the package, where the zip and its parts want 23 GB.)
+      - name: the system image, the camera resources, the small image once more, the boot image
         run: |
-          steps="camera small boot"          # the system image's step first where the cache gave none
-          [ -s "$SYSTEM_IMAGE" ] || steps="system $steps"
-          docker/build.sh image $steps
+          df -h / | tail -1
+          docker/build.sh image system camera small boot
+          df -h / | tail -1
           ls -la build/image/ "$SYSTEM_IMAGE"
-      - name: the system image (cache, saved)
-        if: steps.system-cache.outputs.cache-hit != 'true'
-        continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.SYSTEM_IMAGE }}
-          key: ${{ steps.keys.outputs.system }}
 
       - name: what the images carry (an image a disk-full cut short would boot nowhere)
         run: |
@@ -459,86 +440,113 @@ jobs:
           sha256sum build/image/boot.img "$P" "$S" "$R" build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 \
             "$D/obj/HakiosMetal" "$D/obj/libvulkan_freedreno.dylib"
 
+      # The system image's manifest (mkimage26.py: every file's digest): that two builds of one tree be compared file by file --
+      # a workstation's and the CI's (2026-12-24: one identity here, another there, for inputs thought the same).
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true      # (a comparison's aid, not a thing built)
+        with:
+          name: system-image-manifest
+          path: build/ios27/system.apfs.manifest
+          if-no-files-found: ignore
       - name: the launcher's program, the package
         run: |
           D=$(tools/ios-build.sh --dir)
-          # (the IPSW's 25 GB, unpacked, are wanted by nothing more: dropped in the background while the package is made)
-          .github/background.sh start clean "rm -rf $D/rootfs $D/cryptex $D/dyld-strip $D/image-tree-prune $D/unpack.tmp; df -h /"
+          # (the IPSW's 25 GB, unpacked, are wanted by nothing more: dropped before the zip is made -- 3.8 GB are free here
+          # with the whole image and the zip wants 11.6; the first run of the whole image, 51485797726, lost the disk zipping
+          # while the dropping had hardly begun)
+          .github/background.sh start clean "rm -rf $D/rootfs $D/cryptex $D/dyld-strip $D/image-tree $D/unpack.tmp; df -h /"
           tools/hakios-pin/build.sh
+          .github/background.sh wait clean
           ./package.sh
           ls -la dist/
-          .github/background.sh wait clean
       - name: the release in parts (GitHub takes 2 GB a file)
         run: |
           cd dist
           split -b 1900m -d -a 2 hakios-u880-*.zip hakios-u880-parts.
           sha256sum hakios-u880-parts.* hakios-u880-*.zip > SHA256SUMS
+          rm -f hakios-u880-*.zip          # (the parts are the release, and HOW-TO-JOIN.txt joins them; the artifact's upload wants the room)
           ls -la
-      # From here a run publishes: main's and a tag's do, as they always did -- a dispatch of another branch (a change of this
-      # workflow, tried out) builds and proves the same things and publishes nothing.
-      - name: the release artifact of the run before (the storage has a quota, and a release is 5 GB)
+      # From here a run keeps its output: main's and a tag's do, as they always did -- a dispatch of another branch (a change
+      # of this workflow, tried out) builds and proves the same things and keeps nothing.
+      # The image job's output is its artifact and nothing else: no GitHub Release is made (the owner's decision, 2026-12-24:
+      # the pre-release ci-latest of a dispatch and the Release of a tag are gone from here).  The artifact of the run before
+      # goes first -- the artifacts' storage is the account's, by the GB-hour of a private repository's runs, and one is
+      # 11.6 GB --, and where the quota is spent the upload fails and the job fails: an image that reached nobody is not
+      # "built".  The parts are what package.sh joins into the zip (HOW-TO-JOIN.txt): already compressed, uploaded as they are.
+      # (HOW-TO-JOIN.txt says how the parts are joined and the image put; the launcher's README.md is beside it in the zip.)
+      - name: the artifact of the run before (the storage has a quota, and an artifact is 11.6 GB)
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api repos/$GITHUB_REPOSITORY/actions/artifacts --paginate \
-            --jq '.artifacts[] | select(.name == "hakios-u880-release") | .id' \
+            --jq '.artifacts[] | select(.name | startswith("hakios-u880-image")) | .id' \
             | xargs -r -n 1 -I '{}' gh api -X DELETE repos/$GITHUB_REPOSITORY/actions/artifacts/'{}' || true
-      # The artifacts' storage is the account's, by the GB-hour of a private repository's runs, and a release is 5 GB: where the
-      # quota is spent the upload is refused, and the job stands by ci-latest (the step after: the same parts).
+      # An artifact a part (and one for the two texts), taken in the order of their names: a run's artifact is a zip made
+      # of what was uploaded, and the order of its entries is not promised -- of the parts of one zip it is everything.
+      # `gh run download` or `gh api .../artifacts/ID/zip` gives each; tools/unzip-stream.py reads the part out of the
+      # stream and hands the parts on, joined, to a second one that writes the image (HOW-TO-JOIN.txt says the rest).
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-        continue-on-error: true
         with:
-          name: hakios-u880-release
+          name: hakios-u880-image.00
+          path: dist/hakios-u880-parts.00
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.01
+          path: dist/hakios-u880-parts.01
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.02
+          path: dist/hakios-u880-parts.02
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.03
+          path: dist/hakios-u880-parts.03
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.04
+          path: dist/hakios-u880-parts.04
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.05
+          path: dist/hakios-u880-parts.05
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.06
+          path: dist/hakios-u880-parts.06
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.07
+          path: dist/hakios-u880-parts.07
+          compression-level: 0
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: hakios-u880-image.text
           path: |
-            dist/hakios-u880-parts.*
             dist/HOW-TO-JOIN.txt
             dist/SHA256SUMS
           if-no-files-found: error
-
-      # A dispatch's build is the pre-release ci-latest: its tag moved to the commit built, its assets this build's (what the
-      # build before left and this one has not is deleted). A release is of the repository, not of the artifacts' quota.
-      - name: the pre-release ci-latest (a dispatch's build)
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd dist
-          {
-            echo "HakiOS for the Alldocube U880 -- the build of $(git rev-parse --short HEAD), $(date -u +%Y-%m-%dT%H:%MZ)"
-            echo
-            echo "Made by https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID; the next build dispatched replaces it."
-            echo
-            cat HOW-TO-JOIN.txt
-            echo
-            echo '```'; cat hakios-u880-*/README.txt; echo '```'
-          } > CI-NOTES.md
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/ci-latest" -f sha="$GITHUB_SHA" 2>/dev/null \
-            || gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/ci-latest -f sha="$GITHUB_SHA"
-          if gh release view ci-latest >/dev/null 2>&1; then
-            for asset in $(gh release view ci-latest --json assets --jq '.assets[].name'); do
-              [ -f "$asset" ] || gh release delete-asset ci-latest "$asset" -y
-            done
-            gh release upload ci-latest hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --clobber
-            gh release edit ci-latest --target "$GITHUB_SHA" --prerelease --latest=false --notes-file CI-NOTES.md
-          else
-            gh release create ci-latest hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --prerelease --latest=false \
-              --title "The latest build (ci-latest)" --notes-file CI-NOTES.md
-          fi
-          gh release view ci-latest --json assets,isPrerelease --jq '.isPrerelease, (.assets[] | [.name, .size] | @tsv)'
-
-      - name: the Release (a tag)
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd dist
-          {
-            echo "HakiOS for the Alldocube U880 -- \${GITHUB_REF#refs/tags/}"
-            echo
-            cat HOW-TO-JOIN.txt
-            echo
-            echo '```'; cat hakios-u880-*/README.txt; echo '```'
-          } > NOTES.md
-          gh release create "${GITHUB_REF#refs/tags/}" hakios-u880-parts.* HOW-TO-JOIN.txt SHA256SUMS --title "${GITHUB_REF#refs/tags/}" --notes-file NOTES.md

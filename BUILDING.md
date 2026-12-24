@@ -34,16 +34,20 @@ Dockerfile changed.  `docker/run.sh shell` is a shell in the container, at `/rep
 
 The steps below in their order, then the package: `dist/hakios-u880-<version>/` and its zip.  The CI
 ([.github/workflows/build.yml](.github/workflows/build.yml)) runs the same steps on a bare runner, with the IPSW fetched from
-Apple's CDN by its hash.  Every push is checked and builds the kernel; the image is built by a `v*` tag's run, which makes the
-Release, and by a dispatch, whose build is the pre-release `ci-latest` (and the run's artifact, where the account's quota for
-artifacts still takes a release of 5 GB).  A release is the zip in parts of 1900 MB, as its HOW-TO-JOIN.txt says:
-`cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip`.
+Apple's CDN by its hash.  Every push is checked and builds the kernel; the image is built by a dispatch on `main` and by
+a `v*` tag's run, and the run's output is its artifacts (no GitHub Release is made): the zip in parts of 1900 MB, an
+artifact a part (`hakios-u880-image.00`, `.01`, ...), and `hakios-u880-image.text` with HOW-TO-JOIN.txt and SHA256SUMS;
+`cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip` joins them.
 
 What is slow the CI keeps in `actions/cache`, each by what it is made of: the kernel's tree and build, the UEFI's tree, the
-GPU's user space, the system image (the same inputs give the same bytes, so a cache gives what the build would); and what
-needs nothing of each other goes on at once (`.github/background.sh`): the IPSW is fetched and unpacked while the kernel is
-built.  A dispatch takes about 25 minutes where the four caches answer, and 42 to 56 where the GPU's user space and the
-system image are built from nothing (measured on 2026-12-23 and 24: 69 before); the kernel built from nothing too changes
+GPU's user space.  The system image, 11.5 GB, is more than a repository's 10 GB there and is built by every image run
+(21 minutes on the runner); its manifest (every file's digest) is an artifact of a run that builds it, that two builds of
+one tree be compared file by file.  What needs nothing of each other goes on at once (`.github/background.sh`): the IPSW is
+fetched and unpacked while the kernel is built.  Theos, its toolchain and the SDK's repository are pinned in the workflow (a
+commit, a release and its hash), as the IPSW is.  A dispatch takes about 45 minutes where the caches answer; where the GPU's
+user space is built from nothing too it takes longer (the whole image's step was 20.9 minutes on 2026-12-24; 42 to 56
+minutes were the whole job with the pruned image, 5 GB, on 2026-12-23 and 24: 69 before the caches); the kernel built from
+nothing too changes
 little, as it is built under the unpack.  Most of a run is the IPSW itself, fetched, unpacked and its dyld cache taken
 through pacstrip: 12 minutes on the quicker runners, 22 on the slowest met (whose whole run was 47).  The caches are a
 branch's own, and a cache is looked up by its key and by the list of the step's paths: the first run after a merge to

@@ -887,7 +887,7 @@ index cc12c1f397f7abc0044398ac63647fe79e22c299..faa512f6c1099dd4c85872d667cf390c
      if not os.access(PACSTRIP, os.X_OK):
          sys.exit(f'fips26: no pacstrip at {PACSTRIP} (darwin/userland/env.sh builds it; or PACSTRIP=FILE)')
 diff --git a/darwin/tools/mkimage26.py b/darwin/tools/mkimage26.py
-index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140f8914e14 100644
+index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..0bc3b2c323030d37bcd9266ca6ccd2da19e184c2 100644
 --- a/darwin/tools/mkimage26.py
 +++ b/darwin/tools/mkimage26.py
 @@ -3,7 +3,7 @@
@@ -1138,15 +1138,19 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
  def angels_placed():
      """
      The names of the jobs that are launch angels (System/Library/LaunchAngels of the IPSW), which go back to that
-@@ -497,11 +602,45 @@ def write_job_cache(jobs):
+@@ -497,11 +602,57 @@ def write_job_cache(jobs):
      print(f'mkimage26: launchd job cache with {len(daemons)} jobs')
  
  
-+def image_identity():
++def image_identity(manifest=None):
 +    """This image's identity, of its content alone: every file's path and bytes (a link's: its target), in an order of the
 +    names, whatever the file system's -- hashed into a UUID.  The same files give the same identity on any machine and at any
-+    build; one file differing gives another.  The file that carries the identity is left out: it is being written."""
++    build; one file differing gives another.  The file that carries the identity is left out: it is being written.
++    With MANIFEST, a line is written there for every file too -- its digest, a link's target, the mode of a file nobody can
++    read --, that two builds of one tree be compared file by file: a workstation's and the CI's (2026-12-24: one gave
++    668B7CE4-... and the other B4AE1B25- for the same inputs, and nothing said which file)."""
 +    h = hashlib.sha256()
++    out = open(manifest, 'w', encoding='utf-8', errors='surrogateescape', newline='\n') if manifest else None
 +    for root, dirs, files in os.walk(WORK):
 +        dirs.sort()
 +        for name in sorted(files):
@@ -1156,20 +1160,28 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
 +                continue
 +            h.update(rel.encode('utf-8', 'surrogateescape') + b'\0')
 +            if os.path.islink(path):
-+                h.update(b'L' + os.readlink(path).encode('utf-8', 'surrogateescape'))
++                said = b'L' + os.readlink(path).encode('utf-8', 'surrogateescape')
 +            elif os.path.isfile(path):
 +                f = hashlib.sha256()
 +                try:
 +                    src = open(path, 'rb')
 +                except PermissionError:
 +                    # (the volume's own /.file, mode 0: --whole keeps it, and nothing reads it: its mode is what it is)
-+                    h.update(b'U%d' % os.stat(path).st_mode)
++                    said = b'U%d' % os.stat(path).st_mode
 +                else:
 +                    with src:
 +                        for chunk in iter(lambda: src.read(4 << 20), b''):
 +                            f.update(chunk)
-+                    h.update(b'F' + f.digest())
++                    said = b'F' + f.digest()
++            else:
++                said = b'-'
++            h.update(said)
 +            h.update(b'\0')
++            if out is not None:
++                text = 'F' + said[1:].hex() if said[:1] == b'F' else said.decode('utf-8', 'surrogateescape')
++                out.write(text + '  ' + rel + '\n')
++    if out is not None:
++        out.close()
 +    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'hakios-image:' + h.hexdigest())).upper()
 +
 +
@@ -1185,7 +1197,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
      out = [a for a in sys.argv[1:] if not a.startswith('--')]
      if len(out) != 1:
          sys.exit(__doc__)
-@@ -522,12 +661,7 @@ def main():
+@@ -522,12 +673,7 @@ def main():
          chosen = [(rel, src) for rel, src in chosen if not pruned(rel)]
      with ThreadPoolExecutor(os.cpu_count()) as pool:
          stripped = sum(pool.map(place, chosen))
@@ -1199,7 +1211,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
      # launchd: ours first (stage0), Apple's as launchd.darwin
      os.replace(os.path.join(WORK, 'sbin/launchd'), os.path.join(WORK, 'sbin/launchd.darwin'))
      shutil.copy2(STAGE0, os.path.join(WORK, 'sbin/launchd'))
-@@ -550,6 +684,14 @@ def main():
+@@ -550,6 +696,14 @@ def main():
      if not os.path.lexists(plugin):
          os.makedirs(os.path.dirname(plugin), exist_ok=True)
          os.symlink('/hakios/lib/HakiosMetal.bundle', plugin)
@@ -1214,7 +1226,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
      # the jobs are ours (/hakios/LaunchDaemons, from mkjobs.py), as on 16.5: Apple's own lists go
      for rel in ('System/Library/NanoLaunchDaemons', 'System/Library/LaunchAngels', 'System/Library/xpc/launchd.plist'):
          path = os.path.join(WORK, rel)
-@@ -586,6 +728,7 @@ def main():
+@@ -586,6 +740,7 @@ def main():
      if not minimal:
          package_prefix()
          modem_firmware()
@@ -1222,7 +1234,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
      for name in sorted(os.listdir(CACHE)):
          if name.endswith(('.symbols', '.atlas')):
              continue
-@@ -609,15 +752,25 @@ def main():
+@@ -609,15 +764,25 @@ def main():
              print(f'mkimage26: sapd + SAP cache placed at /usr/local/sapd (from {sapd_dir})')
          else:
              print(f'mkimage26: SAPD_DIR={sapd_dir} has no sapd-ios/sap-cache; sapd left out', file=sys.stderr)
@@ -1233,7 +1245,7 @@ index 1ac7cb84fd71e65677aff5c5f3fb478b582424e8..8866c04772f306bc12c38c3ab2b11140
 +    # (init/var_store.c, launchservices_settle; init/init.c for a data volume on the flash).  It names the content, not the
 +    # build: an image made again of the same files is no update (a first boot without its icons, for the minutes the database
 +    # is made again)
-+    identity = image_identity()
++    identity = image_identity(out[0] + '.manifest')
 +    with open(os.path.join(WORK, IDENTITY), 'w') as f:
 +        f.write(identity + '\n')
 +    print(f'mkimage26: {len(chosen)} files ({stripped} arm64e Mach-Os rewritten by pacstrip), {lprojs} empty '

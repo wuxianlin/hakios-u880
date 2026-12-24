@@ -66,9 +66,9 @@ with zipfile.ZipFile(name + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
             p = os.path.join(root, f)
             z.write(p, p, zipfile.ZIP_STORED if f in stored else zipfile.ZIP_DEFLATED)
 " "$NAME" )
-# for a GitHub Release, which takes 2 GB a file: the zip in parts (`split -b 1900m -d -a 2` in the CI), and how they are joined
+# for the run's artifact (2 GB a file): the zip in parts (`split -b 1900m -d -a 2` in the CI), and how they are joined
 cat > dist/HOW-TO-JOIN.txt <<'EOF'
-The release is one zip in parts of 1900 MB (GitHub takes 2 GB a file): hakios-u880-parts.00, .01, ...  Join them, then unzip.
+The build is one zip in parts of 1900 MB (GitHub takes 2 GB a file): hakios-u880-parts.00, .01, ...  Join them, then unzip.
 
   Linux, macOS:   cat hakios-u880-parts.* > hakios-u880.zip && unzip hakios-u880.zip
   Windows (cmd):  copy /b hakios-u880-parts.00 + hakios-u880-parts.01 + hakios-u880-parts.02 hakios-u880.zip
