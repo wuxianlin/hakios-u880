@@ -92,8 +92,11 @@ downloaded from Apple's own CDN by its hash (the address and the SHA-256 in the 
 `darwin/tools/unpack.sh`; the dyld shared cache is made runnable on cores without pointer authentication by pacstrip; the
 libraries the kernel inserts into processes are built of the tree's sources (`darwin/userland/inj26.sh`), at the addresses of
 the IPSW's own cache (SpringBoard's methods: the tree takes them by the iOS build, and for the iPad's by the IPSW's device
-class, since an iPad's cache of the same build is another binary); the system volume is pruned (`mkimage26.py --prune`) with
-our launchd jobs on it, and the small image (`/hakios`: our programs, the libraries, the tablet's firmware, the jobs) is made
+class, since an iPad's cache of the same build is another binary); the system volume is the IPSW's as it is (`mkimage26.py
+--whole`: every language, font, sound, application and framework's resources, 11.5 GB of iPadOS 27.2 -- a volume pruned by
+rules had lost the Chinese keyboard its lexicon, and the keyboard crashed on it; the rules of the smaller images stay in the
+tree for a phone that loads the image into memory) with our launchd jobs on it, and the small image (`/hakios`: our programs, the
+libraries, the tablet's firmware, the jobs) is made
 by the tree's `root26-darwin.sh`.  Nothing of another port's build is in an image: what the port had been taking from the
 reference port's images (its libraries, its jobs) is made here of sources, and what the from-source way found missing in the
 tree's scripts was mended in the tree's scripts (three libraries of the port's patches had link needs the build lines did not

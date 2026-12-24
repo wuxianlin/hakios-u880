@@ -2,7 +2,7 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 19.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 20.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (0 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
@@ -3053,6 +3053,219 @@ index c9e67a6ac05a30f3a2438d4efeddefd3f191434e..401f8e3ee0e9fa4af0437aca44cb65bb
  
  ## 0005-vm: the shared region and the dyld pager
  
+diff --git a/tools/apfs/mkapfs.py b/tools/apfs/mkapfs.py
+index 92b7ea85e25edb05d773c37a62545aaa24abf176..e0eb33255b1dd7fdb547bdd69602d171918d7dff 100755
+--- a/tools/apfs/mkapfs.py
++++ b/tools/apfs/mkapfs.py
+@@ -11,7 +11,9 @@ unless a manifest says otherwise (lines of: mode in octal with the type bits, ui
+ manifest is made). With -z a regular file is stored compressed when that makes it smaller,
+ as Apple stores most of the Darwin root volume: a small one whole in its decmpfs attribute (type
+ 3, no block of its own at all), a bigger one in 64 KB zlib pieces in its resource fork (type 4); but not what is under a --plain DIR (relative to the volume's root), which stays as
+-it is and in one piece -- the firmware a driver uses where it lies in memory.  Times are all --time (default: 2023-05-12, the Darwin 16.5 images'), so the same
++it is and in one piece -- the firmware a driver uses where it lies in memory.  The pieces wait in the image's own file,
++beyond the room the image can take (Staging), and are put in their places when it is written: at the most the image's
++size is on the disk, never twice it.  Times are all --time (default: 2023-05-12, the Darwin 16.5 images'), so the same
+ input gives the same image byte for byte.
+ 
+ The image is what Apple's newfs_apfs and a single transaction would leave (one checkpoint,
+@@ -32,6 +34,7 @@ import unicodedata
+ import zlib
+ 
+ BS = 4096
++STAGING_ROOM = 1 << 18                # blocks left for the image's metadata before the staged forks: 1 GiB, whatever the tree
+ XID = 1
+ OID_NX = 1
+ OID_RESERVED = 1024                     # the first object id that is not reserved
+@@ -137,6 +140,16 @@ def read_tree(path, name=''):
+     return None                         # device nodes, FIFOs, sockets: /dev is devfs
+ 
+ 
++def tree_files(node):
++    """Every regular file of a tree, in no order that matters"""
++    for name in node.children:
++        child = node.children[name]
++        if stat.S_ISDIR(child.mode):
++            yield from tree_files(child)
++        elif stat.S_ISREG(child.mode):
++            yield child
++
++
+ def apply_manifest(root, manifest):
+     for raw in open(manifest, 'rb'):
+         fields = raw.rstrip(b'\n').split(b'\t')
+@@ -287,9 +300,73 @@ def xfields(fields):
+     return head + descs + data
+ 
+ 
++class Staging:
++    """With -z, where the compressed resource forks wait while the image is laid out: the image's own file (its .tmp), from
++    the block STAGING_ROOM blocks after the last one the image may end at -- every file's bytes as they are, and room for the
++    metadata --, so that nothing of the image is ever written over and no second file of the image's size is wanted beside it.
++    When the image is written the forks are taken to their places, the one staged last first, and the file is cut back after
++    each: at the most the image's own size is on the disk."""
++
++    def __init__(self, path, room_blocks):
++        self.f = open(path, 'w+b')
++        self.start = room_blocks * BS       # a byte offset: the first piece's place
++        self.at = 0
++
++    def put(self, data):
++        """A piece's bytes kept; answers where"""
++        self.f.seek(self.start + self.at)
++        self.f.write(data)
++        where = self.start + self.at
++        self.at += len(data)
++        return where
++
++    def take(self, blocks, bc, vols):
++        """The metadata (BLOCKS), the files' data and then the forks to their places: the image is whole, of bc blocks"""
++        f = self.f
++        if bc * BS > self.start:
++            raise RuntimeError('the image needs %d blocks, more than the %d left before its staging area' % (bc, self.start // BS))
++        for bno in sorted(blocks):
++            f.seek(bno * BS)
++            f.write(blocks[bno])
++        for v in vols:
++            for sid, (start, n) in sorted(v.extents.items(), key=lambda e: e[1][0]):
++                kind, where, size = v.data[sid]
++                if kind != 'file':
++                    continue
++                f.seek(start * BS)
++                copy_in(f, where, size)
++        f.flush()
++        forks = sorted((where, start * BS, size) for v in vols for sid, (start, n) in v.extents.items()
++                       for kind, where, size in [v.data[sid]] if kind == 'spool')
++        with open(self.f.name, 'rb') as src:
++            for where, dest, size in reversed(forks):
++                at = 0
++                while at < size:
++                    src.seek(where + at)
++                    chunk = src.read(min(size - at, 8 << 20))
++                    f.seek(dest + at)
++                    f.write(chunk)
++                    at += len(chunk)
++                f.truncate(where)              # this fork's place and all beyond it (taken already) are no part of the image
++        f.truncate(bc * BS)
++        f.flush()
++
++
++def copy_in(f, where, size):
++    """A file's bytes (WHERE, SIZE) written at the file's place"""
++    with open(where, 'rb') as src:
++        left = size
++        while left > 0:
++            chunk = src.read(min(left, 1 << 22))
++            if not chunk:
++                raise RuntimeError('%s is shorter than it was' % where)
++            f.write(chunk)
++            left -= len(chunk)
++
++
+ class Volume:
+     def __init__(self, index, name, root, compress, when, spool=None, plain=()):
+-        self.spool = spool              # where compressed resource forks wait to be written (a file)
++        self.spool = spool              # a Staging when compressed: where compressed resource forks wait to be written
+         self.plain = tuple(d.strip('/') + '/' for d in plain)   # never compressed below these
+         self.index = index
+         self.name = name
+@@ -343,9 +420,7 @@ class Volume:
+                     continue
+                 if kind == 'rsrc':
+                     sid = self.new_oid()
+-                    self.spool.seek(0, 2)
+-                    self.data[sid] = ('spool', self.spool.tell(), len(rsrc))
+-                    self.spool.write(rsrc)
++                    self.data[sid] = ('spool', self.spool.put(rsrc), len(rsrc))
+                     self.decmpfs[node.oid] = (struct.pack('<IIQ', DECMPFS_MAGIC, DECMPFS_ZLIB_RSRC, node.size), sid)
+                     continue
+             self.data[node.oid] = ('file', node.source, node.size)
+@@ -876,27 +951,20 @@ class Container:
+         put(self.desc_base + 1, bytes(nx))
+ 
+         # --- out, in order (holes stay holes in a sparse file); the files' data straight from where it is
+-        with open(path, 'wb') as f:
+-            f.truncate(bc * BS)
+-            for bno in sorted(blocks):
+-                f.seek(bno * BS)
+-                f.write(blocks[bno])
+-            for v in self.vols:
+-                for sid, (start, n) in sorted(v.extents.items(), key=lambda e: e[1][0]):
+-                    kind, where, size = v.data[sid]
+-                    f.seek(start * BS)
+-                    if kind == 'file':
+-                        with open(where, 'rb') as src:
+-                            left = size
+-                            while left > 0:
+-                                chunk = src.read(min(left, 1 << 22))
+-                                if not chunk:
+-                                    raise RuntimeError('%s is shorter than it was' % where)
+-                                f.write(chunk)
+-                                left -= len(chunk)
+-                    else:
+-                        v.spool.seek(where)
+-                        f.write(v.spool.read(size))
++        staging = self.vols[0].spool if self.vols[0].compress else None
++        if staging is not None:
++            staging.take(blocks, bc, self.vols)
++        else:
++            with open(path, 'wb') as f:
++                f.truncate(bc * BS)
++                for bno in sorted(blocks):
++                    f.seek(bno * BS)
++                    f.write(blocks[bno])
++                for v in self.vols:
++                    for sid, (start, n) in sorted(v.extents.items(), key=lambda e: e[1][0]):
++                        kind, where, size = v.data[sid]
++                        f.seek(start * BS)
++                        copy_in(f, where, size)
+         return free_total
+ 
+ 
+@@ -909,8 +977,10 @@ def main():
+     ap.add_argument('--slack', type=int, default=256, help='free blocks to leave (at least)')
+     ap.add_argument('volumes', nargs='+', help='NAME=DIR[,manifest=FILE]')
+     args = ap.parse_args()
++    # written beside it and put in its place when whole: a run that stops half way leaves the image of the
++    # run before (or none), never one cut short under the name the loader is given
++    partial = args.output + '.tmp'
+     vols = []
+-    spool = open(args.output + '.spool', 'w+b') if args.compress else None
+     for i, spec in enumerate(args.volumes):
+         name, _, rest = spec.partition('=')
+         parts = rest.split(',')
+@@ -919,21 +989,25 @@ def main():
+             k, _, val = opt.partition('=')
+             if k == 'manifest':
+                 apply_manifest(root, val)
+-        vols.append(Volume(i, name, root, args.compress, args.time * 1000000000, spool, args.plain))
++        vols.append(Volume(i, name, root, args.compress, args.time * 1000000000, None, args.plain))
++    if args.compress:
++        # the forks are staged in the image's own file from after the most the image can be: every file's bytes as they are,
++        # and STAGING_ROOM blocks for the metadata
++        room = sum(div_up(os.path.getsize(n.source), BS) for v in vols for n in tree_files(v.root)) + STAGING_ROOM
++        staging = Staging(partial, room)
++        for v in vols:
++            v.spool = staging
+     c = Container(vols, args.slack, os.path.basename(args.output))
+     c.layout()
+-    # written beside it and put in its place when whole: a run that stops half way leaves the image of the
+-    # run before (or none), never one cut short under the name the loader is given
+-    partial = args.output + '.tmp'
+     try:
+         free = c.write(partial)
+         os.replace(partial, args.output)
+     finally:
++        for v in vols:
++            if v.spool is not None:
++                v.spool.f.close()
+         if os.path.lexists(partial):
+             os.unlink(partial)
+-    if spool is not None:
+-        spool.close()
+-        os.unlink(args.output + '.spool')
+     for v in vols:
+         print('mkapfs.py: volume %d "%s": %d files, %d directories, %d symbolic links, %d blocks of data%s' % (
+             v.index, v.name, v.counts['files'], v.counts['dirs'], v.counts['symlinks'], v.data_blocks,
 diff --git a/tools/boards.py b/tools/boards.py
 index dce5311d4e84bf2f600bc407077956e17b69d80f..e589612f42ba2d180791ed50531390c8fbaa7aae 100755
 --- a/tools/boards.py

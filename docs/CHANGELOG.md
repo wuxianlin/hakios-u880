@@ -955,6 +955,25 @@ changelog is no feature), newest first, as they are in the tree's.
   eGPIO's two bits, 11 and 12; a word written whole cleared 12 on those pads, and the panel's reset (gpio177) and the
   Bluetooth controller's enable (gpio156) were no longer driven from the moment each was first "driven" (an Alldocube
   U880, 2026-12-04). `gpio_cfg()` keeps `[15:10]` of what it finds and sets 12 where 11 is.
+- **The system image is the IPSW's system volume whole -- every language, font, sound and application (2026-12-24, the
+  Alldocube U880, run 958).**  The image was pruned by rules carried over from 16.5's, 62,712 of the volume's 248,678
+  files: every `.lproj` but the English, every font over 25 MB, whole directories of `/System/Library`, the sounds of
+  `/Library`, the web fonts.  What that cost was seen in the owner's first evening with the CI's image (run 953): the
+  keyboard crashed six times (kbd, signal 5: "Lexicon creation failed: Lexicon resources not found" -- the Chinese
+  keyboard's lexicon is in `/System/Library/LinguisticData`, one of the directories left out).  Now `mkimage26.py --whole`
+  takes the volume as it is, with its two cryptexes; left out is only what the image has another form of, or what must
+  not run (`WHOLE_LEFT_OUT`: the volume's own /private/var, the dyld caches as Apple packed them, Apple's own job lists,
+  the Setup Assistant), and every `.lproj` directory is made, empty or not (191,232 of them: how CoreFoundation knows a
+  bundle's languages).  11,509,317,632 bytes, 11.6 minutes to build on eight cores.  The image is kept on the tablet's
+  storage and read from there as a page is wanted, so its size is the storage's to hold and not the RAM's; the rules of
+  the smaller images (`--prune`, select-system.py's) stay in the tree for a phone that loads an image into memory.
+  `tools/apfs/mkapfs.py` keeps the compressed pieces in the image's own file while it lays the image out (its `Staging`:
+  beyond the most the image can take, cut back as each piece is put in its place), never a second file of the image's
+  size beside it -- the images it made before are byte for byte what they were.  On the tablet: the system comes up as
+  with the pruned image (the kernel starts 18 s into the session), the keyboard's daemon starts and stays up, and what
+  the owner found besides the keyboard is not the pruning's: Settings' icons and the Files app's "On My iPad" are as
+  they were, and Safari's film and the camera's preview still stand after their first pictures (their diagnostics
+  follow).
 - **The light of an LCD panel whose brightness is a PWM of a PMIC (Qualcomm's LPG), the `lpg` backend of
   `board/backlight.c`.** `backlight { type = "lpg"; lpg = ...; lpg-slave = ...; lpg-gpio = ...; max = ...; }`: the LPG's
   registers through the PMIC arbiter, as Android's `pwm-qti-lpg` driver leaves them (the words are read from the PMIC in

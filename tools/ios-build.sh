@@ -31,8 +31,9 @@
 #                  IOS/obj (build/trollstore: its work)
 #   small          the tablet's firmware as /fw, and darwin/userland/root26-darwin.sh: IOS/root26-darwin.apfs (/hakios),
 #                  with jobs26 and stage0 for the system image; once more where IOS/extra has the camera resources
-#   system         darwin/tools/mkimage26.py --prune, and --shaders where the small image carries the Metal plug-in (the
-#                  system's Metal libraries in the volume): IOS/system.apfs, the system volume with the jobs of jobs26
+#   system         darwin/tools/mkimage26.py --whole --flash: IOS/system.apfs, the system volume of the IPSW as it is -- every
+#                  language, font, sound and application, every framework's resources -- with the jobs of jobs26, read from
+#                  the tablet's storage by the kernel
 #   camera         tools/camera-resources.py: the identity's camera resources off the system image, staged under
 #                  IOS/extra/cmcapture for the small image (then `small' once more)
 #   boot           tools/boot-image.py: build/image/boot.img and build/image/u880.payload (SECS, BOOT_ARGS)
@@ -132,12 +133,12 @@ PY
 		;;
 	system)
 		echo "== the system image ($(date '+%T'))"
-		# --shaders with the system's Metal libraries (.metallib), which the rules leave out, where the small image carries the
-		# Metal plug-in (the step gpu before this one): CoreAnimation, Core Image and Metal Performance Shaders read their
-		# shaders from them, about 0.3 GB more.  Not --metal, the image with the frameworks' resources whole as well (7.4 GB in
-		# all): the loader proves an image on the tablet's storage by reading it whole into a window of about 7 GB at the most
-		metal=; [ -f "$IOS/obj/HakiosMetal" ] && metal=--shaders
-		(cd "$TREE" && IOS="$IOS" LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-prune" python3 darwin/tools/mkimage26.py --prune $metal --flash "$IOS/system.apfs")
+		# --whole: the system volume of the IPSW as it is (the tablet keeps the image on its own storage and reads it as it
+		# is needed: no RAM disk, no 4 GiB download into RAM limits what it carries), with --flash, which says so.  The
+		# rules of the smaller images (--prune, select-system.py's) stay in the tree for a phone that loads the image into
+		# memory.  The image is about twice the pruned one's, and no more than it is wanted on the disk: mkapfs.py keeps the
+		# compressed pieces in the image's own file while it lays the image out
+		(cd "$TREE" && IOS="$IOS" LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree" python3 darwin/tools/mkimage26.py --whole --flash "$IOS/system.apfs")
 		echo "== the system image: done ($(date '+%T'))"; ls -la "$IOS/system.apfs"
 		;;
 	camera)

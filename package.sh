@@ -22,7 +22,7 @@ for f in build/image/boot.img build/image/u880.payload "$S" \
 done
 rm -rf dist && mkdir -p "dist/$NAME"
 cp build/image/boot.img build/image/u880.payload "dist/$NAME/"
-# the system image, 5 GB, is linked rather than copied where the file system lets it be (the image is never written
+# the system image, 11.5 GB, is linked rather than copied where the file system lets it be (the image is never written
 # through: mkimage26.py writes a new file and puts it over the old one -- so the link keeps the image of this release)
 ln "$S" "dist/$NAME/system.apfs" 2>/dev/null || cp "$S" "dist/$NAME/system.apfs"
 cp build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 "dist/$NAME/kernel.bin"
@@ -58,7 +58,7 @@ EOF
 import os, sys, zipfile
 name = sys.argv[1]
 # the system image (its files are zlib inside it) and the payload (the kernel in LZ4, the small image) are compressed
-# already: deflating their 5 GB again made the zip a little smaller for two minutes of a runner's time
+# already: deflating them again made the zip a little smaller for two minutes of a runner's time
 stored = ('system.apfs', 'u880.payload')
 with zipfile.ZipFile(name + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
     for root, _, files in os.walk(name):
