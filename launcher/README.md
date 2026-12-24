@@ -112,6 +112,10 @@ As the port's own scripts keep them ([docs/DESIGN.md](../docs/DESIGN.md)):
   when its time is up (`loader_return_after`, SECS); a hang is the hypervisor watchdog's; a host that goes away leaves a loader
   that resets by itself 180 s after its last word; and the launcher's last command is always `fastboot reboot`.
 - **Under 25 % of battery nothing is run, and nothing before Android is up as a whole.**
+- **The tablet is left in Android as a whole.**  After a run the launcher waits for Android up as a whole; where the host's
+  adb server has held the tablet "offline" for a minute (seen on 2026-12-24: the tablet was up, and `adb devices` said
+  offline for minutes after the tablet had been the loader, the firmware's fastboot and Android in one session), the
+  server is started again and the waiting goes on.
 - **What is run is seen home.**  The payload must keep the loader on USB (its `usb` entry) and must say how long the kernel runs
   (`loader_return_after`); a payload without either is refused.  What the loader found on the storage is compared with the map
   before anything is written or run; an image the tablet was not proved to hold is proved where it lies (the loader's CRC-32

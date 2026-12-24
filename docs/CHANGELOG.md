@@ -999,6 +999,10 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **The launcher waits for Android with the host's adb server kept honest (2026-12-24, run 959).**  After a run the tablet
+  was up as a whole and the launcher said it was not: `adb devices` held it "offline" for minutes, after the tablet had been
+  the loader, the firmware's fastboot and Android in one session; a new adb server sees it at once.  When the state is
+  offline for a minute, the launcher starts the server again and goes on waiting.
 - **The Files app's "On My iPad" lists what is there (2026-12-24, the Alldocube U880; runs 953 and 958 without, 960
   with).**  The page said "content unavailable: the connection to the server timed out", and the port's own hook said why
   at every boot: "the boot volume's node: MISSING (TGlobalNodes::BootNode() is nil) -- file URLs are answered nil, not

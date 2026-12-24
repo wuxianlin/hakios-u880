@@ -212,6 +212,32 @@ def android_up():
     return out.strip() == '1'
 
 
+def android_up_unstuck():
+    """android_up(); and a host whose adb server holds the tablet "offline" for a minute has the server started again (seen
+    2026-12-24, run 959: the tablet was up as a whole, and `adb devices` said offline for minutes after the tablet had been
+    the loader, the firmware's fastboot and Android in one session; a new server sees it at once)"""
+    if android_up():
+        android_up_unstuck.since[0] = None
+        return True
+    now = time.time()
+    if any(one == 'offline' for _, one in devices('adb')):
+        since = android_up_unstuck.since
+        if since[0] is None:
+            since[0] = now
+        elif now - since[0] > 60:
+            since[0] = None
+            say("the host's adb server has held the tablet offline for a minute: the server is started again")
+            adb('kill-server', timeout=10)
+            time.sleep(2)
+            adb('start-server', timeout=30)
+    else:
+        android_up_unstuck.since[0] = None
+    return False
+
+
+android_up_unstuck.since = [None]
+
+
 def until(test, seconds, step=0.5):
     """test() until it answers true, or the seconds are over: what it answered last"""
     end = time.time() + seconds
@@ -257,7 +283,7 @@ def gate(what):
     if where != 'android':
         to_android(where)
     if not android_up():
-        until(android_up, 240) or die(f'Android is not up as a whole (sys.boot_completed): not {what}')
+        until(android_up_unstuck, 240) or die(f'Android is not up as a whole (sys.boot_completed): not {what}')
         # its start is not over with that: asked for its boot loader two seconds after it was up as a whole, a tablet took a
         # minute and more to shut down, and once came into its boot loader answering nothing (2026-12-21)
         say(f'{clock()} Android up as a whole; {SETTLE} s for its start to settle')
@@ -1225,7 +1251,7 @@ def session(work, tag, t0, system, size, sha, secs, verify, resident, second):
             'is made in a new session')
         say('fastboot reboot')
         fb('reboot', timeout=30)
-        until(android_up, 300)
+        until(android_up_unstuck, 300)
         return boot(secs, verify, resident, second=True)
 
     # --- the payload over USB: the kernel and the small image
@@ -1280,7 +1306,7 @@ def session(work, tag, t0, system, size, sha, secs, verify, resident, second):
         out = LOGS / f'screen-{tag}.png'
         png(out, *shot)
         say(f'the picture at the end of the run: {out}')
-    up = until(android_up, 240)
+    up = until(android_up_unstuck, 240)
     say(f'Android up at +{since(t0)} s' if up else
         'Android is not up as a whole four minutes after: it is still starting, or the power key is wanted (held about ten '
         'seconds)')
@@ -1491,7 +1517,7 @@ def reboot():
         say('rebooting Android')
     elif to_android(where):
         say('back to Android (half a minute or so)')
-    if until(android_up, 240):
+    if until(android_up_unstuck, 240):
         say('Android up')
     else:
         say('Android is not up as a whole four minutes later: it is still starting, or the power key is wanted (held about ten '
