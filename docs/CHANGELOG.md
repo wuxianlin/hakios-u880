@@ -1043,6 +1043,21 @@ changelog is no feature), newest first, as they are in the tree's.
   `surftrace_of=`: the user stack of whoever makes a port of a traced surface, and the process a port's last right dies in.
   (The test page's HEVC film carries the tag `hev1`, which Safari does not play: it showed that it cannot before and
   after.)
+- **The Metal-on-Vulkan road's shader cache has its directory (2026-12-24, the Alldocube U880; runs 963 to 965).**
+  `HakiosMetalCA.m` keeps each process's compiled stages in `/private/var/db/m2v/UID` when that directory is root's and
+  01777 (the reasons of `hm_own_cache_dir()`), and var_store keeps those across boots; the skeleton of `/private/var`
+  never made it -- its line was there for the other road's directory (`db/hakios-metal-cache`) only --, so every process
+  went to `/private/var/tmp/m2v`, root's and empty at every boot, and iconservicesagent, of the user `_iconservices`, was
+  refused there and had no device at all: it composed the graphic icons of Settings' rows on the processor, and of its 28
+  rows 14 came out with no pixel that has any alpha (Wi-Fi, Bluetooth, Battery, Camera, Control Center, Home Screen & App
+  Library, Multitasking & Gestures, About, iPad Storage, AppleCare & Warranty, Picture in Picture, Dictionary, Fonts,
+  Keyboard) -- the owner's "many icons of the left sidebar are not shown".  The line is in
+  (`darwin/userland/root26-darwin.sh`).  With it, and the agent shown the device on both gates (boot-args `metal_all=1
+  metal_hide=nobody`), its cache is `/private/var/db/m2v/276`, it opens the device, and 24 of the 28 rows come out whole
+  (`gicons`, a tool of the runs, asks the agent for each row's picture as Settings does and counts the pixels); four are
+  still blank on that road -- Wi-Fi, Multitasking & Gestures, Control Center, Home Screen & App Library --, and by default
+  the agent is still hidden from the device (`metal_procs=SpringBoard metal_hide=iconservicesagent` in the board's
+  configuration), so Settings shows the fourteen.
 - **The launcher waits for Android with the host's adb server kept honest (2026-12-24, run 959).**  After a run the tablet
   was up as a whole and the launcher said it was not: `adb devices` held it "offline" for minutes, after the tablet had been
   the loader, the firmware's fastboot and Android in one session; a new adb server sees it at once.  When the state is
