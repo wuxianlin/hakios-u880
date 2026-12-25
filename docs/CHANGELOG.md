@@ -1135,6 +1135,21 @@ changelog is no feature), newest first, as they are in the tree's.
   received in, was zeroed to say that no payload is there any more before the piece was written to the storage
   (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
   the header is zeroed after the piece is written.
+- **The tablet's data volume, repaired by hand after a day of SpringBoard trapping at boot: the system containers of a
+  volume's first boot have no access entries (2026-12-25, the Alldocube U880; runs 985 to 1016).**  After a run on NativeMetal
+  (984) every boot of the Metal-over-Vulkan road trapped SpringBoard as it started -- a `brk #0` in BaseBoardUI by
+  PosterUIFoundation and PaperBoardUI, 13 to 48 times a boot, the screen black with a spinner.  Not the display path (as many
+  with scanout off and with it on) and not of the day's changes to the kernel: the data volume's.  Found by halves, with
+  `var_store_skip` and short boots that save nothing (992 to 1012), down to one container: `containers/Data/System/98AAE69E…`,
+  SpringBoard's own system container as the volume's first boot had made it -- its directories root's and of mode 0, owner
+  -2, with no access entries, so that SpringBoard, which runs as mobile, cannot enter it.  The container manager, making it
+  again in a later boot (1013: the saved one left out at the load, the volume then saved by hand), puts two entries on its
+  directories, and SpringBoard has lived through every boot since, on both roads (1014 to 1016, after a NativeMetal run
+  with the same gestures as 984).  Not known: what of a first boot leaves the entries out, and what since 984 makes
+  SpringBoard's wallpaper system want that container.  Twelve of the 28 system containers of that first boot are made the
+  same way (root's, no entries: apsd's, lsd's, backboardd's among them) and are kept in the volume.  Nothing of this is in
+  the tree: the store was read from the host by tools written for the day (`hakios-pin map` for the pinned file's blocks;
+  the archive's entries: header, path, attributes, contents, each entry padded to 8).
 - `make check` lints again, and the CI's check job runs the tree's lint (`tools/lint.sh`) on the tree it assembles:
   three failures had collected that nobody ran (the check job parsed the scripts only) -- the userland's copy of
   `board/audio.h` did not say `TABLET_FW_MAX`; five comments named the device repository's launcher by the project's
