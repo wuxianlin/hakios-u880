@@ -975,6 +975,39 @@ changelog is no feature), newest first, as they are in the tree's.
   eGPIO's two bits, 11 and 12; a word written whole cleared 12 on those pads, and the panel's reset (gpio177) and the
   Bluetooth controller's enable (gpio156) were no longer driven from the moment each was first "driven" (an Alldocube
   U880, 2026-12-04). `gpio_cfg()` keeps `[15:10]` of what it finds and sets 12 where 11 is.
+- **The window server's frames are shown by the display controller itself: no copy of a frame by the processor
+  (2026-12-25, the Alldocube U880; runs 971 without, 974 to 979 by steps, 981 the image built of the repository's
+  patches).**  Every frame was copied into a buffer of the display driver's by kernel threads -- 4.2 ms of processor
+  time a frame, 2.40 s of kernel_task in every 10 over a run -- although the driver shows a surface as it is where the
+  kernel's memory has pages below 4 GB (`fb_scanout`, `MiniIOSurfaceSetScanout`): on the Alldocube U880 the kernel's
+  memory is one block from 36 GB up, and "no piece of 13680 KB below 4 GB" was all it had to say.  Now the four pieces
+  are cut out of the loader's low DMA memory (128 MB below 4 GB, the boot-args `lowdma=`, `lowdma_mb=`): under the
+  flipping buffers and above the first 24 MB, where the devices' 32-bit buffers are taken from; mapped Normal
+  non-cacheable as those are (the pmap's second range, widened); and made buffer descriptors over a physical range
+  (`MiniIOSurfaceLowMemory`, `MiniIOSurfaceSetScanoutLow`).  They are made when the window server's first frame says how
+  big it is -- iPadOS 27.2 asks 14221312 bytes of a 1488 x 2266 frame whose rows take 13987840 --: four of 13904 KB, the
+  first at 0xb6000000.  The pipe fetches the surface and its scaler stretches it to the panel; every frame of the home
+  screen and of Settings is shown so, with no underrun and no crash.
+  Measured by the job list of continuous movement with `touch_lat=1` (four flicks across the home screen, the same each
+  time): the copy is gone (a frame's ready to done 4.2 ms to 0.013 ms), kernel_task 2.40 s to 1.7-1.8 s in every 10,
+  backboardd as before; the flicks 14.3 frames a second to 15.4-17.0 (one frame to the next p50 45 ms to 37-39, p10 23
+  to 17), the boot's first home screen 3.7 frames a second to 4.8-5.1.  The same on NativeMetal (980): every frame by
+  address, one frame to the next p50 19.5 ms while the flicks move, 6.4 s of the processors in every 10 against 13.7.
+  What is left of a frame's time on the Metal-over-Vulkan road is the window server's own: its GPU's fence (12 ms a
+  frame) and 15 ms between its swaps.
+  Two things were found on the way, and the second is why the first runs were slower with scanout than without (10.4 to
+  11.0 frames a second of the flicks, runs 974 to 976).  (1) iPadOS 27.2's window server turns three surfaces in a
+  strict order (1, 3, 4), and the driver kept the one on the panel until the next swap came: it is let go at the refresh
+  that takes the next frame now (`flipRetire`, a thread call at the first readout after the flush).  (2) The GPU's
+  service waits a submission while a surface it draws into is being copied to the panel (`shownReading`, 30 ms at the
+  most), and the hold of a scanout surface was counted so too.  Turnip names every buffer of the device in every
+  submission, each READ and WRITE (`tu_knl_drm_msm.cc`: the list is there for the kernel to pin, not to say what is
+  drawn into), so every submission of the window server waited for the surface on the panel -- which is let go only by
+  the next frame, the one that submission draws: 858 waits of a run, every one to its 30 ms.  The hold of a scanout
+  surface is `MiniIOSurfaceCopy`'s alone now (which it already was, for its memory's sake), and `shownReading` counts a
+  copy, as its comment says.  A boot-arg of the step, `fb_scanout_nc`, mapped the pieces cacheable for a comparison and
+  made no difference (runs 975 and 976): it is gone.  Not seen yet: the panel by eye under scanout -- the screenshots
+  read the surface, not the panel.
 - **The system image is the IPSW's system volume whole -- every language, font, sound and application (2026-12-24, the
   Alldocube U880, run 958).**  The image was pruned by rules carried over from 16.5's, 62,712 of the volume's 248,678
   files: every `.lproj` but the English, every font over 25 MB, whole directories of `/System/Library`, the sounds of
