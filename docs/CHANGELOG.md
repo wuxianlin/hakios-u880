@@ -998,7 +998,8 @@ changelog is no feature), newest first, as they are in the tree's.
   Two things were found on the way, and the second is why the first runs were slower with scanout than without (10.4 to
   11.0 frames a second of the flicks, runs 974 to 976).  (1) iPadOS 27.2's window server turns three surfaces in a
   strict order (1, 3, 4), and the driver kept the one on the panel until the next swap came: it is let go at the refresh
-  that takes the next frame now (`flipRetire`, a thread call at the first readout after the flush).  (2) The GPU's
+  that takes the next frame now (`flipRetire`, a thread call at the first readout after the flush; armed for a surface
+  of the window server's only -- a frame copied by the processor is let go at the next swap, as it always was).  (2) The GPU's
   service waits a submission while a surface it draws into is being copied to the panel (`shownReading`, 30 ms at the
   most), and the hold of a scanout surface was counted so too.  Turnip names every buffer of the device in every
   submission, each READ and WRITE (`tu_knl_drm_msm.cc`: the list is there for the kernel to pin, not to say what is
