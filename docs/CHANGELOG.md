@@ -1052,6 +1052,14 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **rwtouch says which frame its positions are in (2026-12-25, the Alldocube U880; run 982).**  Its comment promised fractions
+  of the screen, 0 0 the top left corner.  The node takes the touch screen's own frame, and on the Alldocube U880 UIKit's
+  picture is turned 180 from it (the event server sets GraphicsOrientation 2 on the touch service, and the screenshots of
+  the window server's surfaces come out upside down): a tap written for a point of the screen landed at the point turned
+  half round, a drag written for Settings' list fell in the twenty points between the sidebar and the cards, where nothing
+  scrolls, and "swipe up from the bottom edge" pulled the notification centre down.  A tap written (0.594, 0.374) opened
+  the camera, whose icon lies at (0.406, 0.626) of the screen as UIKit shows it; with the positions turned, a drag in
+  Settings' list moved it (527 frames in 20 s, run 983).  The comment says so now; the tool is as it was.
 - **A film in Safari plays on and the camera's preview moves: the window server is told of each frame shown (2026-12-24,
   the Alldocube U880; runs 953, 954, 955, 958 and 961 without, 962 with).**  The owner's first evening with the CI's image:
   Safari's video and the camera's preview stood still.  The decoder answered 120 calls in 1.4 s and dropped every picture

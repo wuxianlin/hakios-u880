@@ -2,7 +2,7 @@
 
 The Alldocube U880's port of HakiOS: one of a series of six on hakios-xnu-kernel's branch common at 507298ae (kernel/BASE), made
 of the working tree as it stood on 2026-12-21 (the kernel 372a57d7624b8b1c's tree).  What this patch changes is what had to
-change in the repository's own files: 21.  The feature's files that are the port's own -- its drivers among them -- are not
+change in the repository's own files: 22.  The feature's files that are the port's own -- its drivers among them -- are not
 in a patch: they are kernel/overlay/, laid over the tree as they are (24 of them here).
 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
@@ -2194,3 +2194,25 @@ index 92f975509b40fe273cb7032c7208c96b8e01e9ab..2201b3cb25da8a46ccdaf3cd60e041b4
  	/*
  	 * Battery hooks on UIDevice: these are the methods every app and SpringBoard itself calls, so
  	 * hooking them here in the SpringBoard process covers both the status bar and any app that
+diff --git a/userland/userland/src/rwtouch.c b/userland/userland/src/rwtouch.c
+index 6523c6e0d1fee1ccc1afd83a7d7d4892e968fb19..4ffba6a673a08176073fc031efd83b56cbe8aeac 100644
+--- a/userland/userland/src/rwtouch.c
++++ b/userland/userland/src/rwtouch.c
+@@ -22,9 +22,15 @@
+  *   read                         print the samples that arrive, forever (to watch the queue)
+  *   notify NAME                  post a Darwin notification (com.hakios.unlock: see inject_sb.c)
+  *   clock                        how long short sleeps really take (a check of the kernel's timers)
+- * Positions are fractions of the screen: 0 0 is the top left corner, 1 1 the bottom right.
+- * Example, "swipe up from the bottom edge two minutes after boot":
++ * Positions are fractions of the touch screen's own frame, as /dev/hakios-touch takes them (board/input.h): 0 0 is the
++ * frame's top left corner, 1 1 its bottom right.  Where UIKit's picture is turned from that frame the screen is turned
++ * too, and a point at (x, y) of the screen as UIKit shows it is written (1-x, 1-y): on the Alldocube U880 the window
++ * server renders turned 180 into the panel's frame (the event server's GraphicsOrientation is 2, and the framework turns
++ * the digitizer's coordinates itself), so a swipe up its screen is one down the touch screen's frame.
++ * Example, "swipe up from the bottom edge two minutes after boot", on a phone whose frames are one:
+  *   rwtouch wait 120 swipe 0.5 0.99 0.5 0.4 250
++ * and on the Alldocube U880:
++ *   rwtouch wait 120 swipe 0.5 0.01 0.5 0.6 250
+  */
+ #include <fcntl.h>
+ #include <mach/mach_time.h>
