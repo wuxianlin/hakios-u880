@@ -126,7 +126,7 @@ index 9ea5efe49b41b9cea55fdd2077146b006bf76e9f..5c611eb20d3998da7fa9e40045f8d71a
    - a command-mode and a video-mode panel, on two of the tests' stand-in phones (`workbench/devices/`)
    - `backlight=1` reads only
 diff --git a/Documentation/boot-args.md b/Documentation/boot-args.md
-index 9b4f49e4e8f76a528408bb8e77b632f8d774c072..e495a5659361165b07d6d38147a3c9f1cee909f9 100644
+index 9b4f49e4e8f76a528408bb8e77b632f8d774c072..869ace28764bb7c6dc3333e7d23a90739a5c34e0 100644
 --- a/Documentation/boot-args.md
 +++ b/Documentation/boot-args.md
 @@ -2,7 +2,7 @@
@@ -262,7 +262,7 @@ index 9b4f49e4e8f76a528408bb8e77b632f8d774c072..e495a5659361165b07d6d38147a3c9f1
  | `touch_lat` | touch_lat=1: a line for every wait of a program's for the GPU that took a millisecond or more ("tl: f KIND US at US"), for telling apart what holds a frame up (tools/frames.py). |
  
  ### `iokit/Kernel/MiniIOMobileFramebuffer.cpp`
-@@ -152,7 +231,10 @@ beside the code, so the file named in each heading has the full explanation.
+@@ -152,10 +231,13 @@ beside the code, so the file named in each heading has the full explanation.
  | `fb_flip` | Flipping (boot-arg fb_flip, 1 by default where the board names the pipe the firmware scans its framebuffer out through, soc: [display] scanout_pipe, ctl0; board: [screen] flip_region). |
  | `fb_fps` | and second by second ("fps:" lines, fb_fps=1, the default): the frames shown in it, the time they moved (the frame-to-frame times under FRAME_PAUSE), the longest of those, how many were over 20 ms (a refresh missed at 60 a second) and over 34 (two missed) |
  | `fb_hz` | 60 Hz (boot-arg fb_hz=N: at N), with one colour mode, 8-bit RGB. |
@@ -272,7 +272,11 @@ index 9b4f49e4e8f76a528408bb8e77b632f8d774c072..e495a5659361165b07d6d38147a3c9f1
 +| `fb_ram` | fb_ram=1: a frame that is to go into a buffer shown by address (flipping: the loader's low DMA memory on the Alldocube U880, Normal non-cacheable) is scaled into RAM first, as a frame of more than one layer is put together in RAM, and copied to that buffer after by all the drawers (copyBackBuffer())… |
  | `fb_scan` | The panel's own refresh (boot-arg fb_scan, on by default; bsd/dev/board/adreno.c says where it is read from). |
  | `fb_scan_lead` | fb_scan_lead=US: the first lead from a frame's start to its target, 1000 to 8000 microseconds (default 2000) |
- | `fb_scanout` | fb_scanout (1 by default, with flipping): a frame that is the window server's one surface over the whole display, made in one piece for it (MiniIOSurfaceSetScanout), is not copied at all -- the pipe fetches the surface itself and its scaler stretches it to the panel, as Android's display driver show… |
+-| `fb_scanout` | fb_scanout (1 by default, with flipping): a frame that is the window server's one surface over the whole display, made in one piece for it (MiniIOSurfaceSetScanout), is not copied at all -- the pipe fetches the surface itself and its scaler stretches it to the panel, as Android's display driver show… |
++| `fb_scanout` | fb_scanout (1 by default, with flipping): a frame that is the window server's one surface over the whole display, made in one piece for it (MiniIOSurfaceSetScanout), is not copied at all -- the pipes fetch the surface themselves and their scalers stretch it to the panel, as Android's display driver… |
+ | `fb_small` | fb_small=0: the drawers anywhere, as before. |
+ | `fb_threads` | fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see drawRows()). |
+ | `fb_yuv` | fb_yuv=1: a swap layer of two planes ('420f', '420v': a video's frames, the camera's preview) is drawn as well, under the others, and the four-byte layers drawn after it in that swap are laid over it by their alpha (premultiplied, as CoreAnimation renders them). iOS hands a video to the display as a… |
 @@ -163,6 +245,8 @@ beside the code, so the file named in each heading has the full explanation.
  | `fbscale` | fbscale=N: the same points drawn at N pixels a point instead of the iPhone's own scale (fbscale=2 on an iPhone X's 375 x 812 points). |
  | `fbtrace` | fbtrace=N: log the first N calls of every selector (default 3). |

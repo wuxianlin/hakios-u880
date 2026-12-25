@@ -986,7 +986,7 @@ changelog is no feature), newest first, as they are in the tree's.
   non-cacheable as those are (the pmap's second range, widened); and made buffer descriptors over a physical range
   (`MiniIOSurfaceLowMemory`, `MiniIOSurfaceSetScanoutLow`).  They are made when the window server's first frame says how
   big it is -- iPadOS 27.2 asks 14221312 bytes of a 1488 x 2266 frame whose rows take 13987840 --: four of 13904 KB, the
-  first at 0xb6000000.  The pipe fetches the surface and its scaler stretches it to the panel; every frame of the home
+  first at 0xb6000000.  The pipes fetch the surface and their scalers stretch it to the panel; every frame of the home
   screen and of Settings is shown so, with no underrun and no crash.
   Measured by the job list of continuous movement with `touch_lat=1` (four flicks across the home screen, the same each
   time): the copy is gone (a frame's ready to done 4.2 ms to 0.013 ms), kernel_task 2.40 s to 1.7-1.8 s in every 10,
@@ -1007,8 +1007,17 @@ changelog is no feature), newest first, as they are in the tree's.
   the next frame, the one that submission draws: 858 waits of a run, every one to its 30 ms.  The hold of a scanout
   surface is `MiniIOSurfaceCopy`'s alone now (which it already was, for its memory's sake), and `shownReading` counts a
   copy, as its comment says.  A boot-arg of the step, `fb_scanout_nc`, mapped the pieces cacheable for a comparison and
-  made no difference (runs 975 and 976): it is gone.  Not seen yet: the panel by eye under scanout -- the screenshots
-  read the surface, not the panel.
+  made no difference (runs 975 and 976): it is gone.  (3) The panel is not fed by one pipe: a panel on two DSI links
+  is fed by two interfaces, each by its mixer and its pipe, and each pipe has a window of half of the panel (the Alldocube
+  U880's 1600 x 2560: two of 800 x 2560, as the firmware left them).  The first runs set one pipe for the surface; the
+  other went on fetching it with the firmware's geometry, and the owner, looking at the panel in a run of the evening,
+  saw the picture only at the bottom and the rest grey.  Each pipe fetches the part of the surface under its own window
+  and stretches it to the window with its own scaler now (744 x 2266 to 800 x 2560 on each side), as Linux shares a
+  plane too wide for one pipe between two (`dpu_plane.c`); once the first of the window server's frames is on the
+  panel every pipe is read back, and one that does not hold what was set for it turns scanout off for the boot (the
+  frames copied, as before); a second rectangle of a pipe's among the fetchers leaves scanout off.  Runs 1018 to 1020:
+  both pipes hold what was set, no underrun, and the panel, by eye, is the picture whole (which no screenshot could
+  have said).
 - **The system image is the IPSW's system volume whole -- every language, font, sound and application (2026-12-24, the
   Alldocube U880, run 958).**  The image was pruned by rules carried over from 16.5's, 62,712 of the volume's 248,678
   files: every `.lproj` but the English, every font over 25 MB, whole directories of `/System/Library`, the sounds of
