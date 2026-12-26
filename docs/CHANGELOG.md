@@ -1096,8 +1096,22 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured idle after a short burst where it took a processor to 205 s before, the cache the same at the end (154
   files, 12.7 MB, mobile's; the window server's, uid 276, beside it).  flock, which the database kind is held together by,
   was tried on the data volume's files first (flocktest: taken, refused to a second descriptor and to another process).
-  Not changed: the lowering of AIR to NIR is done again at every boot (what the cache is keyed by), and the first wake of a
-  boot, 4.4 to 4.8 s after the key, which is not of the IR3 compiles.
+  Not changed: the lowering of AIR to NIR is done again at every boot (what the cache is keyed by) -- and the first wake of a
+  boot is of it (the next entry).
+
+- **The first wake of a boot: the lock screen 4.4 to 4.8 s after the key, the second wake's under a second.  Not solved;
+  found where it goes (2026-12-26, the Alldocube U880; runs 1036, 1037 and 1044 to 1046).**  backboardd's thread of
+  CoreAnimation takes 2.8 to 3.5 s of a processor at the first wake alone.  Not the wallpaper's stripes: the window server
+  draws those by the path renderer when SwiftUI shows them (libhakios-wallpaper turns them into pictures by a timer's
+  look, every five seconds after its first minute); looked at before every commit instead (a run loop observer ahead of
+  CoreAnimation's), the first wake was the same 4.8 s, and that is not kept.  The kernel's profiler on the window server
+  (hakios_prof=backboardd, hakios_prof_secs=1, the second before the lock screen's first frame): its hottest code is the
+  plug-in's own, Mesa's NIR at work -- nir_opt_peephole_select, nir_algebraic_impl, copy_prop_vars_cf_node,
+  nir_remove_dead_variables, nir_lower_global_vars_to_local, the hash tables under them --: the lowering of AIR to NIR and
+  its optimization, a second and more for each of the lock screen's backdrop pipelines
+  (CS-TPG-SPEC fn=backdrop_capture_compute_tile_lph), made as the frame that first needs them is drawn.  The disk cache
+  of IR3 variants is keyed by the NIR this leaves, so it covers none of it; the second wake finds the pipelines made.  The
+  lever is a cache of what the lowering leaves, keyed by the AIR function and the compile's options, or of whole pipelines.
 
 - **rwtouch says which frame its positions are in (2026-12-25, the Alldocube U880; run 982).**  Its comment promised fractions
   of the screen, 0 0 the top left corner.  The node takes the touch screen's own frame, and on the Alldocube U880 UIKit's
