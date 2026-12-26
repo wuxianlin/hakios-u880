@@ -1111,8 +1111,23 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
-- **The first wake of a boot: the lock screen 4.4 to 4.8 s after the key, the second wake's under a second.  Not solved;
-  found where it goes (2026-12-26, the Alldocube U880; runs 1036, 1037 and 1044 to 1046).**  backboardd's thread of
+- **The plug-in's cache of whole pipelines is kept from boot to boot: the first wake of a boot 0.16 s after the key
+  (2026-12-26, the Alldocube U880; runs 1049 and 1050).**  The plug-in has a disk cache of its own, of whole pipelines
+  (air_cache.cpp: a pipeline's IR3 and its reflection, keyed by the function's AIR and the compile's options), which the
+  entries above took for a cache of AIR alone: by the frontend's choice of its directory it went to /var/tmp, empty at
+  every boot, so every pipeline was lowered to NIR again by every boot -- and with the IR3 variants' cache warm the first
+  wake still waited 4.4 to 4.8 s for the lock screen's backdrop pipelines to be lowered.  tools/gpu/native-metal/patches/0007:
+  the cache beside the compilers' ones, /private/var/db/native-adreno-metal-cache/UID/air/, the bundle's identity in its key
+  (the revision of the compiler ends in the image's LC_UUID, as Mesa's own cache is told of a build), 64 MiB a user and the
+  oldest entries out first.  NATIVE_METAL_AIR_CACHE_KEPT=0 leaves the choice upstream's, NATIVE_METAL_AIR_CACHE_MAX_MB=
+  names the bound, NATIVE_METAL_AIR_CACHE_LOG=1 says each found and stored.  Seen: a boot on the cold cache (1049: 12.7 MB
+  in 154 files before it, 23.0 MB in 1628 after), then one on the warm (1050): the lock screen's first frame 0.16 s after
+  the key, no compile of over 200 ms, cameracaptured idle from the first look at it, and in the log's last 140 s
+  seventeen pipelines found and none stored.
+
+- **The first wake of a boot: the lock screen 4.4 to 4.8 s after the key, the second wake's under a second -- found where it
+  went, and solved by the entry before it (2026-12-26, the Alldocube U880; runs 1036, 1037 and 1044 to 1046; 0.16 s in
+  1050).**  backboardd's thread of
   CoreAnimation takes 2.8 to 3.5 s of a processor at the first wake alone.  Not the wallpaper's stripes: the window server
   draws those by the path renderer when SwiftUI shows them (libhakios-wallpaper turns them into pictures by a timer's
   look, every five seconds after its first minute); looked at before every commit instead (a run loop observer ahead of
@@ -1123,7 +1138,7 @@ changelog is no feature), newest first, as they are in the tree's.
   its optimization, a second and more for each of the lock screen's backdrop pipelines
   (CS-TPG-SPEC fn=backdrop_capture_compute_tile_lph), made as the frame that first needs them is drawn.  The disk cache
   of IR3 variants is keyed by the NIR this leaves, so it covers none of it; the second wake finds the pipelines made.  The
-  lever is a cache of what the lowering leaves, keyed by the AIR function and the compile's options, or of whole pipelines.
+  plug-in's own cache of whole pipelines was the lever all along (the entry before this one).
 
 - **rwtouch says which frame its positions are in (2026-12-25, the Alldocube U880; run 982).**  Its comment promised fractions
   of the screen, 0 0 the top left corner.  The node takes the touch screen's own frame, and on the Alldocube U880 UIKit's

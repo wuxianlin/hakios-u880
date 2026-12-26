@@ -1,0 +1,405 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
+--- a/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
+@@ -75,6 +75,14 @@ NmAirStatus nm_air_compile_cached(NmAirCompiler *compiler,
+                                   NmAirCompiledShader *out_shader,
+                                   int *out_cache_hit);
+ 
++/* hakios-u880 (tools/gpu/native-metal/patches/0007): the directory the port keeps from boot to boot for this cache
++ * (what a compile leaves, the IR3 and its reflection, is not lowered again by the next boot): this user's "air" beside
++ * the compilers' disk caches, /private/var/db/native-adreno-metal-cache/UID/air, made on the first call.  NULL where
++ * the port has no such place, or with NATIVE_METAL_AIR_CACHE_KEPT=0: then the caller chooses as it did.  What is kept
++ * there is of one build: the compiler revision (nm_air_compiler_revision) carries the image's UUID, and the directory
++ * is held under NATIVE_METAL_AIR_CACHE_MAX_MB (air_cache.cpp). */
++const char *nm_air_cache_kept_dir(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
+--- a/cpp/air-to-nir/src/air_cache.cpp
++++ b/cpp/air-to-nir/src/air_cache.cpp
+@@ -6,17 +6,21 @@
+ #include <array>
+ #include <atomic>
+ #include <cerrno>
++#include <cstdarg>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <ctime>
++#include <dirent.h>
+ #include <fcntl.h>
+ #include <map>
+ #include <string>
+ #include <memory>
+ #include <mutex>
++#include <sys/file.h>
+ #include <sys/mman.h>
+ #ifdef __APPLE__
++#include <os/log.h>
+ #include <sys/param.h>
+ #include <sys/mount.h>
+ #else
+@@ -490,6 +494,142 @@ bool deserialize_reflection_scalars(Reader &rd, NmAirReflection &r) {
+     return ok;
+ }
+ 
++// ---- Said of the cache, and its size (hakios-u880, tools/gpu/native-metal/patches/0007) --------------------------------
++//
++// What this cache keeps is a whole pipeline -- the IR3 and its reflection, all that nm_air_compile() leaves --, by the
++// AIR function's bytes and the compile's options.  Kept from boot to boot (nm_air_cache_kept_dir), it spares a boot the
++// lowering of the AIR to NIR and its optimization, which the IR3 disk cache of the compilers cannot: that is keyed by the
++// NIR this leaves, and on the Alldocube U880 (HakiOS) the first wake of every boot lowered the lock screen's backdrop
++// pipelines again, a second and more each (2026-12-26).  Two things a cache kept asks for: a line that says whether it was
++// found (NATIVE_METAL_AIR_CACHE_LOG=1), and a bound -- the port's store has a slot for all it keeps, and nothing here
++// threw an old entry away.
++
++bool cache_talks() {
++    static const bool sTalks = []() {
++        const char *e = std::getenv("NATIVE_METAL_AIR_CACHE_LOG");
++        return e && e[0] != '\0' && e[0] != '0';
++    }();
++    return sTalks;
++}
++
++/* one line, on stderr and in the unified log (on HakiOS a program's stderr is not seen everywhere) */
++void cache_say(const char *fmt, ...) {
++    char line[512];
++    va_list args;
++
++    va_start(args, fmt);
++    std::vsnprintf(line, sizeof(line), fmt, args);
++    va_end(args);
++    std::fprintf(stderr, "[NM-AIR pid=%d] air cache: %s\n", static_cast<int>(::getpid()), line);
++#ifdef __APPLE__
++    os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
++#endif
++}
++
++/* The first 16 hex of a key: enough to tell one entry from another in a line */
++void key_head(const NmAirCacheKey &key, char out[17]) {
++    std::memcpy(out, key.hex, 16u);
++    out[16] = '\0';
++}
++
++constexpr uint64_t kKeptCacheMaxBytes = 64ull << 20;     // a user's: about 8 000 pipelines
++constexpr uint64_t kTrimAfterBytes = 8ull << 20;         // the store's since the last look at the size, then another
++
++/* The bound of a user's cache: NATIVE_METAL_AIR_CACHE_MAX_MB names another in MiB (0: none; not a number: the default) */
++uint64_t cache_max_bytes() {
++    static const uint64_t sMax = []() -> uint64_t {
++        const char *e = std::getenv("NATIVE_METAL_AIR_CACHE_MAX_MB");
++        if (e && e[0] != '\0') {
++            char *end = nullptr;
++            const unsigned long long mb = std::strtoull(e, &end, 10);
++            if (end && *end == '\0' && mb <= 4096ull) return mb << 20;
++        }
++        return kKeptCacheMaxBytes;
++    }();
++    return sMax;
++}
++
++std::atomic<uint64_t> g_bytes_stored_since_trim{0};
++
++struct CacheEntryOnDisk {
++    time_t written;
++    uint64_t size;
++    std::string path;
++};
++
++/*
++ * DIR under MAX bytes: its entries (the 256 shard directories' *.nmir3) are taken down with their times of writing, and
++ * the oldest are unlinked until the newest fit in three quarters of the bound -- the way the port's store keeps the
++ * newest of the Metal-on-Vulkan road's caches (init/var_store.c, M2V_KEPT_BYTES).  By the time of writing, not of the
++ * last use: an entry is not touched when it is found, so a boot that finds everything writes nothing to the volume; what
++ * is taken down and still wanted is compiled and written again, and is then the newest.  One trims at a time, in a
++ * process and among them: flock on a file beside the entries, and one that finds it taken lets it be (the next store's
++ * turn comes).  An entry unlinked while another reads it stays whole for that reader (the name goes, the open file
++ * remains); one unlinked just after another stored it is stored again when it is next missed.
++ */
++void trim_cache_dir(const std::string &dir, uint64_t max_bytes) {
++    const int lfd = ::open((dir + "/.trim.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
++    if (lfd < 0) return;
++    if (::flock(lfd, LOCK_EX | LOCK_NB) != 0) {
++        ::close(lfd);
++        return;
++    }
++    static constexpr char kHex[] = "0123456789abcdef";
++    std::vector<CacheEntryOnDisk> entries;
++    uint64_t total = 0;
++    for (unsigned shard = 0; shard < 256u; ++shard) {
++        const std::string sub = dir + "/" + kHex[shard >> 4] + kHex[shard & 0xFu];
++        DIR *d = ::opendir(sub.c_str());
++        if (!d) continue;
++        const int dfd = ::dirfd(d);
++        while (const struct dirent *de = ::readdir(d)) {
++            const char *name = de->d_name;
++            const size_t len = std::strlen(name);
++            // a temp file of a store that did not end (a crash, a power loss) is an hour old or more; one in flight is not
++            if (len > 4u && std::memcmp(name + len - 4u, ".tmp", 5u) == 0) {
++                struct stat st{};
++                if (dfd >= 0 && ::fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
++                    ::time(nullptr) - st.st_mtime > 3600) {
++                    (void)::unlinkat(dfd, name, 0);
++                }
++                continue;
++            }
++            // an entry's name is the key's 64 hex and ".nmir3" (cache_entry_path)
++            if (len != 70u || std::memcmp(name + 64u, ".nmir3", 7u) != 0) continue;
++            struct stat st{};
++            if (dfd < 0 || ::fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
++                st.st_size <= 0) {
++                continue;
++            }
++            entries.push_back(
++                CacheEntryOnDisk{st.st_mtime, static_cast<uint64_t>(st.st_size), sub + "/" + name});
++            total += static_cast<uint64_t>(st.st_size);
++        }
++        ::closedir(d);
++    }
++    const uint64_t before = total;
++    uint32_t taken = 0;
++    if (total > max_bytes) {
++        std::sort(entries.begin(), entries.end(), [](const CacheEntryOnDisk &a, const CacheEntryOnDisk &b) {
++            if (a.written != b.written) return a.written < b.written;
++            return a.path < b.path;
++        });
++        const uint64_t keep = max_bytes - max_bytes / 4u;
++        for (size_t i = 0; i < entries.size() && total > keep; ++i) {
++            if (::unlink(entries[i].path.c_str()) == 0) {
++                ++taken;
++                total -= entries[i].size;
++            }
++        }
++        cache_say("in %s: %zu entries of %.1f MiB were over the %llu MiB bound: %u of the oldest taken down, %.1f MiB left",
++                  dir.c_str(), entries.size(), static_cast<double>(before) / 1048576.0,
++                  static_cast<unsigned long long>(max_bytes >> 20), taken,
++                  static_cast<double>(total) / 1048576.0);
++    }
++    ::flock(lfd, LOCK_UN);
++    ::close(lfd);
++}
++
+ } // namespace
+ 
+ extern "C" {
+@@ -772,10 +912,15 @@ NmAirStatus nm_air_cache_compute_key(uint32_t chip_id,
+         out_key->hex[i * 2 + 1] = kHex[out_key->bytes[i] & 0xFu];
+     }
+     out_key->hex[64] = '\0';
++    if (cache_talks()) {
++        char head[17];
++        key_head(*out_key, head);
++        cache_say("the key %s is the function %s's", head, target_fn.c_str());
++    }
+     return NM_AIR_OK;
+ }
+ 
+-NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
++static NmAirCacheStatus store_entry(const char *cache_dir,
+                                     const NmAirCacheKey *key,
+                                     const NmAirCompiledShader *shader) {
+     if (!cache_dir || !cache_dir[0] || !valid_hex_key(key) || !shader ||
+@@ -986,6 +1131,44 @@ NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+     return NM_AIR_CACHE_STORED;
+ }
+ 
++NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
++                                    const NmAirCacheKey *key,
++                                    const NmAirCompiledShader *shader) {
++    struct timespec t0{};
++    ::clock_gettime(CLOCK_MONOTONIC, &t0);
++    const NmAirCacheStatus st = store_entry(cache_dir, key, shader);
++    if (cache_talks() && cache_dir && valid_hex_key(key)) {
++        struct timespec t1{};
++        ::clock_gettime(CLOCK_MONOTONIC, &t1);
++        const double ms = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1e3 +
++                          static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1e6;
++        char head[17];
++        key_head(*key, head);
++        if (st == NM_AIR_CACHE_STORED) {
++            // with what the store cost: the file is synced to the volume before its name is put on it
++            cache_say("stored %s in %s: %u bytes of IR3 and its reflection, in %.1f ms", head, cache_dir,
++                      shader ? shader->reflection.binary_bytes : 0u, ms);
++        } else {
++            // -1: not a pipeline this cache takes (store_entry's first look), -2: not written; 0: another is writing
++            // this entry (the Metal sandbox's naming alone)
++            cache_say("%s not stored in %s: status %d", head, cache_dir, static_cast<int>(st));
++        }
++    }
++    // The bound (trim_cache_dir): looked at after every kTrimAfterBytes stored, and never on a path that only is read
++    if (st == NM_AIR_CACHE_STORED && !is_metal_sandbox_cache_dir(cache_dir)) {
++        const uint64_t max_bytes = cache_max_bytes();
++        if (max_bytes != 0u) {
++            const uint64_t stored =
++                g_bytes_stored_since_trim.fetch_add(shader->ir3_byte_count) + shader->ir3_byte_count;
++            if (stored >= kTrimAfterBytes) {
++                g_bytes_stored_since_trim.store(0u);
++                trim_cache_dir(cache_dir, max_bytes);
++            }
++        }
++    }
++    return st;
++}
++
+ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
+                                           size_t raw_size,
+                                           uint32_t chip_id,
+@@ -1142,7 +1325,7 @@ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
+     return NM_AIR_CACHE_HIT;
+ }
+ 
+-NmAirCacheStatus nm_air_cache_load(const char *cache_dir,
++static NmAirCacheStatus load_entry(const char *cache_dir,
+                                    uint32_t chip_id,
+                                    const NmAirCacheKey *key,
+                                    NmAirCompiledShader *out_shader) {
+@@ -1182,6 +1365,27 @@ NmAirCacheStatus nm_air_cache_load(const char *cache_dir,
+     return decode_cache_blob(raw.data(), raw.size(), chip_id, key, out_shader);
+ }
+ 
++NmAirCacheStatus nm_air_cache_load(const char *cache_dir,
++                                   uint32_t chip_id,
++                                   const NmAirCacheKey *key,
++                                   NmAirCompiledShader *out_shader) {
++    const NmAirCacheStatus st = load_entry(cache_dir, chip_id, key, out_shader);
++    if (cache_talks() && cache_dir && valid_hex_key(key)) {
++        char head[17];
++        key_head(*key, head);
++        if (st == NM_AIR_CACHE_HIT) {
++            cache_say("found %s in %s: %u bytes of IR3", head, cache_dir,
++                      static_cast<unsigned>(out_shader->reflection.binary_bytes));
++        } else if (st == NM_AIR_CACHE_MISS) {
++            cache_say("no entry %s in %s", head, cache_dir);
++        } else {
++            // -3: an entry that is not whole (its sum does not match); -4: of another build, chip or key
++            cache_say("the entry %s in %s not taken: status %d", head, cache_dir, static_cast<int>(st));
++        }
++    }
++    return st;
++}
++
+ namespace {
+ struct MappedAirPack {
+     std::string path;
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -1,9 +1,14 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "air_to_nir/air_to_nir_cabi.h"
++#include "air_to_nir/air_cache_cabi.h"
+ #include "air_to_nir/air_to_nir.hpp"
+ #include "air_to_nir/bitcode_reader.hpp"
+ #include "air_to_nir/mtlb_parser.hpp"
+ #include "air_to_nir_internal.hpp"
++#ifdef NM_AIR_HAS_MESA
++// hakios-u880 (tools/gpu/native-metal/patches/0007): the image's identity, for the cache of whole pipelines (below)
++#include "util/build_id.h"
++#endif
+ 
+ #include <algorithm>
+ #include <cstdarg>
+@@ -359,8 +364,63 @@ void ir3_disk_cache_of(struct ir3_compiler *compiler, const char *name, const st
+ 
+ #endif // NM_AIR_HAS_MESA
+ 
++#ifdef NM_AIR_HAS_MESA
++/*
++ * The image this code is in, by its LC_UUID (hakios-u880, tools/gpu/native-metal/patches/0007).  The revision of the
++ * compiler is written by hand, and says of a source changed nothing; a pipeline kept by air_cache.cpp (what
++ * nm_air_compile() made of a function and its options) is of the code that made it, and a bundle built again would be
++ * answered the one before's.  Mesa's own disk cache takes the same bytes for the same reason (ir3_disk_cache.c,
++ * ir3_disk_cache_init: build_id_find_nhdr_for_addr; Mach-O identifies a build with its 16-byte LC_UUID), so the two
++ * caches are of one build, or of none of it.  Empty where the image has no UUID.
++ */
++std::string image_build_id_tag() {
++#if HAVE_BUILD_ID
++    const struct build_id_note *note =
++        build_id_find_nhdr_for_addr(reinterpret_cast<const void *>(&nm_air_compiler_revision));
++    if (!note) return std::string();
++    static const char kHex[] = "0123456789abcdef";
++    const uint8_t *bytes = build_id_data(note);
++    const unsigned n = std::min<unsigned>(build_id_length(note), 64u);
++    std::string tag = "+build";
++    for (unsigned i = 0; i < n; ++i) {
++        tag.push_back(kHex[bytes[i] >> 4]);
++        tag.push_back(kHex[bytes[i] & 0xFu]);
++    }
++    return tag;
++#else
++    return std::string();
++#endif
++}
++#else
++std::string image_build_id_tag() { return std::string(); }
++#endif // NM_AIR_HAS_MESA
++
+ } // namespace
+ 
++#ifdef NM_AIR_HAS_MESA
++/*
++ * Where the cache of whole pipelines is kept (air_cache.cpp; hakios-u880, patches/0007): this user's "air" beside the
++ * compilers' caches in the base above, so that the one rule of the port's keeps them all -- the data volume's store keeps
++ * /private/var/db/native-adreno-metal-cache/UID, and none of what the frontend picks without this, which went to /var/tmp,
++ * empty at every boot: every pipeline was lowered and optimized again by every boot, the lock screen's at the first wake
++ * (2026-12-26).  Not where the base is the one under /private/var/tmp (made again by every boot), and not with
++ * NATIVE_METAL_AIR_CACHE_KEPT=0: then NULL, and the frontend chooses as upstream does.
++ */
++const char *nm_air_cache_kept_dir(void) {
++    static const std::string sDir = []() -> std::string {
++        const char *e = std::getenv("NATIVE_METAL_AIR_CACHE_KEPT");
++        if (e && e[0] == '0' && e[1] == '\0') return std::string();
++        const std::string base = ir3_cache_directories();
++        if (base.empty() || base.rfind(kIr3CacheTemp, 0) == 0) return std::string();
++        const std::string dir = base + "/air";
++        return own_cache_dir(dir) ? dir : std::string();
++    }();
++    return sDir.empty() ? nullptr : sDir.c_str();
++}
++#else
++const char *nm_air_cache_kept_dir(void) { return nullptr; }
++#endif // NM_AIR_HAS_MESA
++
+ struct NmAirCompiler {
+     uint32_t chip_id = 0;
+ #ifdef NM_AIR_HAS_MESA
+@@ -824,7 +884,10 @@ const char *nm_air_compiler_revision(void) {
+         const size_t pos = base.find("-a750r3");
+         return (pos != std::string::npos) ? (tag + base.substr(pos)) : (tag + "-" + base);
+     }();
+-    return sRev.c_str();
++    // hakios-u880 (tools/gpu/native-metal/patches/0007): of the build too, whatever way above the tag was made -- the
++    // cache of whole pipelines (air_cache.cpp) is keyed by this
++    static const std::string sOfBuild = sRev + image_build_id_tag();
++    return sOfBuild.c_str();
+ }
+ 
+ uint32_t nm_air_compiler_chip_id(const NmAirCompiler *compiler) {
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -715,6 +715,22 @@ static const char *nm_v2_air_cache_dir(void) {
+             return;
+         }
+ 
++        // hakios-u880 (2026-12-26, tools/gpu/native-metal/patches/0007): the place the port keeps from boot to boot, beside
++        // the compilers' caches of its patches/0006 (/private/var/db/native-adreno-metal-cache/UID/air: the data volume's
++        // store keeps that tree, and none of what follows, which went to /var/tmp, empty at every boot -- docs/CHANGELOG.md,
++        // 2026-12-26).  This cache keeps a whole pipeline, the IR3 and its reflection, so a boot that finds it lowers
++        // nothing: the first wake of every boot lowered the lock screen's backdrop pipelines again, a second and more each
++        // (hakios_prof=backboardd, runs 1044 to 1046).  NATIVE_METAL_AIR_CACHE_KEPT=0 leaves the choice upstream's.
++        const char *keptDir = nm_air_cache_kept_dir();
++        if (keptDir && strlen(keptDir) < sizeof(sCacheDir)) {
++            memcpy(sCacheDir, keptDir, strlen(keptDir) + 1u);
++            sCacheEnabled = YES;
++            if (nm_v2_log_cache_enabled()) {
++                fprintf(stderr, "[NM-V2 pid=%d] cache[air] -> %s (kept by the port)\n", (int)getpid(), keptDir);
++            }
++            return;
++        }
++
+         // _windowserver (uid 88) owns /private/var/tmp/NativeAdrenoMetal.cache (mounted read-only
+         // at /Library/GPUBundles/NativeAdrenoMetal.cache by XNU gpucache-system-shader-cache-view.patch).
+         // Publish WindowServer's compiled IR3 shaders into air-v3 so every sandboxed client

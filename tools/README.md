@@ -100,7 +100,7 @@ it: the reference port has one for a bundle in a directory LaunchServices does n
     docker/build.sh image system                                     # the system image made again: the bundle is on the system volume
 
 NativeMetal ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal), BSD-2-Clause-Patent, at the commit the script names, with this
-repository's six patches beside it, `tools/gpu/native-metal/patches/`, and its files over them, `overlay/`) is a Metal driver written for
+repository's seven patches beside it, `tools/gpu/native-metal/patches/`, and its files over them, `overlay/`) is a Metal driver written for
 the Adreno itself: Apple's AIR, made of the shader source by Apple's own compiler service, to the Adreno's shaders by Mesa (AIR to NIR to
 ir3: the 14 archives of Mesa's compiler, at the commit NativeMetal pins, with the 39 patches UniXNU records for it), and command streams of
 its own (PM4) for the kernel.  No Vulkan, no Turnip, no metal2vulkan: the road the GPU's user space goes through today (`gpu/build.sh`)
@@ -123,12 +123,17 @@ compiled again at the next: before, the camera daemon's 324 of them were 22 s of
 boots.  A compiler's cache is made when the compiler first compiles -- the port's patch on Mesa beside it, `patches/mesa/0002`: a
 compiler names its cache's place, and makes the cache with its first shader --, so a compiler that compiles nothing leaves nothing.  The
 kind is Mesa's database, 64 MiB a compiler; `NATIVE_METAL_IR3_CACHE=0` turns it off, `NATIVE_METAL_IR3_CACHE_DIR=` names the place,
-`NATIVE_METAL_IR3_CACHE_LOG=1` says where each went (6).  The frontend is
+`NATIVE_METAL_IR3_CACHE_LOG=1` says where each went (6).  And
+the plug-in's own cache of whole pipelines (its `.nmir3` files: a pipeline's IR3 and its reflection, keyed by the function's AIR and
+the compile's options) is kept where these are, `<the same place>/air/`, with the bundle's identity in its key and 64 MiB a user:
+upstream's choice of its directory fell to /var/tmp, empty at every boot, so every pipeline was lowered to NIR again by every boot --
+the lock screen's backdrop ones at the first wake, a second and more each (7; `NATIVE_METAL_AIR_CACHE_KEPT=0` leaves the choice
+upstream's, `NATIVE_METAL_AIR_CACHE_MAX_MB=`, `NATIVE_METAL_AIR_CACHE_LOG=1`).  The frontend is
 written against the iOS 27 SDK: what the 16.5 SDK has not of it is in `overlay/objc/hakios-metal-sdk-compat.h`, forced into its compile.
 
 | Step | What comes out |
 | --- | --- |
-| `fetch` | `build/gpu/native-metal/`: UniXNU/NativeMetal at `7b8620cb` (that revision alone; `NM_URL=` names a mirror, and a bare repository at `build/gpu/native-metal/mirrors/NativeMetal.git` is taken before GitHub -- from wherever it comes, a tree not at the pin is refused) with the six patches by `git apply` and the overlay; UniXNU's list of Mesa patches and the 39 patches (`UNIXNU_RAW=` names their base); Mesa at `85fda3b3` as the one archive of that revision from the pin's own mirror (`MESA_URL=`).  Each is proven as it is taken: the archive by git's tree of the commit (`MESA_TREE`: the mirror writes the archive anew at every request, so its hash is worth nothing), and a tree already there by its HEAD's tree.  What is there already is not asked for again; no network is needed when all three are seeded under `build/gpu/native-metal/`.  A step that needs the tree makes it again first when the patches or the overlay changed |
+| `fetch` | `build/gpu/native-metal/`: UniXNU/NativeMetal at `7b8620cb` (that revision alone; `NM_URL=` names a mirror, and a bare repository at `build/gpu/native-metal/mirrors/NativeMetal.git` is taken before GitHub -- from wherever it comes, a tree not at the pin is refused) with the seven patches by `git apply` and the overlay; UniXNU's list of Mesa patches and the 39 patches (`UNIXNU_RAW=` names their base); Mesa at `85fda3b3` as the one archive of that revision from the pin's own mirror (`MESA_URL=`).  Each is proven as it is taken: the archive by git's tree of the commit (`MESA_TREE`: the mirror writes the archive anew at every request, so its hash is worth nothing), and a tree already there by its HEAD's tree.  What is there already is not asked for again; no network is needed when all three are seeded under `build/gpu/native-metal/`.  A step that needs the tree makes it again first when the patches or the overlay changed |
 | `rust` | the Rust side for `aarch64-apple-ios` with the port's transport (cargo feature `hakios-adreno7`): `build/gpu/native-metal/out/libnative_metal_v2_ffi.a` -- no network: the workspace has no crate outside it |
 | `mesa` | Mesa's compiler for iOS arm64: the 14 archives NativeMetal links, with the cross file `gpu/build.sh` gives Turnip, each checked object by object to be Mach-O arm64; then the port's own patches on the compiler after UniXNU's, `patches/mesa/` (the tree back to the commit when that set changes); with Mesa's disk cache built (`shader-cache`: zlib is the SDK's own), and the options kept as one sum, a tree configured with others made again |
 | `cpp` | `cpp/pm4-a740`, `cpp/compiler-shim` and `cpp/air-to-nir` for iOS arm64 against them |
