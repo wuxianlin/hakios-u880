@@ -42,7 +42,7 @@ run is `docs/CHANGELOG.md`):
 | --- | :-: | --- |
 | Boot | ✓ | `fastboot boot boot.img`: the firmware, the loader on USB, the kernel and the small image over USB; the system volume read from the tablet's storage by the kernel's own UFS driver; back in Android by itself when the time is up |
 | Display, touch, buttons | ✓ | The panel at 1488 x 2266, the light by the slider, the Novatek touch screen, the power and volume keys |
-| Lock, wake | ✓ | The power key locks the screen and wakes it |
+| Lock, wake | ✓ | The power key locks the screen and wakes it; the first wake of a boot a fraction of a second on either road, since what a boot compiled is kept for the next |
 | Speakers, microphones | ✓ | By the kernel's drivers, at the volume Darwin sets |
 | Wi-Fi | ✓ | The SoC's own Wi-Fi DSP: the network of `wifi.txt` beside the launcher is joined at every boot, and one joined from Settings too |
 | Bluetooth | ✓ | The controller with its firmware: pairing and devices |
@@ -57,6 +57,6 @@ run is `docs/CHANGELOG.md`):
 | TrollStore | ✓ | In the image (`/Applications/TrollStore.app`, its root helper in `/hakios/bin`): a decrypted `.ipa` installs on the tablet itself |
 | The App Store | ✗ | Apps as the App Store delivers them are encrypted for FairPlay, which is not here |
 | GPU: Metal over Vulkan | ✓ | The Adreno 732 behind its GMU: Mesa's Turnip, AdrenoMetal's frontend and metal2vulkan's runtime, built of this repository; the device is shown to the window server, SpringBoard and a few more and hidden from the rest (some abort with it) |
-| NativeMetal | ! | The other Metal driver, UniXNU's native Metal for the Adreno, asked for by name: boots to the home screen; scrolling, the lock screen, the camera and films are not verified on it |
+| NativeMetal | ! | The other Metal driver, UniXNU's native Metal for the Adreno, asked for by name: boots to the home screen, without the torn last frames it had (FastSync off unless asked for); what it compiles is kept from boot to boot, so its first wake takes 0.16 s and the camera daemon takes no processor for long; not the default road, and scrolling, the camera and films are not verified on it by eye |
 | The firmware (UEFI) | ✓ | Built of this repository (`uefi/build.sh`) |
 | iPadOS 27.2 | ✓ | Reaches the home screen by itself on a first boot, and the boots after keep the data volume |
