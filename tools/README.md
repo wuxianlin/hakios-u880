@@ -52,7 +52,9 @@ What a boot with `gpu=1 metal=1 metal_m2v=1` needs beside the kernel's driver, e
 | Step | Of what | What comes out |
 | --- | --- | --- |
 | `compiler` | Mesa 25.0.7, the tree's own `components/metal/plugin/tools/mk-mesa.sh` (its AIR front end and ir3) | the compiler for arm64 under `build/xnu-12377-hakios-deps/build/mesa/`, with the venv and the Vulkan headers the other steps take |
-| `turnip` | Mesa 26.3.2 (archive.mesa3d.org, by its hash) with `tools/gpu/mesa/`: six Darwin patches and `hakios-drm/`, libdrm's stand-in over the kernel's GPU service | `build/ios27/obj/libvulkan_freedreno.dylib` |
+| `turnip` | Mesa 26.3.2 (archive.mesa3d.org, by its hash) with `tools/gpu/mesa/`: six Darwin patches and `hakios-drm/`, libdrm's stand-in over the kernel's GPU service; with Mesa's disk cache of compiled variants built,
+which on the Metal-on-Vulkan road the Metal plug-in keeps under `/private/var/db/turnip/UID/` (`HakiosMetalCA.m`; the options kept as one
+sum, a tree configured with others made again) | `build/ios27/obj/libvulkan_freedreno.dylib` |
 | `m2v` | UniXNU/AdrenoMetal at `243d63c` with eight patches, steelbrain/metal2vulkan at `624bab3` with the bridge's patches and four of the port's (`tools/gpu/m2v/`; `ios16-compat.h`: what the 16.5 SDK lacks of 17's); Rust's stable with the target `aarch64-apple-ios` | `build/gpu/m2v/out/frontend.o` and `libadreno_metal_bridge.a` |
 | `metal` | the tree's plug-in, `components/metal/plugin`, in arm64 with those linked in (the five `native_bridge_metal_*` functions it imports weakly) | `build/ios27/obj/HakiosMetal` |
 

@@ -120,13 +120,21 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 INI
-		if [ ! -f build-turnip/build.ninja ]; then
-			meson setup build-turnip mesa-$MESA_VERSION --cross-file cross.ini --wrap-mode=nofallback \
-				--prefix=/hakios --libdir=lib --buildtype=release -Db_ndebug=true \
-				-Dplatforms= -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dopengl=false -Dgles1=disabled \
-				-Dgles2=disabled -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dzstd=disabled -Dxmlconfig=disabled \
-				-Dexpat=disabled -Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
-				-Dtools= -Dbuild-tests=false > turnip-setup.log 2>&1 || { tail -30 turnip-setup.log >&2; exit 1; }
+		# (Mesa's disk cache of compiled variants is built -- shader-cache; zlib is the SDK's own --, and on the Metal-on-Vulkan
+		# road the Metal plug-in gives Turnip its place, under /private/var/db/turnip (HakiosMetalCA.m), so that a pipeline
+		# compiled at a boot is not compiled again at the next: the camera daemon's 324 took a processor for the run's whole
+		# length.  2026-12-26.)  The options as one sum (.turnip-options): a tree configured with others is made again from nothing.
+		OPTIONS=(--prefix=/hakios --libdir=lib --buildtype=release -Db_ndebug=true
+			-Dplatforms= -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dopengl=false -Dgles1=disabled
+			-Dgles2=disabled -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dzstd=disabled -Dxmlconfig=disabled
+			-Dexpat=disabled -Dshader-cache=enabled -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs=
+			-Dtools= -Dbuild-tests=false)
+		options=$(printf '%s\n' "${OPTIONS[@]}" | sha256sum | cut -d' ' -f1)
+		if [ ! -f build-turnip/build.ninja ] || [ "$(cat .turnip-options 2>/dev/null)" != "$options" ]; then
+			rm -rf build-turnip
+			meson setup build-turnip mesa-$MESA_VERSION --cross-file cross.ini --wrap-mode=nofallback "${OPTIONS[@]}" \
+				> turnip-setup.log 2>&1 || { tail -30 turnip-setup.log >&2; exit 1; }
+			echo "$options" > .turnip-options
 		fi
 		ninja -C build-turnip src/freedreno/vulkan/libvulkan_freedreno.dylib > turnip-ninja.log 2>&1 ||
 			{ tail -60 turnip-ninja.log >&2; exit 1; }

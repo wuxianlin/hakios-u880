@@ -8,7 +8,7 @@ in a patch: they are kernel/overlay/, laid over the tree as they are (3 of them 
 Applying: kernel/apply.sh, in the series' order, with `git apply --whitespace=nowarn`, then the overlay copied over.
 
 diff --git a/components/metal/plugin/plugin/HakiosMetalCA.m b/components/metal/plugin/plugin/HakiosMetalCA.m
-index 27219cbe3206255a4d1c991c32cb9c947fc9705b..3348b5356263d8e4f8e4ca416c604c67f99fb07c 100644
+index 27219cbe3206255a4d1c991c32cb9c947fc9705b..306ecfd6777e130242027a4198d94eda31c076b8 100644
 --- a/components/metal/plugin/plugin/HakiosMetalCA.m
 +++ b/components/metal/plugin/plugin/HakiosMetalCA.m
 @@ -88,6 +88,8 @@
@@ -409,7 +409,7 @@ index 27219cbe3206255a4d1c991c32cb9c947fc9705b..3348b5356263d8e4f8e4ca416c604c67
  							hm_print("stderr: %s", line);
  						}
  						if (strcasestr(line, "error") || strcasestr(line, "refus") || strcasestr(line, "warn")) {
-@@ -3182,12 +3501,36 @@ hm_shared_cache_parent(const char *dir)
+@@ -3182,12 +3501,60 @@ hm_shared_cache_parent(const char *dir)
  		if (&native_bridge_metal_variant_hook != NULL) {
  			native_bridge_metal_variant_hook = hm_m2v_variant;
  		}
@@ -433,6 +433,30 @@ index 27219cbe3206255a4d1c991c32cb9c947fc9705b..3348b5356263d8e4f8e4ca416c604c67
 +		m2v_cache = hm_shared_cache_parent(m2v_parent) && hm_own_cache_dir(m2v_mine) ? m2v_mine
 +		    : access(m2v_parent, W_OK) == 0 ? m2v_parent : "/private/var/tmp/m2v";
 +		hm_print("metal2vulkan: the shader cache %s\n", m2v_cache);
++		/*
++		 * Turnip's own disk cache of compiled variants (Mesa's, util/disk_cache.c; built since 2026-12-26): the Vulkan driver
++		 * lowers each pipeline's stages to the Adreno's instructions, and lowered them again at every boot -- the camera
++		 * daemon's 324 pipelines a processor's whole for the run, through a compiler ten times as slow as NativeMetal's
++		 * (runs 1020, 1026 and 1028).  Its place, as the caches above: /private/var/db/turnip, the image's var.skel's root's
++		 * and sticky for every user, this user's directory inside it (hm_own_cache_dir()); not under db/m2v, where the store
++		 * keeps the newest 24 MB alone.  The database kind (files that grow with what they hold), 64 MiB.  The environment is
++		 * the only way Mesa's cache is told (as tools/gpu/native-metal/patches/0006 tells NativeMetal's compilers), and what
++		 * it names already is left to it.
++		 */
++		{
++			static const char tu_parent[] = "/private/var/db/turnip";
++			char tu_mine[64];
++
++			snprintf(tu_mine, sizeof(tu_mine), "%s/%u", tu_parent, (unsigned)geteuid());
++			if (hm_shared_cache_parent(tu_parent) && hm_own_cache_dir(tu_mine) && getenv("MESA_SHADER_CACHE_DIR") == NULL) {
++				setenv("MESA_SHADER_CACHE_DIR", tu_mine, 1);
++				if (getenv("MESA_DISK_CACHE_DATABASE") == NULL)
++					setenv("MESA_DISK_CACHE_DATABASE", "1", 1);
++				if (getenv("MESA_SHADER_CACHE_MAX_SIZE") == NULL)
++					setenv("MESA_SHADER_CACHE_MAX_SIZE", "64", 1);
++				hm_print("metal2vulkan: Turnip's disk cache %s\n", tu_mine);
++			}
++		}
 +		id device = native_bridge_metal_open(HM_IMAGE_ROOT "/lib/libvulkan_freedreno.dylib", m2v_cache, 0, hm_m2v_missing);
  		if (device != nil) {
  			hm_print("device: %s (metal2vulkan over Turnip, class %s)\n", [[device name] UTF8String],
@@ -449,7 +473,7 @@ index 27219cbe3206255a4d1c991c32cb9c947fc9705b..3348b5356263d8e4f8e4ca416c604c67
  			/* QuartzCore's pipeline library opened as for hakios-metal's device (this class's method, onto the
  			 * metal2vulkan device's class: it calls _MTLDevice's own, both devices' base): its pipelines then
  			 * carry the labels whose variants hm_m2v_variant() finds. Its cache wants the device's target, which
-@@ -3215,6 +3558,13 @@ hm_shared_cache_parent(const char *dir)
+@@ -3215,6 +3582,13 @@ hm_shared_cache_parent(const char *dir)
  					native_bridge_metal_status(status, sizeof(status));
  					native_bridge_metal_formats(formats, sizeof(formats));
  					hm_print("metal2vulkan: %s | %s\n", status, formats);
@@ -463,7 +487,7 @@ index 27219cbe3206255a4d1c991c32cb9c947fc9705b..3348b5356263d8e4f8e4ca416c604c67
  					if (hm_m2v_last_stderr[0] != 0) {
  						hm_print("metal2vulkan: last stderr: %s", hm_m2v_last_stderr);
  					}
-@@ -3270,6 +3620,7 @@ hm_shared_cache_parent(const char *dir)
+@@ -3270,6 +3644,7 @@ hm_shared_cache_parent(const char *dir)
  					}
  				}
  			});

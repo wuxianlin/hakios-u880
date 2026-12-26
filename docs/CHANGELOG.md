@@ -1101,6 +1101,16 @@ changelog is no feature), newest first, as they are in the tree's.
   Not changed: the lowering of AIR to NIR is done again at every boot (what the cache is keyed by) -- and the first wake of a
   boot is of it (the next entry).
 
+- **On the Metal-over-Vulkan road too, compiled variants are kept from boot to boot (2026-12-26, the Alldocube U880; runs
+  1047 and 1048).**  Turnip, the Vulkan driver there, was built without Mesa's disk cache; it is built with it now
+  (shader-cache: zlib is the SDK's own; tools/gpu/build.sh keeps Turnip's options as one sum, a tree configured with others
+  made again), and the Metal plug-in names its place before the Vulkan device is made (HakiosMetalCA.m, where it names
+  TU_DEBUG): /private/var/db/turnip/UID/, the image's var.skel making the first root's and sticky for every user, each
+  user's own made inside it -- as the caches beside it, and not under db/m2v, where the store keeps the newest 24 MB alone.
+  The database kind, 64 MiB; what the environment names already is left to it.  Seen: a boot on the cold cache,
+  cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
+  the cache the same at the end (153 files, 10.9 MB).
+
 - **The first wake of a boot: the lock screen 4.4 to 4.8 s after the key, the second wake's under a second.  Not solved;
   found where it goes (2026-12-26, the Alldocube U880; runs 1036, 1037 and 1044 to 1046).**  backboardd's thread of
   CoreAnimation takes 2.8 to 3.5 s of a processor at the first wake alone.  Not the wallpaper's stripes: the window server
@@ -1198,9 +1208,9 @@ changelog is no feature), newest first, as they are in the tree's.
   (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
   the header is zeroed after the piece is written.
 - **The camera daemon's pipelines: a processor whole for a minute or more after the first wake, on both roads (2026-12-26,
-  the Alldocube U880; runs 1026 to 1038).  Solved on NativeMetal by the disk cache (the entry under Fixes, NativeMetal's
-  compiled variants; 1043 and 1044 after it); on the Metal-over-Vulkan road not yet: Turnip is built without Mesa's disk
-  cache too.**  cameracaptured took one processor whole: on NativeMetal from the
+  the Alldocube U880; runs 1026 to 1038).  Solved on both roads by disk caches of compiled variants, a boot later (the two
+  entries under Fixes: NativeMetal's, 1043 and 1044 after it; Turnip's on the Metal-over-Vulkan road, 1047 and 1048).**
+  cameracaptured took one processor whole: on NativeMetal from the
   first wake on, for 22 s in one run (1035), 60 in another (1036), 100 in a third (1037); on the Metal-over-Vulkan road for
   the run's whole length (1020, 1026, 1028); with FastSync on, from the boot (1029) -- there a kernel's wrong result was
   being retried, as well.  The kernel's stack dumper on it (boot-arg stacks=cameracaptured, one name): a thread of the
