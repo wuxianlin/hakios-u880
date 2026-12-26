@@ -1111,6 +1111,20 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
+- **Some glyphs' strokes were broken on NativeMetal in the turned layout: found where it goes, not fixed (2026-12-27, the
+  Alldocube U880; runs 1053 to 1068; the owner's eye first).**  Only with the interface turned 90 degrees -- the lock screen
+  landscape since the owner used the tablet by hand, the clock's digits vertical in the panel's frame: upright the same
+  clock has no hole in three runs; turned, 150 to 230 against 56 on the other road (a count of the digits' pixels whose
+  colour is far from their neighbours').  The holes sit on one native row in four.  By boot-args, one a run: the fragment
+  shader's texture prefetch, the end-of-quad, the hoisted early discard, fine derivatives, half precision, anisotropy, an
+  explicit level 0 -- none of them (135 to 201); every non-flat fragment input through the no-perspective interpolator
+  instead of the perspective one: whole (0 to 55).  So the perspective path (ij_persp, one `bary.f` on it, as Mesa's and
+  Turnip's) gives wrong values in one row of four on this chip, and by reading the lowering and the state words are
+  Turnip's: the difference is inside the clock's own pipelines (another one once its gradient animates: the second wake
+  scores worse than the first).  Not a fix, that swap: the two interpolators agree only where w is constant.  The diagnostic
+  to go on with (the NIR and ir3 lines of each fragment shader's interpolants; vertex positions with w = 1) is designed and
+  not carried, and the switches of the bisect are not either.  Upright, the strokes are whole.
+
 - **The launcher's giving-up crashed where the kernel did not start (2026-12-27).**  A boot image whose line of arguments was
   1214 bytes long (fifteen `exec_env=` variables for each of two processes, a bisect's all-on run) left the kernel unstarted;
   the launcher said so and then, in `give_up()`, handed it the loader's log where a path was wanted: a TypeError, before
