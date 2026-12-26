@@ -1162,6 +1162,23 @@ changelog is no feature), newest first, as they are in the tree's.
   received in, was zeroed to say that no payload is there any more before the piece was written to the storage
   (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
   the header is zeroed after the piece is written.
+- **The camera daemon's pipelines: a processor whole for a minute or more after the first wake, on both roads (2026-12-26,
+  the Alldocube U880; runs 1026 to 1038).  Not solved.**  cameracaptured takes one processor whole: on NativeMetal from the
+  first wake on, for 22 s in one run (1035), 60 in another (1036), 100 in a third (1037); on the Metal-over-Vulkan road for
+  the run's whole length (1020, 1026, 1028); with FastSync on, from the boot (1029) -- there a kernel's wrong result was
+  being retried, as well.  The kernel's stack dumper on it (boot-arg stacks=cameracaptured, one name): a thread of the
+  plug-in's in Mesa's compiler, `_ir3_shader_get_variant` by `_ir3_compile_shader_nir`, `_ir3_cf`, `_ir3_find_ssa_uses`.
+  A line of the compiler's for a compile that takes a while (tools/gpu/native-metal/patches/mesa/0001: the shader, its
+  instructions, the time of each stage; the port's patches on Mesa have their place there, applied after UniXNU's), and
+  for a day marks of every stage (not kept): every compile ends.  The daemon makes pipelines of the camera's raw processing
+  (H13FastDemosaic, H13FastRawScale, H13FastBayerProc, ChromaticAberrationRecovery: 85 kernels, 60 to 18800 NIR
+  instructions), most in 30 to 300 ms; one, H13FastDemosaic::ispQDEMGreenStage (13500 instructions), 95 times and more in
+  variants, the first two of them 12 s each (the registers 4.6 s), the rest 200 to 600 ms; six kernels it cannot have (AIR
+  compile failed: an imageblock copy the front end has not; IR3 spill-matrix complexity).  `__ulock_wait`, which the
+  plug-in's executor threads wait on, was tried by a program of a day (ulocktest, four thread policies): it blocks, is woken
+  and times out as it should.  Not known: what asks for the pipelines at the wake, why one kernel in so many variants, and
+  whether a cache of compiled pipelines on the disk would take the time away.
+
 - **The tablet's data volume, repaired by hand after a day of SpringBoard trapping at boot: the system containers of a
   volume's first boot have no access entries (2026-12-25, the Alldocube U880; runs 985 to 1016).**  After a run on NativeMetal
   (984) every boot of the Metal-over-Vulkan road trapped SpringBoard as it started -- a `brk #0` in BaseBoardUI by

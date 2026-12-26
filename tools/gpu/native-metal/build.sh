@@ -234,11 +234,20 @@ for step in ${*:-fetch rust mesa cpp bundle}; do
 		[ -f "$M/VERSION" ] || { echo "native-metal/build.sh: no Mesa under $G: the step fetch first" >&2; exit 1; }
 		[ -d "$M/.git" ] || { echo "native-metal/build.sh: $M is no repository of its own (git -C of it would ask this repository's): the step fetch first" >&2; exit 1; }
 		command -v glslangValidator >/dev/null || { echo "native-metal/build.sh: no glslangValidator >= 12.2 (the package glslang-tools)" >&2; exit 1; }
-		if [ ! -f "$M/.hakios-patched" ]; then
+		# ...and the port's own on the compiler after them (patches/mesa/*.patch).  Both sets once, as their stamps say; a set of
+		# the port's other than the one applied (a patch added or changed): the tree back to the pin first, .hakios-pin kept,
+		# and both applied again.  (2026-12-26: the first of them says a compile that took a while, and where its time went.)
+		port_stamp=$(cat "$HERE"/patches/mesa/*.patch | sha256sum | cut -d' ' -f1)
+		if [ ! -f "$M/.hakios-patched" ] || [ "$(cat "$M/.hakios-patched-port" 2>/dev/null)" != "$port_stamp" ]; then
+			git -C "$M" reset -q --hard HEAD && git -C "$M" clean -qfd -e .hakios-pin
 			for p in $(python3 -c "import json,sys; [print(x) for x in json.load(open(sys.argv[1]))['patches']]" "$G/mesa-patches/adreno-compiler-inputs.json"); do
 				git -C "$M" apply --whitespace=nowarn "$G/mesa-patches/$(basename "$p")" || { echo "native-metal/build.sh: $(basename "$p") does not apply to Mesa $MESA_PIN" >&2; exit 1; }
 			done
+			for p in "$HERE"/patches/mesa/*.patch; do
+				git -C "$M" apply --whitespace=nowarn "$p" || { echo "native-metal/build.sh: $(basename "$p") does not apply to Mesa $MESA_PIN as UniXNU's patches leave it" >&2; exit 1; }
+			done
 			date > "$M/.hakios-patched"
+			echo "$port_stamp" > "$M/.hakios-patched-port"
 		fi
 		# the Python modules of the build (mako, pyyaml, packaging): the compiler step's venv; a private one where there is
 		# none -- as tools/gpu/build.sh. meson itself is the container's (docker/Dockerfile: 1.12.1 by pip; Mesa 26.2

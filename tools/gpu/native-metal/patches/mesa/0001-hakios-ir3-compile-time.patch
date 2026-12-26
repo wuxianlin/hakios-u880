@@ -1,0 +1,104 @@
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -8,6 +8,8 @@
+ 
+ #include <stdarg.h>
+ 
++#include <os/log.h>
++#include "util/os_time.h"
+ #include "util/u_math.h"
+ #include "util/u_memory.h"
+ #include "util/u_string.h"
+@@ -22,6 +24,23 @@
+ #include "ir3_context.h"
+ #include "ir3_ra.h"
+ 
++/*
++ * Said on stderr and in the unified log: on the Alldocube U880 (HakiOS) a program's stderr is not seen, and what a
++ * compile that took a while was doing could be read from a thread's stack alone.
++ */
++static void
++ir3_say(const char *fmt, ...)
++{
++   char line[512];
++   va_list args;
++
++   va_start(args, fmt);
++   vsnprintf(line, sizeof(line), fmt, args);
++   va_end(args);
++   mesa_loge("%s", line);
++   os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
++}
++
+ static struct ir3_instruction_rpt
+ rpt_instr(struct ir3_instruction *instr, unsigned nrpt)
+ {
+@@ -5785,6 +5804,9 @@
+    struct ir3 *ir;
+    int ret = 0, max_bary;
+    bool progress;
++   int64_t t_begin = os_time_get_nano(), t_rounds = 0, t_after_rounds = 0, t_before_sched = 0,
++           t_after_sched = 0, t_before_ra = 0, t_after_ra = 0;
++   unsigned rounds = 0;
+ 
+    ir3_shader_bisect_dump_id(so);
+ 
+@@ -6029,8 +6051,10 @@
+ 
+    IR3_PASS(ir, ir3_lower_shared_phis);
+ 
++   t_rounds = os_time_get_nano();
+    do {
+       progress = false;
++      rounds++;
+ 
+       /* the folding doesn't seem to work reliably on a4xx */
+       if (ctx->compiler->gen != 4)
+@@ -6041,6 +6065,7 @@
+       progress |= IR3_PASS(ir, ir3_opt_predicates, so);
+       progress |= IR3_PASS(ir, ir3_shared_fold);
+    } while (progress);
++   t_after_rounds = os_time_get_nano();
+ 
+    progress = IR3_PASS(ir, ir3_create_alias_tex_regs);
+    progress |= IR3_PASS(ir, ir3_create_alias_rt, so);
+@@ -6066,7 +6091,9 @@
+    /* At this point, all the dead code should be long gone: */
+    assert(!IR3_PASS(ir, ir3_dce, so));
+ 
++   t_before_sched = os_time_get_nano();
+    ret = ir3_sched(ir);
++   t_after_sched = os_time_get_nano();
+    if (ret) {
+       DBG("SCHED failed!");
+       goto out;
+@@ -6110,7 +6137,9 @@
+    }
+ 
+    IR3_PASS(ir, ir3_cleanup_rpt, so);
++   t_before_ra = os_time_get_nano();
+    ret = ir3_ra(so);
++   t_after_ra = os_time_get_nano();
+ 
+    if (ret) {
+       mesa_loge("ir3_ra() failed!");
+@@ -6253,6 +6282,18 @@
+    }
+ 
+ out:
++   /* (a compile that took a while: one line, that it is known where its time went) */
++   if (t_rounds && os_time_get_nano() - t_begin > 200 * 1000 * 1000LL) {
++      int64_t now = os_time_get_nano();
++
++      ir3_say("ir3: a shader (%s) took %.0f ms to compile, %u instructions made: the making %.0f ms, the passes %u rounds "
++                "%.0f ms, then %.0f ms, the scheduler %.0f ms, then %.0f ms, the registers %.0f ms, then %.0f ms",
++              so->shader->nir->info.name ? so->shader->nir->info.name : "-", (double) (now - t_begin) / 1e6,
++              ir->instr_count, (double) (t_rounds - t_begin) / 1e6, rounds,
++              (double) (t_after_rounds - t_rounds) / 1e6, (double) (t_before_sched - t_after_rounds) / 1e6,
++              (double) (t_after_sched - t_before_sched) / 1e6, (double) (t_before_ra - t_after_sched) / 1e6,
++              (double) (t_after_ra - t_before_ra) / 1e6, (double) (now - t_after_ra) / 1e6);
++   }
+    if (ret) {
+       if (so->ir)
+          ir3_destroy(so->ir);
