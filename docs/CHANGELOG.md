@@ -1062,6 +1062,24 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **NativeMetal's FastSync is off unless asked for: it tore the last frame of a burst (2026-12-26, the Alldocube U880; runs
+  1021, 1023 and 1025 with it on; 1024, 1035, 1036 and 1037 with it off).**  A frame now and then came with the rows under a
+  horizontal seam from the frame before, and the last frame of a burst stayed so until another came (1023: the home
+  screen's, torn for 57 s): 4 of 25 pictures with FastSync on, none of 28 with it off.  The screenshots read the surface,
+  not the panel, and nobody had looked at NativeMetal by eye.  FastSync is the plug-in's way of fewer barriers in a frame
+  and a cheaper end of a submit; two of its assumptions are not this kernel's (board/adreno7.c, adreno7_gpu_submit): the
+  ring has no prologue that invalidates UCHE between submissions, which its fast static init assumes, and its epilogue
+  invalidates the CCU without cleaning it, which its submit-end sync leans on its model of the dirty domains for
+  (tools/gpu/native-metal/patches/0005-hakios-fastsync-opt-in-and-cache-contract.patch says it all).  Off by default now;
+  `NATIVE_METAL_FAST_SYNC=1` (`exec_env=NAME:VAR=VALUE`, a boot-arg a process) turns it on with both mended -- the first
+  segment's init keeps its CACHE_INVALIDATE7, the end of a submit cleans all three CCU domains --, and
+  `NATIVE_METAL_KERNEL_RING_PROLOGUE=1` with `NATIVE_METAL_SLIM_SUBMIT_END=1` gives upstream's back for a comparison.
+  What it costs: the lock screen's animation when the display wakes 51 frames a second with it off against 58 with it on
+  (1024 against 1023); the pages' flicks, the unlock and the lock screen's drawing as before (57 to 66 a second, 1035 and
+  1037).  With it on the camera daemon took a processor from the boot to the end of every run; with it off from the first
+  wake only, and for a minute or more still (the entry on its pipelines, below).  Not yet: the mended, opted-in way on the
+  tablet.
+
 - **rwtouch says which frame its positions are in (2026-12-25, the Alldocube U880; run 982).**  Its comment promised fractions
   of the screen, 0 0 the top left corner.  The node takes the touch screen's own frame, and on the Alldocube U880 UIKit's
   picture is turned 180 from it (the event server sets GraphicsOrientation 2 on the touch service, and the screenshots of

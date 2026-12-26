@@ -70,7 +70,7 @@ export IOS
 source "$TREE/darwin/userland/env.sh"          # XNUDEPS, xnu-clang, OBJ=$IOS/obj, the SDK, ld64, ldid, pac_strip
 
 NM_PIN=7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
-NM_PATCHES="0001-hakios-adreno7-transport.patch 0002-adreno-732-profile.patch 0003-hakios-iosurface-note-and-publish-marker.patch 0004-hakios-init-diagnostics.patch"
+NM_PATCHES="0001-hakios-adreno7-transport.patch 0002-adreno-732-profile.patch 0003-hakios-iosurface-note-and-publish-marker.patch 0004-hakios-init-diagnostics.patch 0005-hakios-fastsync-opt-in-and-cache-contract.patch"
 # Mesa as NativeMetal pins it (manifests/mesa_pin.json and UniXNU's scripts/data/adreno-compiler-inputs.json), and the
 # patches UniXNU records for it (patches/mesa/* of UniXNU at UNIXNU_PIN: its scripts/build-native-metal-plugin.py applies
 # them all). The archive is of that revision alone, from the mirror the pin names: gitlab.freedesktop.org is not reached
@@ -103,7 +103,7 @@ retry() { # what to do, up to four times: the network ends connections at times
 
 overlay_stamp() { # what the port lays over NativeMetal, as one sum: the revision, the patches, the overlay's files
 	# shellcheck disable=SC2086  ($NM_PATCHES: several words)
-	{ echo "$NM_PIN"; cat $HERE/patches/000[1234]-*.patch; cd "$HERE/overlay" && find . -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
+	{ echo "$NM_PIN"; cat $HERE/patches/000[12345]-*.patch; cd "$HERE/overlay" && find . -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
 }
 
 overlay() { # the port's files over the tree: the crates beside upstream's, the rest at their paths

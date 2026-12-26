@@ -1,0 +1,178 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index bba5abe..8f8ac47 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -627,6 +627,8 @@ public:
+     // Emit A740 barrier sequence (CP_EVENT_WRITE7 + CP_WAIT_MEM_WRITES + CP_WAIT_FOR_IDLE).
+     NmEmitStatus emit_a740_barrier(bool flush_writes, bool invalidate_reads, bool clean_ccu);
+     // True unless NATIVE_METAL_DISABLE_FAST_SYNC is set (legacy full-barrier fallback).
++    // hakios-u880 (2026-12-26, patches/0005): false unless NATIVE_METAL_FAST_SYNC=1 is set too (the port's default
++    // is the legacy fallback); NATIVE_METAL_DISABLE_FAST_SYNC=1 wins over it.
+     static bool fast_sync_enabled();
+     void set_barrier_origin(NmBarrierOrigin o) { barrier_origin_ = o; }
+     [[nodiscard]] NmBarrierOrigin barrier_origin() const { return barrier_origin_; }
+@@ -670,6 +672,9 @@ public:
+     // already executes CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR + BV/BR CACHE_CLEAN + IRQ):
+     // cleans ONLY dirty CCU/Blit lines (+ WMW + WFI before kernel CCU_INVALIDATE_*), drains any
+     // pending CP_MEM_WRITE/CP_REG_TO_MEM/LRZ_FLUSH, and emits 0 packets for pure-UCHE compute!
++    // hakios-u880 (2026-12-26, patches/0005): the kernel's epilogue cleans nothing before it invalidates the CCU, so
++    // on this port ALL of CCU color, CCU depth and the blit/resolve cache are cleaned, always; the model-gated cleans
++    // (the lines above) only with NATIVE_METAL_SLIM_SUBMIT_END=1. Only reached with FastSync opted in.
+     NmEmitStatus emit_a740_submit_end_sync();
+ 
+     // Emit mandatory Adreno 740/750 static non-context + context init
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 1b92680..2c4b0da 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -12,10 +12,52 @@
+ namespace nm::pm4 {
+ 
+ namespace {
++// hakios-u880 (2026-12-26, patches/0005-hakios-fastsync-opt-in-and-cache-contract): FastSync is OPT-IN on this port.
++// Upstream has it on unless NATIVE_METAL_DISABLE_FAST_SYNC is set. On the tablet (Adreno 732) it tore the last frame
++// of a burst (rows under a horizontal seam from the frame before, 4 of 25 pictures; none in 7 with it off), and two of
++// its assumptions do not hold for the port's kernel ring (board/adreno7.c, adreno7_gpu_submit): the ring has no
++// prologue that invalidates UCHE between submissions (see ensure_a740_3d_static_init), and its epilogue discards the
++// CCU (CCU_INVALIDATE_DEPTH/COLOR on BR) without cleaning it (see emit_a740_submit_end_sync). Default: off, the legacy
++// full barriers. NATIVE_METAL_FAST_SYNC=1: on, with those two points mended. NATIVE_METAL_DISABLE_FAST_SYNC=1: off,
++// whatever NATIVE_METAL_FAST_SYNC says (the meaning it had).
++bool env_flag_on(const char *name) {
++    const char *e = std::getenv(name);
++    return e && e[0] != '\0' && e[0] != '0';
++}
++
++// hakios-u880 (2026-12-26, patches/0005): NATIVE_METAL_SLIM_SUBMIT_END=1 gives a submit's end sync its upstream shape
++// (only the CCU domains the dirty model calls dirty are cleaned, and nothing before a segment split's barrier); the
++// port cleans CCU color, CCU depth and the blit/resolve cache always (emit_a740_submit_end_sync).
++bool slim_submit_end_enabled() {
++    static const bool sSlim = []() { return env_flag_on("NATIVE_METAL_SLIM_SUBMIT_END"); }();
++    return sSlim;
++}
++
++// hakios-u880 (2026-12-26, patches/0005): NATIVE_METAL_KERNEL_RING_PROLOGUE=1 says the kernel ring runs UniXNU's
++// prologue (CACHE_FLUSH7 + CACHE_INVALIDATE7 + WFI) before a submission, as upstream's fast static init assumes; the
++// port's ring (board/adreno7.c) does not, so the first segment keeps its own CACHE_INVALIDATE7 + WFI.
++bool kernel_ring_prologue_trusted() {
++    static const bool sTrusted = []() { return env_flag_on("NATIVE_METAL_KERNEL_RING_PROLOGUE"); }();
++    return sTrusted;
++}
++
+ bool fast_sync_disabled() {
+     static const bool sDisabled = []() {
+-        const char *e = std::getenv("NATIVE_METAL_DISABLE_FAST_SYNC");
+-        return e && e[0] != '\0' && e[0] != '0';
++        if (env_flag_on("NATIVE_METAL_DISABLE_FAST_SYNC")) {
++            std::fprintf(stderr, "[NM-V2 pid=%d] hakios: FastSync off (NATIVE_METAL_DISABLE_FAST_SYNC)\n",
++                         static_cast<int>(::getpid()));
++            return true;
++        }
++        // (off is the port's default: not said, it would be a line of every process using Metal)
++        if (!env_flag_on("NATIVE_METAL_FAST_SYNC"))
++            return true;
++        std::fprintf(stderr,
++                     "[NM-V2 pid=%d] hakios: FastSync on (NATIVE_METAL_FAST_SYNC=1; kernel ring prologue %s; "
++                     "submit-end clean %s)\n",
++                     static_cast<int>(::getpid()),
++                     env_flag_on("NATIVE_METAL_KERNEL_RING_PROLOGUE") ? "trusted" : "not trusted: UCHE invalidated here",
++                     slim_submit_end_enabled() ? "slim, by the dirty model (upstream)" : "all CCU domains, always");
++        return false;
+     }();
+     return sDisabled;
+ }
+@@ -430,6 +475,16 @@ NmEmitStatus IbWriter::close_current_segment(bool emit_post_barrier, bool is_fin
+             // ensure_a740_3d_static_init() -> CCU_INVALIDATE_COLOR + CACHE_INVALIDATE7.
+             BarrierOriginScope origin(*this, is_final_segment ? NmBarrierOrigin::SegInit
+                                                               : NmBarrierOrigin::SegSplit);
++            // hakios-u880 (2026-12-26, patches/0005): with FastSync on, that barrier cleans only the CCU domains its
++            // model calls dirty before it invalidates them (and the next segment's init invalidates them again); under
++            // the port's kernel contract every domain has to be clean by then. emit_a740_submit_end_sync() cleans all
++            // three, always (NATIVE_METAL_SLIM_SUBMIT_END=1: upstream's model). With FastSync off the barrier below
++            // already cleans unconditionally. The two together stay inside post_barrier_reserve_dwords().
++            // Upstream's packet sequence (no pre-clean) with NATIVE_METAL_SLIM_SUBMIT_END=1.
++            if (!fast_sync_disabled() && !slim_submit_end_enabled()) {
++                NmEmitStatus pre = emit_a740_submit_end_sync();
++                if (pre != NM_EMIT_OK) return pre;
++            }
+             NmEmitStatus st = emit_a740_barrier(true, true, true);
+             if (st != NM_EMIT_OK) return st;
+         }
+@@ -2241,9 +2296,25 @@ NmEmitStatus IbWriter::emit_a740_submit_end_sync() {
+     // 2. Drain any pending CP_MEM_WRITE/CP_MEMCPY/CP_REG_TO_MEM/LRZ_FLUSH before fence IRQ.
+     // 3. Emit ZERO CACHE_FLUSH7 / CACHE_INVALIDATE7 / CCU_INVALIDATE_* (and ZERO packets on
+     //    pure-compute submits!) — kernel epilogue CACHE_CLEAN (0x31) drains UCHE in-order!
+-    const bool dirty_ccu_color = ((dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u) && !barrier_ccu_flushed_;
+-    const bool dirty_ccu_depth = ((dirty_domains_ & NM_DIRTY_CCU_DEPTH) != 0u) && !barrier_ccu_flushed_;
+-    const bool dirty_blit = ((dirty_domains_ & NM_DIRTY_BLIT_CACHE) != 0u) && !barrier_ccu_flushed_;
++    // hakios-u880 (2026-12-26, patches/0005): the port's kernel epilogue (board/adreno7.c, adreno7_gpu_submit) is
++    // exactly the one named above: on BR CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR, and no clean of any CCU domain
++    // before them (it waits for the pipeline only). So every line the CCU still holds here is dropped, and the
++    // dirty-domain model above has to be exact for every producer, in every path, on a chip the model was not written
++    // for (Mesa, which the model is from, never leans on it here: tu6_emit_flushes cleans a CCU domain before every
++    // CCU_INVALIDATE of it, "in case any data remains that hasn't yet been made available through a barrier", and
++    // cleans all of them at the end of a command buffer). Upstream gated the cleans on the model; a producer it does
++    // not know of would be dropped, as rows from the frame before, and nothing follows the last frame of a burst to
++    // cover it (which of the two broken promises tore the tablet's pictures is not known; the other is in
++    // ensure_a740_3d_static_init). So clean all three domains always: three events, a CP_WAIT_MEM_WRITES and a WFI,
++    // per submit; still no CACHE_FLUSH7, no CCU_INVALIDATE_* and no CACHE_INVALIDATE7 (the kernel does the two first,
++    // the next submission's init the last). The model-gated (upstream) cleans come back with
++    // NATIVE_METAL_SLIM_SUBMIT_END=1.
++    const bool tracked_ccu_color = ((dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u) && !barrier_ccu_flushed_;
++    const bool tracked_ccu_depth = ((dirty_domains_ & NM_DIRTY_CCU_DEPTH) != 0u) && !barrier_ccu_flushed_;
++    const bool tracked_blit = ((dirty_domains_ & NM_DIRTY_BLIT_CACHE) != 0u) && !barrier_ccu_flushed_;
++    const bool dirty_ccu_color = slim_submit_end_enabled() ? tracked_ccu_color : true;
++    const bool dirty_ccu_depth = slim_submit_end_enabled() ? tracked_ccu_depth : true;
++    const bool dirty_blit = slim_submit_end_enabled() ? tracked_blit : true;
+     const bool need_ccu_clean = dirty_ccu_color || dirty_ccu_depth || dirty_blit;
+     const bool need_cp_wait = ((dirty_domains_ & NM_DIRTY_CP_MEM_WRITE) != 0u) || seg_had_cp_reg_to_mem_;
+     const bool need_lrz_wfi = seg_had_lrz_flush_ && !barrier_wfi_done_;
+@@ -2335,9 +2406,21 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+     //    CACHE_FLUSH7 + CACHE_INVALIDATE7 + WFI and the preceding ring epilogue ALREADY ran
+     //    CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR, so skip those 4 redundant packets + first
+     //    WFI while keeping LRZ_CACHE_INVALIDATE + SP_UPDATE_CNTL + single WFI!
++    // hakios-u880 (2026-12-26, patches/0005): the first of those is not true of the port's kernel ring
++    // (board/adreno7.c, adreno7_gpu_submit, from Linux's a7xx_submit): between two submissions it runs no packet that
++    // touches a cache (thread control, a timestamp, progress words), so no CACHE_FLUSH7, no CACHE_INVALIDATE7 and no
++    // WFI come from it; its epilogue does the CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR (after a WFI) and a
++    // CACHE_CLEAN on each thread, which is why the two CCU invalidates may still be skipped here. Without a
++    // CACHE_INVALIDATE7 anywhere before the first draw, a buffer the CPU rewrote since the last submission (an
++    // IOSurface's shadow copy, didModifyRange:, a shared constant buffer) is read from the UCHE lines of the frame
++    // before wherever they are still resident -- the lower rows of a layer, the ones read last -- and the flags set
++    // below made even an explicit invalidating barrier before the first draw a no-op. So keep the CACHE_INVALIDATE7 +
++    // WFI; the flags below are then true because of it. NATIVE_METAL_KERNEL_RING_PROLOGUE=1 says the ring was given
++    // UniXNU's prologue back: upstream's fast prologue.
+     const bool fast_prologue =
+         !is_a750() && !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
+         (batch_.segments.size() == 1u);
++    const bool skip_uche_invalidate = fast_prologue && kernel_ring_prologue_trusted();
+     NmEmitStatus st = NM_EMIT_OK;
+     if (!fast_prologue) {
+         st = emit_ev7(CCU_INVALIDATE_COLOR);
+@@ -2347,7 +2430,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+     }
+     st = emit_ev7(LRZ_CACHE_INVALIDATE);
+     if (st != NM_EMIT_OK) return st;
+-    if (!fast_prologue) {
++    if (!skip_uche_invalidate) {
+         st = emit_ev7(CACHE_INVALIDATE7);
+         if (st != NM_EMIT_OK) return st;
+         st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 1ea6563..55c54e0 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -16027,6 +16027,14 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
+ }
+ 
+ int main(int argc, char **argv) {
++    // hakios-u880 (2026-12-26, patches/0005): the port has FastSync off unless NATIVE_METAL_FAST_SYNC=1 (ib_writer.cpp,
++    // fast_sync_disabled), and opted in it keeps a CACHE_INVALIDATE7 in the first segment's init and cleans every CCU
++    // domain at a submit's end (NATIVE_METAL_KERNEL_RING_PROLOGUE=1, NATIVE_METAL_SLIM_SUBMIT_END=1 give upstream's).
++    // These tests are written against upstream's FastSync on unless NATIVE_METAL_DISABLE_FAST_SYNC is set, so they ask
++    // for exactly that by name (0: a run that says otherwise keeps its word).
++    (void)setenv("NATIVE_METAL_FAST_SYNC", "1", 0);
++    (void)setenv("NATIVE_METAL_KERNEL_RING_PROLOGUE", "1", 0);
++    (void)setenv("NATIVE_METAL_SLIM_SUBMIT_END", "1", 0);
+     test_standalone_scanout();
+     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
+     const char *full_rd = (argc >= 2) ? argv[1] : nullptr;
