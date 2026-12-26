@@ -1,0 +1,149 @@
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -65,6 +65,11 @@
+    uint32_t shader_count;
+ 
+    struct disk_cache *disk_cache;
++   /* Where the embedder keeps this compiler's cache, and how big (ir3_disk_cache_set_dir); and whether it was made: a
++    * compiler with a place makes its cache when it first compiles, so one that compiles nothing leaves nothing there. */
++   char *disk_cache_dir;
++   uint64_t disk_cache_max_size;
++   bool disk_cache_tried;
+ 
+    struct nir_shader_compiler_options nir_options;
+ 
+@@ -267,6 +272,8 @@
+                                          const struct ir3_compiler_options *options);
+ 
+ void ir3_disk_cache_init(struct ir3_compiler *compiler);
++void ir3_disk_cache_set_dir(struct ir3_compiler *compiler, const char *dir,
++                            uint64_t max_size);
+ void ir3_disk_cache_init_shader_key(struct ir3_compiler *compiler,
+                                     struct ir3_shader *shader);
+ struct ir3_shader_variant *ir3_retrieve_variant(struct blob_reader *blob,
+--- a/src/freedreno/ir3/ir3_disk_cache.c
++++ b/src/freedreno/ir3/ir3_disk_cache.c
+@@ -3,10 +3,17 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <inttypes.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++
+ #include "nir_serialize.h"
+ 
+ #include "ir3_compiler.h"
+ #include "ir3_nir.h"
++#include "util/log.h"
++#include "util/simple_mtx.h"
+ 
+ #define debug 0
+ 
+@@ -27,6 +34,28 @@
+  * their draw-pass counterpart, both variants are serialized together.
+  */
+ 
++/* NAME set to VALUE for a while: what it was, to be put back by env_put_back() (NULL: it was not set) */
++static char *
++env_set_for_a_while(const char *name, const char *value)
++{
++   const char *had = getenv(name);
++   char *saved = had ? strdup(had) : NULL;
++
++   setenv(name, value, 1);
++   return saved;
++}
++
++static void
++env_put_back(const char *name, char *saved)
++{
++   if (saved) {
++      setenv(name, saved, 1);
++      free(saved);
++   } else {
++      unsetenv(name);
++   }
++}
++
+ void
+ ir3_disk_cache_init(struct ir3_compiler *compiler)
+ {
+@@ -55,13 +84,76 @@
+    _mesa_blake3_format(timestamp, blake3);
+ 
+    uint64_t driver_flags = ir3_shader_debug_hash_key();
++
++   if (!compiler->disk_cache_dir) {
++      compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
++      return;
++   }
++
++   /*
++    * Where the embedder keeps it.  Mesa's cache is configured by its environment alone (util/disk_cache.c): for the while
++    * of the making, three variables say where, of which kind and how big, and what was in the environment is put back.  The
++    * kind is the database: what it holds in files that grow with it, the fewest files of the kinds.  The directory is made
++    * too, the embedder's user's own (0700): nothing of the cache exists until the compiler compiles.
++    */
++   struct stat st;
++   char max_mib[32];
++
++   if (stat(compiler->disk_cache_dir, &st) != 0)
++      mkdir(compiler->disk_cache_dir, 0700);
++   snprintf(max_mib, sizeof(max_mib), "%" PRIu64, compiler->disk_cache_max_size >> 20);
++
++   char *had_dir = env_set_for_a_while("MESA_SHADER_CACHE_DIR", compiler->disk_cache_dir);
++   char *had_kind = env_set_for_a_while("MESA_DISK_CACHE_DATABASE", "1");
++   const bool size_given = getenv("MESA_SHADER_CACHE_MAX_SIZE") != NULL;
++   char *had_size = size_given ? NULL : env_set_for_a_while("MESA_SHADER_CACHE_MAX_SIZE", max_mib);
++
+    compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
++
++   if (!size_given)
++      env_put_back("MESA_SHADER_CACHE_MAX_SIZE", had_size);
++   env_put_back("MESA_DISK_CACHE_DATABASE", had_kind);
++   env_put_back("MESA_SHADER_CACHE_DIR", had_dir);
++   if (!compiler->disk_cache)
++      mesa_loge("ir3: the compiler's disk cache was not made in %s", compiler->disk_cache_dir);
++}
++
++void
++ir3_disk_cache_set_dir(struct ir3_compiler *compiler, const char *dir,
++                       uint64_t max_size)
++{
++   ralloc_free(compiler->disk_cache_dir);
++   compiler->disk_cache_dir = dir ? ralloc_strdup(compiler, dir) : NULL;
++   compiler->disk_cache_max_size = max_size;
++}
++
++/*
++ * The compiler's cache, made when the compiler is first used -- with its first shader --, and once: a compiler that
++ * compiles nothing makes none, and leaves nothing where it would be.  A driver that calls ir3_disk_cache_init() itself
++ * has it before any shader, and this does nothing.
++ */
++static void
++ir3_disk_cache_init_when_used(struct ir3_compiler *compiler)
++{
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++
++   if (compiler->disk_cache || compiler->disk_cache_tried)
++      return;
++
++   simple_mtx_lock(&lock);
++   if (!compiler->disk_cache && !compiler->disk_cache_tried) {
++      compiler->disk_cache_tried = true;
++      ir3_disk_cache_init(compiler);
++   }
++   simple_mtx_unlock(&lock);
+ }
+ 
+ void
+ ir3_disk_cache_init_shader_key(struct ir3_compiler *compiler,
+                                struct ir3_shader *shader)
+ {
++   ir3_disk_cache_init_when_used(compiler);
++
+    if (!compiler->disk_cache && !ir3_shader_bisect_need_shader_key())
+       return;
+ 

@@ -1622,7 +1622,7 @@ index ffb47eaf6bcc3b1ca7b4fe2a1a9c5434c491d5ed..2efca8fd92cef34294f79605a1663749
  		dispatch_main();
  	}
 diff --git a/darwin/userland/root26-darwin.sh b/darwin/userland/root26-darwin.sh
-index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b405ca5e24 100644
+index 13a8591586c3ff05489064ab192eebd912795bdb..e7742523e609e3747593790388ce927688567ac4 100644
 --- a/darwin/userland/root26-darwin.sh
 +++ b/darwin/userland/root26-darwin.sh
 @@ -10,6 +10,8 @@
@@ -1684,7 +1684,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
  # EXTRA_BIN="FILE ...": more programs of ours for a job list (a probe), into /hakios/bin, through pacstrip as the others
  for f in ${EXTRA_BIN:-}; do
  	pac_strip "$f" "$T/bin/$(basename "$f")"
-@@ -195,12 +218,20 @@ printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
+@@ -195,12 +218,25 @@ printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
  # 25.11: ir3_legalize, merge_sets_interfere, ir3_spill at the top). Root's, open to all and sticky: each user keeps
  # its stages in a directory of its own inside it, HM_CACHE_DIR/UID, 0700 (hm_shared_cache_parent)
  printf 'd\t1777\t0\t0\t/private/var/db/hakios-metal-cache\n' >> "$T/etc/var.skel"
@@ -1695,6 +1695,11 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
 +# iconservicesagent, of the user _iconservices, was refused the cache there and had no device at all -- it composed the
 +# icons of Settings' rows on the processor, and some came out blank (runs 953 to 964).
 +printf 'd\t1777\t0\t0\t/private/var/db/m2v\n' >> "$T/etc/var.skel"
++# NativeMetal's (tools/gpu/native-metal, the port's patch 0006): Mesa's disk cache of the variants its compilers make, kept
++# across boots by var_store the same way -- each user's in a directory of its own inside this one, 0700 --, so that a pipeline
++# compiled at a boot is not compiled again at the next (the camera daemon's 324 were 22 s of a processor after the first wake,
++# and more in other boots: 2026-12-26).  Root's, open to all and sticky, as m2v's.
++printf 'd\t1777\t0\t0\t/private/var/db/native-adreno-metal-cache\n' >> "$T/etc/var.skel"
  # the libraries the kernel inserts (kern.exec_inject, set by init): LIBRARY NAME..., one line each; @apps is
  # every application (below)
  cat > "$T/etc/inject.conf" <<'CONF'
@@ -1705,7 +1710,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
  /hakios/lib/libhakios-tweaks.dylib Preferences
  /hakios/lib/libhakios-app.dylib Sileo
  CONF
-@@ -245,6 +276,11 @@ if [ -f "$OBJ/HakiosMetal" ]; then
+@@ -245,6 +281,11 @@ if [ -f "$OBJ/HakiosMetal" ]; then
  	cp "$IOS_REPO/components/metal/plugin/plugin/HakiosMetal.plist" "$T/lib/HakiosMetal.bundle/Info.plist"
  	echo "  the Metal plug-in: lib/HakiosMetal.bundle"
  fi
@@ -1717,7 +1722,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
  
  # mkjobs.py looks for the cryptexes beside the root filesystem, as ios165/ has them
  S=$IOS/jobsrc
-@@ -508,7 +544,9 @@ fi
+@@ -508,7 +549,9 @@ fi
  if [ -n "${SIGNIN:-}" ]; then
  	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
  fi
@@ -1728,7 +1733,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
  python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
  import pathlib, plistlib, sys
  conf, root = map(pathlib.Path, sys.argv[1:])
-@@ -523,16 +561,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
+@@ -523,16 +566,9 @@ for base in ('Applications', 'private/var/staged_system_apps'):
  # (none found is a root file system that is not there: an image without the status bar in any application)
  if not names:
      raise SystemExit(f'root26-darwin.sh: no applications in {root}/Applications: @apps would name none')
@@ -1746,7 +1751,7 @@ index 13a8591586c3ff05489064ab192eebd912795bdb..755e497debed8bc955c20510fdc005b4
  PY
  # SETTINGS_NUDE=1: Preferences gets none of our injected libraries, to tell a white Settings screen that is
  # our doing from one that is the system's. Done after @apps is expanded, so it strips the explicit name too.
-@@ -600,6 +631,11 @@ fi
+@@ -600,6 +636,11 @@ fi
  # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
  # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
  # an image of megabytes: said here, and the image is then readable by its owner alone.

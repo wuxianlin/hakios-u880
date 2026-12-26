@@ -1,0 +1,161 @@
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -6,6 +6,8 @@
+ #include "air_to_nir_internal.hpp"
+ 
+ #include <algorithm>
++#include <cstdarg>
++#include <cerrno>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -13,7 +15,12 @@
+ #include <map>
+ #include <memory>
+ #include <mutex>
++#include <string>
++#include <sys/stat.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <os/log.h>
++#endif
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+@@ -242,6 +249,116 @@
+     }
+     ::close(fd);
+ }
++#ifdef NM_AIR_HAS_MESA
++// ---- Mesa's disk cache of the compilers' variants ----
++//
++// A variant compiled once is not compiled again at the next boot: Mesa keeps them in a disk cache of its own
++// (ir3_disk_cache.c), one for each compiler -- no two of the compilers compile a shader to the same instructions: the delay
++// slots, the constant limits and the rest of a compiler's setting differ --, in a directory of the process's user.  The
++// cache is Mesa's: its keys carry the build's identity, so a bundle linked again finds nothing of the one before (what
++// that one left goes as the cache fills); what a variant is compiled from is the shader as lowered to NIR, so the lowering
++// is done again at every boot, and the instructions, the passes, the scheduler and the registers are not.  Without it, on
++// the Alldocube U880 (HakiOS), the camera daemon's 324 pipelines were 22 s of a processor after the first wake, and more
++// in other boots -- every boot.
++
++constexpr char kIr3CacheParent[] = "/private/var/db/native-adreno-metal-cache";
++constexpr char kIr3CacheTemp[] = "/private/var/tmp/NativeAdrenoMetalV2-ir3-cache-";
++constexpr uint64_t kIr3CacheMaxBytes = 64ull << 20;     // a compiler's cache: bounded, where the data volume's store keeps it
++
++bool ir3_cache_wanted() {
++    static const bool sWanted = []() {
++        const char *e = std::getenv("NATIVE_METAL_IR3_CACHE");
++        return !(e && e[0] == '0');
++    }();
++    return sWanted;
++}
++
++bool ir3_cache_talks() {
++    static const bool sTalks = []() {
++        const char *e = std::getenv("NATIVE_METAL_IR3_CACHE_LOG");
++        return e && e[0] != '\0' && e[0] != '0';
++    }();
++    return sTalks;
++}
++
++/* one line, on stderr and in the unified log (on HakiOS a program's stderr is not seen everywhere) */
++void ir3_cache_say(const char *fmt, ...) {
++    char line[512];
++    va_list args;
++
++    va_start(args, fmt);
++    std::vsnprintf(line, sizeof(line), fmt, args);
++    va_end(args);
++    std::fprintf(stderr, "[NM-AIR pid=%d] ir3 cache: %s\n", static_cast<int>(::getpid()), line);
++#ifdef __APPLE__
++    os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
++#endif
++}
++
++/*
++ * Whether DIR is a directory the system made for every user to keep a cache of their own in: root's, open to all and
++ * sticky (01777), as the image's var.skel makes kIr3CacheParent -- which a process of another user may not make itself
++ * in /private/var/db, and would close on the rest if it did.
++ */
++bool shared_cache_parent(const std::string &dir) {
++    struct stat st;
++
++    return ::lstat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0 && (st.st_mode & 07777) == 01777;
++}
++
++/*
++ * DIR as this user's own: made 0700 where it is not there, and taken only as a directory of this user's -- one someone
++ * else made there first (the sticky bit leaves it theirs), or a link, is passed over, never used --, that takes a file.
++ */
++bool own_cache_dir(const std::string &dir) {
++    struct stat st;
++
++    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
++    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) return false;
++    if ((st.st_mode & 07077) != 0 && ::chmod(dir.c_str(), 0700) != 0) return false;
++    const std::string probe = dir + "/.probe-" + std::to_string(::getpid());
++    const int fd = ::open(probe.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
++
++    if (fd < 0) return false;
++    ::close(fd);
++    ::unlink(probe.c_str());
++    return true;
++}
++
++/*
++ * Where the compilers' caches are: NATIVE_METAL_IR3_CACHE_DIR; or this user's directory inside the system's one for every
++ * user's (kIr3CacheParent/UID, kept from boot to boot by the data volume's store, as the other GPU caches' are); or, where
++ * the system made none, /private/var/tmp by uid, which every boot makes again.  Empty: none could be made.
++ */
++std::string ir3_cache_directories() {
++    static const std::string sBase = []() -> std::string {
++        const char *given = std::getenv("NATIVE_METAL_IR3_CACHE_DIR");
++        const std::string uid = std::to_string(::geteuid());
++
++        if (given && given[0] == '/') return std::string(given);
++        if (shared_cache_parent(kIr3CacheParent) && own_cache_dir(std::string(kIr3CacheParent) + "/" + uid)) {
++            return std::string(kIr3CacheParent) + "/" + uid;
++        }
++        if (own_cache_dir(kIr3CacheTemp + uid)) return kIr3CacheTemp + uid;
++        return std::string();
++    }();
++    return sBase;
++}
++
++/*
++ * The compiler's cache to be kept in BASE/NAME, and made there when the compiler first compiles (ir3_disk_cache_set_dir:
++ * the directory with it, so a compiler that compiles nothing leaves nothing).
++ */
++void ir3_disk_cache_of(struct ir3_compiler *compiler, const char *name, const std::string &base) {
++    if (!compiler) return;
++    const std::string dir = base + "/" + name;
++
++    ir3_disk_cache_set_dir(compiler, dir.c_str(), kIr3CacheMaxBytes);
++    if (ir3_cache_talks()) ir3_cache_say("the compiler %s: its cache in %s", name, dir.c_str());
++}
++
++#endif // NM_AIR_HAS_MESA
++
+ } // namespace
+ 
+ struct NmAirCompiler {
+@@ -419,6 +536,18 @@
+         apply_gfx_const_partition(ctx->ir3_gfx);
+         apply_gfx_const_partition(ctx->ir3_gfx_safe);
+     }
++    if (ir3_cache_wanted()) {
++        const std::string base = ir3_cache_directories();
++
++        if (!base.empty()) {
++            ir3_disk_cache_of(ctx->ir3, "ir3", base);
++            ir3_disk_cache_of(ctx->ir3_safe, "ir3-safe", base);
++            ir3_disk_cache_of(ctx->ir3_gfx, "ir3-gfx", base);
++            ir3_disk_cache_of(ctx->ir3_gfx_safe, "ir3-gfx-safe", base);
++            ir3_disk_cache_of(ctx->ir3_nosalu, "ir3-nosalu", base);
++            ir3_disk_cache_of(ctx->ir3_nosalu_safe, "ir3-nosalu-safe", base);
++        }
++    }
+     glsl_type_singleton_init_or_ref();
+ #endif
+ 

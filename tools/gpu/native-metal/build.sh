@@ -70,7 +70,7 @@ export IOS
 source "$TREE/darwin/userland/env.sh"          # XNUDEPS, xnu-clang, OBJ=$IOS/obj, the SDK, ld64, ldid, pac_strip
 
 NM_PIN=7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
-NM_PATCHES="0001-hakios-adreno7-transport.patch 0002-adreno-732-profile.patch 0003-hakios-iosurface-note-and-publish-marker.patch 0004-hakios-init-diagnostics.patch 0005-hakios-fastsync-opt-in-and-cache-contract.patch"
+NM_PATCHES="0001-hakios-adreno7-transport.patch 0002-adreno-732-profile.patch 0003-hakios-iosurface-note-and-publish-marker.patch 0004-hakios-init-diagnostics.patch 0005-hakios-fastsync-opt-in-and-cache-contract.patch 0006-hakios-ir3-disk-cache.patch"
 # Mesa as NativeMetal pins it (manifests/mesa_pin.json and UniXNU's scripts/data/adreno-compiler-inputs.json), and the
 # patches UniXNU records for it (patches/mesa/* of UniXNU at UNIXNU_PIN: its scripts/build-native-metal-plugin.py applies
 # them all). The archive is of that revision alone, from the mirror the pin names: gitlab.freedesktop.org is not reached
@@ -103,7 +103,7 @@ retry() { # what to do, up to four times: the network ends connections at times
 
 overlay_stamp() { # what the port lays over NativeMetal, as one sum: the revision, the patches, the overlay's files
 	# shellcheck disable=SC2086  ($NM_PATCHES: several words)
-	{ echo "$NM_PIN"; cat $HERE/patches/000[12345]-*.patch; cd "$HERE/overlay" && find . -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
+	{ echo "$NM_PIN"; cat $HERE/patches/000[123456]-*.patch; cd "$HERE/overlay" && find . -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
 }
 
 overlay() { # the port's files over the tree: the crates beside upstream's, the rest at their paths
@@ -285,12 +285,22 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 INI
-		[ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$G/mesa/cross-ios.ini" --wrap-mode=nodownload \
-			-Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=darwin -Dtu-darwin-abi-dir="$G/mesa/adreno740-abi" \
-			-Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
-			-Dllvm=disabled -Dshared-glapi=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dtools= -Dbuild-tests=false \
-			-Dvideo-codecs= -Dvulkan-layers= -Dlibunwind=disabled -Dlmsensors=disabled -Dvalgrind=disabled -Dexpat=disabled \
-			-Dzstd=disabled -Dbuildtype=release -Db_ndebug=true > "$G/out/mesa-setup.log" 2>&1 || { tail -30 "$G/out/mesa-setup.log" >&2; exit 1; }
+		# (Mesa's disk cache of compiled variants is built -- shader-cache: in libmesa_util, and ir3's use of it --, and the plug-in
+		# gives each of its compilers one (patch 0006): a pipeline compiled at a boot is not compiled again at the next.  zlib, which
+		# it compresses with, is the SDK's own: meson finds it without a pkg-config.  2026-12-26.)  The options as one sum
+		# ($G/mesa/.hakios-options): a tree configured with others is made again from nothing, as one never configured was.
+		MESON_OPTIONS=(-Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=darwin -Dtu-darwin-abi-dir="$G/mesa/adreno740-abi"
+			-Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled
+			-Dllvm=disabled -Dshared-glapi=disabled -Dxmlconfig=disabled -Dshader-cache=enabled -Dtools= -Dbuild-tests=false
+			-Dvideo-codecs= -Dvulkan-layers= -Dlibunwind=disabled -Dlmsensors=disabled -Dvalgrind=disabled -Dexpat=disabled
+			-Dzstd=disabled -Dbuildtype=release -Db_ndebug=true)
+		options=$(printf '%s\n' "${MESON_OPTIONS[@]}" | sha256sum | cut -d' ' -f1)
+		if [ ! -f "$MB/build.ninja" ] || [ "$(cat "$G/mesa/.hakios-options" 2>/dev/null)" != "$options" ]; then
+			rm -rf "$MB"
+			meson setup "$MB" "$M" --cross-file "$G/mesa/cross-ios.ini" --wrap-mode=nodownload "${MESON_OPTIONS[@]}" \
+				> "$G/out/mesa-setup.log" 2>&1 || { tail -30 "$G/out/mesa-setup.log" >&2; exit 1; }
+			echo "$options" > "$G/mesa/.hakios-options"
+		fi
 		ninja -C "$MB" -j"$(nproc)" $MESA_ARCHIVES > "$G/out/mesa-ninja.log" 2>&1 || { tail -30 "$G/out/mesa-ninja.log" >&2; exit 1; }
 		mkdir -p "$G/out/mesa"
 		# each archive, and that every object in it is Mach-O arm64 (macho-symbols.py --arm64): a cross file meson does not

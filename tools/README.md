@@ -98,7 +98,7 @@ it: the reference port has one for a bundle in a directory LaunchServices does n
     docker/build.sh image system                                     # the system image made again: the bundle is on the system volume
 
 NativeMetal ([UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal), BSD-2-Clause-Patent, at the commit the script names, with this
-repository's five patches beside it, `tools/gpu/native-metal/patches/`, and its files over them, `overlay/`) is a Metal driver written for
+repository's six patches beside it, `tools/gpu/native-metal/patches/`, and its files over them, `overlay/`) is a Metal driver written for
 the Adreno itself: Apple's AIR, made of the shader source by Apple's own compiler service, to the Adreno's shaders by Mesa (AIR to NIR to
 ir3: the 14 archives of Mesa's compiler, at the commit NativeMetal pins, with the 39 patches UniXNU records for it), and command streams of
 its own (PM4) for the kernel.  No Vulkan, no Turnip, no metal2vulkan: the road the GPU's user space goes through today (`gpu/build.sh`)
@@ -112,14 +112,23 @@ five registers) are the port's patch too (2); a weak hook by which the plug-in t
 (3: the kernel is given the surface by its ID, and keeps its "drawn" mark); what is said when no device is made (4); and FastSync,
 upstream's way of fewer barriers in a frame and a cheaper end of a submit, off unless `NATIVE_METAL_FAST_SYNC=1` is in the process's
 environment (`exec_env=NAME:VAR=VALUE`, a boot-arg): on this kernel's ring it tore the last frame of a burst -- the patch says why, and
-mends both points for when it is asked for (5).  The frontend is
+mends both points for when it is asked for (5).  And
+Mesa's disk cache of compiled variants, one for each of the plug-in's six compilers (no two compile a shader to the same
+instructions), in `/private/var/db/native-adreno-metal-cache/<uid>/<compiler>/`: the image's `var.skel` makes the first directory root's
+and sticky for every user, each user's own is made inside it, and the data volume's store keeps them from boot to boot -- as it keeps
+the other two GPU caches' under `db/` (`darwin/userland/root26-darwin.sh`, the tree's) -- so that a pipeline compiled at a boot is not
+compiled again at the next: before, the camera daemon's 324 of them were 22 s of a processor after the first wake, and more in other
+boots.  A compiler's cache is made when the compiler first compiles -- the port's patch on Mesa beside it, `patches/mesa/0002`: a
+compiler names its cache's place, and makes the cache with its first shader --, so a compiler that compiles nothing leaves nothing.  The
+kind is Mesa's database, 64 MiB a compiler; `NATIVE_METAL_IR3_CACHE=0` turns it off, `NATIVE_METAL_IR3_CACHE_DIR=` names the place,
+`NATIVE_METAL_IR3_CACHE_LOG=1` says where each went (6).  The frontend is
 written against the iOS 27 SDK: what the 16.5 SDK has not of it is in `overlay/objc/hakios-metal-sdk-compat.h`, forced into its compile.
 
 | Step | What comes out |
 | --- | --- |
-| `fetch` | `build/gpu/native-metal/`: UniXNU/NativeMetal at `7b8620cb` (that revision alone; `NM_URL=` names a mirror, and a bare repository at `build/gpu/native-metal/mirrors/NativeMetal.git` is taken before GitHub -- from wherever it comes, a tree not at the pin is refused) with the five patches by `git apply` and the overlay; UniXNU's list of Mesa patches and the 39 patches (`UNIXNU_RAW=` names their base); Mesa at `85fda3b3` as the one archive of that revision from the pin's own mirror (`MESA_URL=`).  Each is proven as it is taken: the archive by git's tree of the commit (`MESA_TREE`: the mirror writes the archive anew at every request, so its hash is worth nothing), and a tree already there by its HEAD's tree.  What is there already is not asked for again; no network is needed when all three are seeded under `build/gpu/native-metal/`.  A step that needs the tree makes it again first when the patches or the overlay changed |
+| `fetch` | `build/gpu/native-metal/`: UniXNU/NativeMetal at `7b8620cb` (that revision alone; `NM_URL=` names a mirror, and a bare repository at `build/gpu/native-metal/mirrors/NativeMetal.git` is taken before GitHub -- from wherever it comes, a tree not at the pin is refused) with the six patches by `git apply` and the overlay; UniXNU's list of Mesa patches and the 39 patches (`UNIXNU_RAW=` names their base); Mesa at `85fda3b3` as the one archive of that revision from the pin's own mirror (`MESA_URL=`).  Each is proven as it is taken: the archive by git's tree of the commit (`MESA_TREE`: the mirror writes the archive anew at every request, so its hash is worth nothing), and a tree already there by its HEAD's tree.  What is there already is not asked for again; no network is needed when all three are seeded under `build/gpu/native-metal/`.  A step that needs the tree makes it again first when the patches or the overlay changed |
 | `rust` | the Rust side for `aarch64-apple-ios` with the port's transport (cargo feature `hakios-adreno7`): `build/gpu/native-metal/out/libnative_metal_v2_ffi.a` -- no network: the workspace has no crate outside it |
-| `mesa` | Mesa's compiler for iOS arm64: the 14 archives NativeMetal links, with the cross file `gpu/build.sh` gives Turnip, each checked object by object to be Mach-O arm64; then the port's own patches on the compiler after UniXNU's, `patches/mesa/` (the tree back to the commit when that set changes) |
+| `mesa` | Mesa's compiler for iOS arm64: the 14 archives NativeMetal links, with the cross file `gpu/build.sh` gives Turnip, each checked object by object to be Mach-O arm64; then the port's own patches on the compiler after UniXNU's, `patches/mesa/` (the tree back to the commit when that set changes); with Mesa's disk cache built (`shader-cache`: zlib is the SDK's own), and the options kept as one sum, a tree configured with others made again |
 | `cpp` | `cpp/pm4-a740`, `cpp/compiler-shim` and `cpp/air-to-nir` for iOS arm64 against them |
 | `bundle` | `build/ios27/obj/NativeAdrenoMetal.bundle`: the frontend compiled and linked with all the above as the HakiosMetal plug-in is (arm64, ld64, chained fixups, the header named arm64e, `pac_strip`, `ldid`), and what it wants of the system beyond the 16.5 SDK checked to be the one class of Metal's that is iOS 17's, left to dyld.  Plain; or the diagnostic frontend with `NM_V2_HAKIOS_DIAG=1` in the environment (each step of a device's making said on stderr, and the layout of the system's `_MTLDevice`).  Made again only when what it is made of changed -- a library, the patches or the overlay, the switch --, and the kind in the bundle is checked after the link: `build.sh bundle` with nothing in the environment always leaves the plain one there, where a diagnostic one stood or not |
 | `test` | (by name) on the build machine: the port's Rust tests (the translation against a model of the kernel; the GPU's being found and opened against a model of IOKit's calls; upstream's own backend over both), upstream's two C++ tests and the Adreno 732's |

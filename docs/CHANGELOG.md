@@ -1080,6 +1080,25 @@ changelog is no feature), newest first, as they are in the tree's.
   wake only, and for a minute or more still (the entry on its pipelines, below).  Not yet: the mended, opted-in way on the
   tablet.
 
+- **NativeMetal's compiled variants are kept from boot to boot (2026-12-26, the Alldocube U880; runs 1042 to 1044).**
+  Nothing of a boot's compiles was kept: every pipeline was compiled again by every boot, the camera daemon's 324 among
+  them (the entry under For whoever works on the project), and the plug-in's own cache keeps Apple's AIR alone, in /var/tmp,
+  which the store leaves out.  Mesa's compiler has a disk cache of compiled variants (ir3_disk_cache.c), never asked for
+  here: it is built now (shader-cache: zlib is the SDK's own), and each of the plug-in's six compilers is given a directory
+  of its own (no two compile a shader to the same instructions), tools/gpu/native-metal/patches/0006, over a patch on Mesa
+  beside it (patches/mesa/0002: a compiler names its cache's place, and the cache is made when the compiler first compiles
+  -- a compiler that compiles nothing leaves nothing; made eagerly, the three that never compiled left a 2 MB index each,
+  per user, in the archive).  Where: /private/var/db/native-adreno-metal-cache/UID/COMPILER/, the image's var.skel making
+  the first root's and sticky for every user, each user's own made inside it, 0700 -- the way of the other two GPU caches'
+  (root26-darwin.sh), which the store keeps.  The kind is the database, 64 MiB a compiler.  NATIVE_METAL_IR3_CACHE=0 turns
+  it off, NATIVE_METAL_IR3_CACHE_DIR= names the place, NATIVE_METAL_IR3_CACHE_LOG=1 says where each went.  Seen: a boot on
+  a cold cache, then one on the warm: no compile of over 200 ms in the second (seventeen in the last 140 s of the first),
+  cameracaptured idle after a short burst where it took a processor to 205 s before, the cache the same at the end (154
+  files, 12.7 MB, mobile's; the window server's, uid 276, beside it).  flock, which the database kind is held together by,
+  was tried on the data volume's files first (flocktest: taken, refused to a second descriptor and to another process).
+  Not changed: the lowering of AIR to NIR is done again at every boot (what the cache is keyed by), and the first wake of a
+  boot, 4.4 to 4.8 s after the key, which is not of the IR3 compiles.
+
 - **rwtouch says which frame its positions are in (2026-12-25, the Alldocube U880; run 982).**  Its comment promised fractions
   of the screen, 0 0 the top left corner.  The node takes the touch screen's own frame, and on the Alldocube U880 UIKit's
   picture is turned 180 from it (the event server sets GraphicsOrientation 2 on the touch service, and the screenshots of
@@ -1163,7 +1182,9 @@ changelog is no feature), newest first, as they are in the tree's.
   (2026-12-03, on an Alldocube U880: every 32 MB of a 4 GB system image, found by a CRC of what was read back);
   the header is zeroed after the piece is written.
 - **The camera daemon's pipelines: a processor whole for a minute or more after the first wake, on both roads (2026-12-26,
-  the Alldocube U880; runs 1026 to 1038).  Not solved.**  cameracaptured takes one processor whole: on NativeMetal from the
+  the Alldocube U880; runs 1026 to 1038).  Solved on NativeMetal by the disk cache (the entry under Fixes, NativeMetal's
+  compiled variants; 1043 and 1044 after it); on the Metal-over-Vulkan road not yet: Turnip is built without Mesa's disk
+  cache too.**  cameracaptured took one processor whole: on NativeMetal from the
   first wake on, for 22 s in one run (1035), 60 in another (1036), 100 in a third (1037); on the Metal-over-Vulkan road for
   the run's whole length (1020, 1026, 1028); with FastSync on, from the boot (1029) -- there a kernel's wrong result was
   being retried, as well.  The kernel's stack dumper on it (boot-arg stacks=cameracaptured, one name): a thread of the
@@ -1176,8 +1197,8 @@ changelog is no feature), newest first, as they are in the tree's.
   variants, the first two of them 12 s each (the registers 4.6 s), the rest 200 to 600 ms; six kernels it cannot have (AIR
   compile failed: an imageblock copy the front end has not; IR3 spill-matrix complexity).  `__ulock_wait`, which the
   plug-in's executor threads wait on, was tried by a program of a day (ulocktest, four thread policies): it blocks, is woken
-  and times out as it should.  Not known: what asks for the pipelines at the wake, why one kernel in so many variants, and
-  whether a cache of compiled pipelines on the disk would take the time away.
+  and times out as it should.  Not known still: what asks for the pipelines at the wake, and why one kernel in so many
+  variants.
 
 - **The tablet's data volume, repaired by hand after a day of SpringBoard trapping at boot: the system containers of a
   volume's first boot have no access entries (2026-12-25, the Alldocube U880; runs 985 to 1016).**  After a run on NativeMetal
