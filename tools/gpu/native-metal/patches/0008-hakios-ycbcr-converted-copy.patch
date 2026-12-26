@@ -1,0 +1,659 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3704,6 +3704,74 @@
+     }
+ }
+ 
++// hakios-u880 (2026-12-26, patches/0008) ---------------------------------------------------------------------
++// What a shadow root needs to convert a bi-planar YCbCr IOSurface ('420v', '420f') to RGBA8 as it is copied in:
++// Metal's private two-plane formats (500, `YCBCR8_420_2P`, what CoreVideo's surfaces are sampled through, and its
++// kin) are answered by Apple's GPU as RGB, converted from the codes; Adreno's texture unit has
++// no such conversion (its FMT6_R8_G8B8_2PLANE_420_UNORM gives the codes as they are), so a texture of such a format
++// is an RGBA8 copy of the surface, converted here (`nm_v2_ycbcr_upload_rgba8`) and made again as the surface changes,
++// as the other roads' plug-ins do (HakiosMetalCA.m -hakiosShadowYCbCr:, metal2vulkan's bind/ycbcr_convert.rs).
++struct NMV2YCbCrShadowParams {
++    uint8_t matrix;        // 0 BT.601, 1 BT.709, 2 BT.2020 (the surface's IOSurfaceYCbCrMatrix attachment)
++    uint8_t fullRange;     // 1: '420f' (codes 0..255 are black..white), 0: '420v' (16..235)
++    uint64_t plane0Rel;    // the luma plane's first byte, from the surface's
++    uint64_t plane1Rel;    // the chroma plane's first byte, from the surface's
++    size_t plane1Bpr;      // the chroma plane's row pitch
++    size_t plane1Width;    // chroma texels across (a Cb and a Cr code each)
++    size_t plane1Height;   // chroma rows
++};
++// `_rotMode` of a shadow root whose copy is a conversion and not rows: `shadowWidth` x `shadowHeight` RGBA8 texels.
++static const uint8_t kNmV2ShadowYCbCrToRgba8 = 4u;
++
++// hakios-u880 (patches/0008): NATIVE_METAL_YCBCR_CONVERT -- unset or "1": such a texture is the converted copy, made
++// again when the surface's seed moves; "always": made again by every command buffer that reads it (a producer that
++// writes the surface without moving its seed); "0": the planes as they are, which is what was drawn before (Y, Cb and
++// Cr taken for red, green and blue).
++static inline int nm_v2_ycbcr_convert_mode(void) { // 0 off, 1 by seed, 2 always
++    static const int mode = []() -> int {
++        const char *e = getenv("NATIVE_METAL_YCBCR_CONVERT");
++        if (!e || e[0] == '\0' || e[0] == '1') return 1;
++        if (e[0] == 'a' || e[0] == 'A') return 2;
++        return 0;
++    }();
++    return mode;
++}
++
++// hakios-u880 (patches/0008): a line on the two-plane formats, said once by its counter: on stderr (and
++// NATIVE_METAL_DIAG_LOG's file) and in the unified log, as the port's own lines are (patches/0004), where an app's
++// stderr is not seen (`log show --predicate 'subsystem == "org.unixnu.nativemetal"'`).
++static void nm_v2_ycbcr_say(const char *fmt, ...) {
++    char msg[512];
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(msg, sizeof(msg), fmt, ap);
++    va_end(ap);
++    nm_v2_diag_logf("%s", msg);
++    nm_v2_oslog_err("%s", msg);
++}
++
++// hakios-u880 (patches/0008): the YCbCr->RGB matrix a surface declares, as Metal reads it when it makes a texture of
++// it: 1 BT.709 (`ITU_R_709_2`, and `SMPTE_240M_1995`, which Metal reads as 709), 2 BT.2020 (`ITU_R_2020`), else 0
++// BT.601 (`ITU_R_601_4`, none, or any other): the `IOSurfaceYCbCrMatrix` attachment, else a colour space's name.
++static uint8_t nm_v2_ycbcr_surface_matrix(IOSurfaceRef iosurface) {
++    uint8_t matrix = 0u;
++    CFTypeRef value = IOSurfaceCopyValue(iosurface, CFSTR("IOSurfaceYCbCrMatrix"));
++    if (value == nullptr) value = IOSurfaceCopyValue(iosurface, CFSTR("IOSurfaceColorSpace"));
++    if (value != nullptr) {
++        if (CFGetTypeID(value) == CFStringGetTypeID()) {
++            CFStringRef name = (CFStringRef)value;
++            if (CFStringFind(name, CFSTR("709"), 0).location != kCFNotFound ||
++                CFStringFind(name, CFSTR("240M"), 0).location != kCFNotFound) {
++                matrix = 1u;
++            } else if (CFStringFind(name, CFSTR("2020"), 0).location != kCFNotFound) {
++                matrix = 2u;
++            }
++        }
++        CFRelease(value);
++    }
++    return matrix;
++}
++
+ @interface NMV2IoSurfaceShadowRoot : NSObject {
+ @public
+     __weak id<MTLDevice> _device;
+@@ -3734,9 +3802,203 @@
+     BOOL _directNeedsCpuClean;    // YES after shadow writeback/CPU write until direct reader cleans CPU cache
+     uint32_t _lastSyncedSeed;
+     BOOL _faulted;                // Permanently YES after ANY unretired GPU fence -> never reusable!
++    // hakios-u880 (patches/0008): set when `_rotMode == kNmV2ShadowYCbCrToRgba8` (written before the root is Active)
++    uint8_t _ycbcrToRgba8;        // 1: the copy in converts the two planes to RGBA8 instead of copying rows
++    uint8_t _ycbcrMatrix;         // 0 BT.601, 1 BT.709, 2 BT.2020
++    uint8_t _ycbcrFullRange;      // 1: '420f', 0: '420v'
++    uint64_t _ycbcrPlane0Rel;     // luma plane's first byte from the surface's (`_origBpr` its pitch)
++    uint64_t _ycbcrPlane1Rel;     // chroma plane's first byte from the surface's
++    size_t _ycbcrPlane1Bpr;
++    size_t _ycbcrPlane1Width;
++    size_t _ycbcrPlane1Height;
+ }
+ @end
+ 
++// hakios-u880 (2026-12-26, patches/0008): `shadowWidth` x `shadowHeight` RGBA8 texels of a two-plane surface, in the
++// shadow BO at `shadowBpr`. The arithmetic is Apple's, as steelbrain's metal2vulkan measured it on an M4 (its
++// crates/metal2vulkan/src/bind/ycbcr_convert.rs), so a shader that takes the sample as the colour (CoreAnimation's)
++// draws what it draws on Apple's GPU:
++// - chroma of texel (x, y): the four nearest pairs, the nearer column and row weighted 3 and the farther 1 (9/3/3/1,
++//   the midpoint siting), each clamped to the plane, the sum rounded to the code, `C = (S + 8) >> 4`;
++// - the codes as 10-bit ones: `Cb' = (Cb << 2) - 512`, `Cr' = (Cr << 2) - 512`; the luma term, video range
++//   `L = 9576 ((Y << 2) - 64)`, full range `L = 256 ((32768 Y + 127) / 255)`;
++// - a channel `v / 2048` with `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` and the matrix's `(kb, kr)`
++//   (the table below is that file's `coefficients`), alpha 1. Here RGBA8: `v * 255 / 2048`, to nearest.
++// The range is the surface's OSType's; the matrix is `nm_v2_ycbcr_surface_matrix`'s. False, and nothing written, when
++// any byte the conversion reads lies outside the surface.
++static bool nm_v2_ycbcr_upload_rgba8(uint8_t *dst, size_t dstBpr, uint32_t width, uint32_t height,
++                                     const uint8_t *surf, size_t allocSize,
++                                     __unsafe_unretained NMV2IoSurfaceShadowRoot *r) {
++    const NMV2YCbCrShadowParams p {
++        r->_ycbcrMatrix, r->_ycbcrFullRange, r->_ycbcrPlane0Rel, r->_ycbcrPlane1Rel,
++        r->_ycbcrPlane1Bpr, r->_ycbcrPlane1Width, r->_ycbcrPlane1Height
++    };
++    const size_t lumaBpr = r->_origBpr;
++    if (!dst || !surf || width == 0u || height == 0u || lumaBpr == 0u ||
++        dstBpr < (size_t)width * 4u || lumaBpr < (size_t)width ||
++        p.plane1Width == 0u || p.plane1Height == 0u || p.plane1Bpr < p.plane1Width * 2u || (size_t)width > 2u * p.plane1Width ||
++        p.plane0Rel > (uint64_t)allocSize || p.plane1Rel > (uint64_t)allocSize) {
++        return false;
++    }
++    const uint64_t lumaEnd = p.plane0Rel + (uint64_t)(height - 1u) * (uint64_t)lumaBpr + (uint64_t)width;
++    const uint64_t chromaEnd = p.plane1Rel + (uint64_t)(p.plane1Height - 1u) * (uint64_t)p.plane1Bpr +
++                               (uint64_t)p.plane1Width * 2u;
++    if (lumaEnd > (uint64_t)allocSize || chromaEnd > (uint64_t)allocSize) return false;
++
++    static const int32_t kCoef[3][2][3][2] = {
++        // [matrix 601, 709, 2020][video, full][red, green, blue][kb, kr]
++        { { { -9, 13123 }, { -3218, -6686 }, { 16591, 9 } },
++          { { -8, 11483 }, { -2816, -5850 }, { 14518, 8 } } },
++        { { { -1, 14743 }, { -1753, -4383 }, { 17373, 1 } },
++          { { -1, 12900 }, { -1534, -3835 }, { 15201, 1 } } },
++        { { { 0, 13806 }, { -1540, -5349 }, { 17614, -1 } },
++          { { 0, 12080 }, { -1348, -4680 }, { 15412, -1 } } },
++    };
++    const uint32_t matrix = (p.matrix <= 2u) ? (uint32_t)p.matrix : 0u;
++    const uint32_t rangeIdx = p.fullRange ? 1u : 0u;
++    const int32_t (*const coef)[2] = kCoef[matrix][rangeIdx];
++
++    // The luma term of a code: `L = 9576 ((Y << 2) - 64)`, video range; `L = 256 ((32768 Y + 127) / 255)`, full.
++    auto lumaAt = [fullRange = (p.fullRange != 0u)](uint8_t y) -> int32_t {
++        return fullRange ? 256 * (int32_t)((y * 32768u + 127u) / 255u)
++                         : 9576 * ((int32_t)(y << 2) - 64);
++    };
++
++    const uint8_t *luma = surf + p.plane0Rel;
++    const uint8_t *chroma = surf + p.plane1Rel;
++    const size_t cw = p.plane1Width;
++    const size_t ch = p.plane1Height;
++    // Two chroma rows' codes filtered along x, unrounded (each a sum to 4), for the even luma columns (the pair `k`
++    // weighted 3 and `k - 1` weighted 1) and the odd ones (`k` weighted 3 and `k + 1` weighted 1): Cb even, Cb odd,
++    // Cr even, Cr odd. A luma row takes two chroma rows (the nearer weighted 3), and the next luma row one of them
++    // again, so two are kept.
++    std::vector<int32_t> hbuf(8u * cw);
++    size_t hidx[2] = {SIZE_MAX, SIZE_MAX};
++    int hlast = 1;
++    auto filterRow = [&](size_t m) -> const int32_t * {
++        int slot = -1;
++        if (hidx[0] == m) slot = 0;
++        else if (hidx[1] == m) slot = 1;
++        if (slot < 0) {
++            // the row that was not answered last goes
++            slot = (hlast == 0) ? 1 : 0;
++            int32_t *o = hbuf.data() + (size_t)slot * 4u * cw;
++            const uint8_t *row = chroma + m * p.plane1Bpr;
++            for (size_t k = 0u; k < cw; ++k) {
++                const size_t km = (k > 0u) ? (k - 1u) : 0u;
++                const size_t kp = (k + 1u < cw) ? (k + 1u) : (cw - 1u);
++                o[0u * cw + k] = (int32_t)row[2u * km] + 3 * (int32_t)row[2u * k];
++                o[1u * cw + k] = 3 * (int32_t)row[2u * k] + (int32_t)row[2u * kp];
++                o[2u * cw + k] = (int32_t)row[2u * km + 1u] + 3 * (int32_t)row[2u * k + 1u];
++                o[3u * cw + k] = 3 * (int32_t)row[2u * k + 1u] + (int32_t)row[2u * kp + 1u];
++            }
++            hidx[slot] = m;
++        }
++        hlast = slot;
++        return hbuf.data() + (size_t)slot * 4u * cw;
++    };
++
++    std::vector<int32_t> csum(4u * cw);
++    const uint32_t pairs = width >> 1;
++    const uint32_t tail = width & 1u;
++    for (uint32_t y = 0u; y < height; ++y) {
++        size_t m = (size_t)(y >> 1);
++        if (m >= ch) m = ch - 1u;
++        const bool oddY = (y & 1u) != 0u;
++        const size_t ma = oddY ? ((m + 1u < ch) ? (m + 1u) : (ch - 1u))   // the farther row, weighted 1
++                               : ((m > 0u) ? (m - 1u) : 0u);
++        const size_t mb = m;                                               // the nearer row, weighted 3
++        const int32_t *ha = filterRow(ma);
++        const int32_t *hb = filterRow(mb);
++        // this luma row's chroma, both axes, unrounded (a sum to 16)
++        for (size_t i = 0u; i < 4u * cw; ++i) csum[i] = ha[i] + 3 * hb[i];
++        const uint8_t *yrow = luma + (size_t)y * lumaBpr;
++        uint8_t *orow = dst + (size_t)y * dstBpr;
++        const int32_t rb = coef[0][0], rr = coef[0][1];
++        const int32_t gb = coef[1][0], gr = coef[1][1];
++        const int32_t bb = coef[2][0], br = coef[2][1];
++        // A chroma site `k` serves luma texels `2k` (even) and `2k + 1` (odd); all of it arithmetic, so the compiler
++        // may take several texels at once: two sites, four texels (0..3), a step, written out so that nothing is lost
++        // where it does not.
++        const uint32_t quads = pairs >> 1;
++        for (uint32_t q = 0u; q < quads; ++q) {
++            const size_t k0 = 2u * (size_t)q;
++            const size_t k1 = k0 + 1u;
++            const int32_t cb0 = (((csum[k0] + 8) >> 4) << 2) - 512;
++            const int32_t cb1 = (((csum[cw + k0] + 8) >> 4) << 2) - 512;
++            const int32_t cb2 = (((csum[k1] + 8) >> 4) << 2) - 512;
++            const int32_t cb3 = (((csum[cw + k1] + 8) >> 4) << 2) - 512;
++            const int32_t cr0 = (((csum[2u * cw + k0] + 8) >> 4) << 2) - 512;
++            const int32_t cr1 = (((csum[3u * cw + k0] + 8) >> 4) << 2) - 512;
++            const int32_t cr2 = (((csum[2u * cw + k1] + 8) >> 4) << 2) - 512;
++            const int32_t cr3 = (((csum[3u * cw + k1] + 8) >> 4) << 2) - 512;
++            const int32_t l0 = lumaAt(yrow[4u * (size_t)q + 0u]);
++            const int32_t l1 = lumaAt(yrow[4u * (size_t)q + 1u]);
++            const int32_t l2 = lumaAt(yrow[4u * (size_t)q + 2u]);
++            const int32_t l3 = lumaAt(yrow[4u * (size_t)q + 3u]);
++            const int32_t r0 = std::clamp((l0 + rb * cb0 + rr * cr0 + 2048) >> 12, 0, 2048);
++            const int32_t r1 = std::clamp((l1 + rb * cb1 + rr * cr1 + 2048) >> 12, 0, 2048);
++            const int32_t r2 = std::clamp((l2 + rb * cb2 + rr * cr2 + 2048) >> 12, 0, 2048);
++            const int32_t r3 = std::clamp((l3 + rb * cb3 + rr * cr3 + 2048) >> 12, 0, 2048);
++            const int32_t g0 = std::clamp((l0 + gb * cb0 + gr * cr0 + 2048) >> 12, 0, 2048);
++            const int32_t g1 = std::clamp((l1 + gb * cb1 + gr * cr1 + 2048) >> 12, 0, 2048);
++            const int32_t g2 = std::clamp((l2 + gb * cb2 + gr * cr2 + 2048) >> 12, 0, 2048);
++            const int32_t g3 = std::clamp((l3 + gb * cb3 + gr * cr3 + 2048) >> 12, 0, 2048);
++            const int32_t b0 = std::clamp((l0 + bb * cb0 + br * cr0 + 2048) >> 12, 0, 2048);
++            const int32_t b1 = std::clamp((l1 + bb * cb1 + br * cr1 + 2048) >> 12, 0, 2048);
++            const int32_t b2 = std::clamp((l2 + bb * cb2 + br * cr2 + 2048) >> 12, 0, 2048);
++            const int32_t b3 = std::clamp((l3 + bb * cb3 + br * cr3 + 2048) >> 12, 0, 2048);
++            uint8_t *o = orow + 16u * (size_t)q;
++            o[0] = (uint8_t)((r0 * 255 + 1024) >> 11);
++            o[1] = (uint8_t)((g0 * 255 + 1024) >> 11);
++            o[2] = (uint8_t)((b0 * 255 + 1024) >> 11);
++            o[3] = 255u;
++            o[4] = (uint8_t)((r1 * 255 + 1024) >> 11);
++            o[5] = (uint8_t)((g1 * 255 + 1024) >> 11);
++            o[6] = (uint8_t)((b1 * 255 + 1024) >> 11);
++            o[7] = 255u;
++            o[8] = (uint8_t)((r2 * 255 + 1024) >> 11);
++            o[9] = (uint8_t)((g2 * 255 + 1024) >> 11);
++            o[10] = (uint8_t)((b2 * 255 + 1024) >> 11);
++            o[11] = 255u;
++            o[12] = (uint8_t)((r3 * 255 + 1024) >> 11);
++            o[13] = (uint8_t)((g3 * 255 + 1024) >> 11);
++            o[14] = (uint8_t)((b3 * 255 + 1024) >> 11);
++            o[15] = 255u;
++        }
++        if ((pairs & 1u) != 0u) {
++            const size_t k = 2u * (size_t)quads;
++            const int32_t cbE = (((csum[k] + 8) >> 4) << 2) - 512;
++            const int32_t cbO = (((csum[cw + k] + 8) >> 4) << 2) - 512;
++            const int32_t crE = (((csum[2u * cw + k] + 8) >> 4) << 2) - 512;
++            const int32_t crO = (((csum[3u * cw + k] + 8) >> 4) << 2) - 512;
++            const int32_t lE = lumaAt(yrow[2u * k]);
++            const int32_t lO = lumaAt(yrow[2u * k + 1u]);
++            uint8_t *o = orow + 8u * k;
++            o[0] = (uint8_t)((std::clamp((lE + rb * cbE + rr * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[1] = (uint8_t)((std::clamp((lE + gb * cbE + gr * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[2] = (uint8_t)((std::clamp((lE + bb * cbE + br * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[3] = 255u;
++            o[4] = (uint8_t)((std::clamp((lO + rb * cbO + rr * crO + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[5] = (uint8_t)((std::clamp((lO + gb * cbO + gr * crO + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[6] = (uint8_t)((std::clamp((lO + bb * cbO + br * crO + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[7] = 255u;
++        }
++        if (tail != 0u) {
++            const size_t k = (size_t)pairs;
++            const int32_t cbE = (((csum[k] + 8) >> 4) << 2) - 512;
++            const int32_t crE = (((csum[2u * cw + k] + 8) >> 4) << 2) - 512;
++            const int32_t lE = lumaAt(yrow[2u * k]);
++            uint8_t *o = orow + 8u * (size_t)pairs;
++            o[0] = (uint8_t)((std::clamp((lE + rb * cbE + rr * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[1] = (uint8_t)((std::clamp((lE + gb * cbE + gr * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[2] = (uint8_t)((std::clamp((lE + bb * cbE + br * crE + 2048) >> 12, 0, 2048) * 255 + 1024) >> 11);
++            o[3] = 255u;
++        }
++    }
++    return true;
++}
++
+ @implementation NMV2IoSurfaceShadowRoot
+ - (void)dealloc {
+     uint32_t destroyStatus = NM_V2_DESTROY_FREED;
+@@ -4149,6 +4411,7 @@
+                                                physWidth:(size_t)physWidth
+                                              shadowWidth:(uint32_t)shadowWidth
+                                             shadowHeight:(uint32_t)shadowHeight
++                                                 ycbcr:(const NMV2YCbCrShadowParams *)ycbcr
+                                                    outRc:(int32_t *)outRc;
+ - (void)_releaseShadowRoot:(NMV2IoSurfaceShadowRoot *)root;
+ - (NSArray<NMV2IoSurfaceShadowRoot *> *)_findLiveShadowRootsOverlappingRange:(const NMV2PhysRange &)range;
+@@ -8481,6 +8744,7 @@
+                                    physWidth:0u
+                                  shadowWidth:0u
+                                 shadowHeight:(uint32_t)planeHeight
++                                      ycbcr:nullptr
+                                        outRc:outRc];
+ }
+ 
+@@ -8497,6 +8761,7 @@
+                                                physWidth:(size_t)physWidth
+                                              shadowWidth:(uint32_t)shadowWidth
+                                             shadowHeight:(uint32_t)shadowHeight
++                                                 ycbcr:(const NMV2YCbCrShadowParams *)ycbcr
+                                                    outRc:(int32_t *)outRc {
+     if (outRc) *outRc = NM_V2_OK;
+     if (!_dev || !iosurface || origBpr == 0 || planeHeight == 0 ||
+@@ -8508,7 +8773,18 @@
+     }
+     uint64_t shadowBpr64 = 0ULL;
+     size_t effShadowH = planeHeight;
+-    if (rotMode != 0u) {
++    if (rotMode == kNmV2ShadowYCbCrToRgba8) {
++        // hakios-u880 (patches/0008): RGBA8 rows of `shadowWidth` texels, `shadowHeight` of them (the texture's
++        // size); `planeHeight` rows of the luma plane at `origBpr` are what the conversion reads.
++        if (rotBpp != 4u || ycbcr == nullptr || shadowWidth == 0u || shadowHeight == 0u ||
++            (uint64_t)shadowWidth > (UINT32_MAX - 63u) / 4u) {
++            if (outRc) *outRc = NM_V2_ERR_INVALID_ARG;
++            _diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
++            return nil;
++        }
++        shadowBpr64 = ((uint64_t)shadowWidth * 4u + 63ULL) & ~63ULL;
++        effShadowH = (size_t)shadowHeight;
++    } else if (rotMode != 0u) {
+         if (rotBpp == 0u || physWidth == 0u || shadowWidth == 0u || shadowHeight == 0u ||
+             (uint64_t)physWidth * (uint64_t)rotBpp > (uint64_t)origBpr ||
+             (uint64_t)shadowWidth > (UINT32_MAX - 63u) / (uint64_t)rotBpp) {
+@@ -8589,6 +8865,12 @@
+         }
+         if (matched) {
+             matched->_refCount += 1u;
++            if (rotMode == kNmV2ShadowYCbCrToRgba8 && ycbcr != nullptr) {
++                // hakios-u880 (patches/0008): what the surface says now (Metal reads the matrix as it makes the
++                // texture); the planes' geometry is the match's own.
++                matched->_ycbcrMatrix = ycbcr->matrix;
++                matched->_ycbcrFullRange = ycbcr->fullRange;
++            }
+             [_shadowCond unlock];
+             _diagShadowHitCount.fetch_add(1ULL, std::memory_order_relaxed);
+             return matched;
+@@ -8618,6 +8900,17 @@
+         placeholder->_shadowBpr = shadowBpr;
+         placeholder->_shadowViewBytes = shadowViewBytes;
+         placeholder->_shadowAllocBytes = shadowAllocBytes;
++        if (rotMode == kNmV2ShadowYCbCrToRgba8 && ycbcr != nullptr) {
++            // hakios-u880 (patches/0008): set before the root is Active, so every reader sees them with it.
++            placeholder->_ycbcrToRgba8 = 1u;
++            placeholder->_ycbcrMatrix = ycbcr->matrix;
++            placeholder->_ycbcrFullRange = ycbcr->fullRange;
++            placeholder->_ycbcrPlane0Rel = ycbcr->plane0Rel;
++            placeholder->_ycbcrPlane1Rel = ycbcr->plane1Rel;
++            placeholder->_ycbcrPlane1Bpr = ycbcr->plane1Bpr;
++            placeholder->_ycbcrPlane1Width = ycbcr->plane1Width;
++            placeholder->_ycbcrPlane1Height = ycbcr->plane1Height;
++        }
+         placeholder->_state = NMV2IoSurfaceShadowRootStateCreating;
+         placeholder->_refCount = 0u;
+         placeholder->_boGeneration = _nextShadowBoGen++;
+@@ -9516,6 +9809,7 @@
+             [_shadowCond lock];
+             needsUpload = !r->_shadowHasValidData || (curSeed != r->_lastSyncedSeed) || hasDirectAlias;
+             [_shadowCond unlock];
++            if (r->_ycbcrToRgba8 && nm_v2_ycbcr_convert_mode() == 2) needsUpload = YES;
+             BOOL copyOk = YES;
+             if (needsUpload) {
+                 void *surfBase = IOSurfaceGetBaseAddress(r->_iosurface);
+@@ -9527,7 +9821,24 @@
+                 } else {
+                     const uint8_t *srcBase = (const uint8_t *)surfBase + r->_physRange.relOffset;
+                     uint8_t *dstBase = (uint8_t *)r->_res.cpu_ptr;
+-                    if (r->_rotMode != 0u) {
++                    if (r->_ycbcrToRgba8) {
++                        // hakios-u880 (patches/0008): both planes (the whole surface is this root's range) as the RGBA8
++                        // copy, under the read lock held here. The first conversions say how long one takes.
++                        const uint64_t t0 = nm_v2_uptime_ns();
++                        const bool ok = nm_v2_ycbcr_upload_rgba8(dstBase, (size_t)r->_shadowBpr,
++                                                                 r->_shadowWidth, r->_shadowHeight,
++                                                                 (const uint8_t *)surfBase, allocSize, r);
++                        copyOk = ok ? YES : NO;
++                        static std::atomic<uint32_t> sYCbCrUploadLogCnt{0u};
++                        const uint32_t n = sYCbCrUploadLogCnt.fetch_add(1u, std::memory_order_relaxed);
++                        if (n < 4u || n == 511u) {
++                            nm_v2_ycbcr_say("ycbcr_conv: %ux%u converted in %.2f ms (%s, %s; the %uth)",
++                                            (unsigned)r->_shadowWidth, (unsigned)r->_shadowHeight,
++                                            (double)(nm_v2_uptime_ns() - t0) / 1.0e6,
++                                            r->_ycbcrMatrix == 1u ? "709" : (r->_ycbcrMatrix == 2u ? "2020" : "601"),
++                                            r->_ycbcrFullRange ? "full" : "video", (unsigned)(n + 1u));
++                        }
++                    } else if (r->_rotMode != 0u) {
+                         nm_v2_rotate_upload_plane(dstBase, (size_t)r->_shadowBpr,
+                                                   (size_t)r->_shadowWidth, (size_t)r->_shadowHeight,
+                                                   srcBase, r->_origBpr,
+@@ -9730,7 +10041,10 @@
+                 r->_physRange.byteExtent <= (uint64_t)allocSize - r->_physRange.relOffset) {
+                 const uint8_t *srcBase = (const uint8_t *)r->_res.cpu_ptr;
+                 uint8_t *dstBase = (uint8_t *)surfBase + r->_physRange.relOffset;
+-                if (r->_rotMode != 0u) {
++                if (r->_ycbcrToRgba8) {
++                    // hakios-u880 (patches/0008): a converted copy is never the surface's bytes; nothing goes back.
++                    wbCopyOk = YES;
++                } else if (r->_rotMode != 0u) {
+                     nm_v2_rotate_writeback_plane(dstBase, r->_origBpr,
+                                                  r->_physWidth, r->_planeHeight,
+                                                  srcBase, (size_t)r->_shadowBpr,
+@@ -10898,6 +11212,8 @@
+     uint8_t _gpuRotMode;               // 1=90, 2=180, 3=270 when backed by GPU-rotated IOSurface
+     NMV2IoSurfaceShadowRoot *_iosurfaceShadowRoot; // #510: non-nil when plane 0 is 64B-pitched shadow BO
+     NMV2IoSurfaceShadowRoot *_plane1ShadowRoot;    // #510: non-nil when bi-planar plane 1 is shadow BO
++    BOOL _ycbcrConverted; // hakios-u880 (patches/0008): YES when this is the RGBA8 copy a two-plane YCbCr surface
++                          // (asked as Metal's private two-plane format) was converted to, read-only, sampled as RGB
+     BOOL _ownsShadowRootRef; // YES only on top-level wrapper; NO on child views (parent keeps root alive)
+     NMV2PhysRange _physRange;        // #510: physical IOSurface/noCopy range of plane 0
+     NMV2PhysRange _plane1PhysRange;  // #510: physical IOSurface range of plane 1 (bi-planar YCbCr)
+@@ -15374,6 +15690,7 @@
+ - (NSUInteger)arrayLength { return _desc.arrayLength; }
+ - (MTLTextureUsage)usage {
+     if (_desc.usage != MTLTextureUsageUnknown) return _desc.usage;
++    if (_ycbcrConverted) return MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+     const uint16_t fmt = _nmPixelFormat ? _nmPixelFormat : nm_v2_map_mtl_pixel_format((uint64_t)_desc.pixelFormat);
+     if (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT ||
+         fmt == NM_FMT_STENCIL8 || fmt == NM_FMT_DEPTH32_FLOAT_STENCIL8) {
+@@ -16386,6 +16703,17 @@
+         // in-flight GPU writeback) and invalidate `_shadowHasValidData`.
+         NMV2IoSurfaceShadowRoot *sr = _iosurfaceShadowRoot;
+         NMV2DeviceState *st = nm_v2_state(_device);
++        if (sr->_ycbcrToRgba8) {
++            // hakios-u880 (patches/0008): the converted copy IS the texture: its RGBA8 rows as they stand (a copy not
++            // made yet is what the shadow BO was zeroed to). A write into the copy never reaches the surface: Metal's
++            // two-plane formats are sampled, never drawn into.
++            static std::atomic<uint32_t> sYCbCrReplaceLogCnt{0u};
++            if (sYCbCrReplaceLogCnt.fetch_add(1u, std::memory_order_relaxed) < 4u) {
++                nm_v2_ycbcr_say("replaceRegion: on a converted YCbCr copy (%ux%u, Metal format %lu) is ignored",
++                                (unsigned)_desc.width, (unsigned)_desc.height, (unsigned long)_desc.pixelFormat);
++            }
++            return;
++        }
+         if (!st || level != 0 || slice != 0 || region.origin.z != 0 || region.size.depth != 1) {
+             return;
+         }
+@@ -16666,6 +16994,19 @@
+         // #510: Read directly from the real IOSurface after acquiring the shadow root reservation
+         // (guaranteeing any pending GPU writeback has already published to the IOSurface).
+         NMV2IoSurfaceShadowRoot *sr = _iosurfaceShadowRoot;
++        if (sr->_ycbcrToRgba8) {
++            // hakios-u880 (patches/0008): the converted copy IS the texture: its RGBA8 rows as they stand (the region
++            // is within `_shadowWidth` x `_shadowHeight`, the texture's size, as checked above).
++            if (sr->_res.cpu_ptr && level == 0 && slice == 0 && region.origin.z == 0 && region.size.depth == 1) {
++                const uint8_t *src = (const uint8_t *)sr->_res.cpu_ptr +
++                    (uint64_t)region.origin.y * (uint64_t)sr->_shadowBpr + (uint64_t)xByteOff;
++                for (NSUInteger dy = 0; dy < region.size.height; ++dy) {
++                    memcpy((uint8_t *)pixelBytes + (uint64_t)dy * (uint64_t)dstStride,
++                           src + (uint64_t)dy * (uint64_t)sr->_shadowBpr, (size_t)copyRow);
++                }
++            }
++            return;
++        }
+         NMV2DeviceState *st = nm_v2_state(_device);
+         if (!st || level != 0 || slice != 0 || region.origin.z != 0 || region.size.depth != 1) {
+             return;
+@@ -25845,7 +26186,10 @@
+         for (const NMV2CmdPhysAccess &a : accesses) {
+             if (a.range.byteExtent == 0ULL) continue;
+             if (a.shadowRoot != nil) {
+-                const uint32_t newFlag = a.isWrite ? kNMV2ShadowAccessShadowWrite : kNMV2ShadowAccessShadowRead;
++                // hakios-u880 (patches/0008): a converted YCbCr copy only reads of the surface: a GPU write into it
++                // stays in the copy and is never written back.
++                const uint32_t newFlag = (a.isWrite && a.shadowRoot->_ycbcrToRgba8 == 0u)
++                    ? kNMV2ShadowAccessShadowWrite : kNMV2ShadowAccessShadowRead;
+                 NMV2ShadowSyncEntry *found = nil;
+                 for (NMV2ShadowSyncEntry *e in _curBatchShadowSyncs) {
+                     if (e && e->_root == a.shadowRoot) {
+@@ -26424,7 +26768,8 @@
+         }
+         // #510 P1 #6: Tag deferred CPU blit destination shadow roots as ShadowWrite!
+         for (NMV2IoSurfaceShadowRoot *sr in writeShadowRoots) {
+-            addCpuRoot(sr, kNMV2ShadowAccessShadowWrite);
++            // hakios-u880 (patches/0008): ... but a converted YCbCr copy is not the surface's bytes.
++            addCpuRoot(sr, sr->_ycbcrToRgba8 ? kNMV2ShadowAccessShadowRead : kNMV2ShadowAccessShadowWrite);
+         }
+         if (entries.count > 0) {
+             seg->_shadowSyncs = entries;
+@@ -31802,8 +32147,11 @@
+             if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred copyFromTexture unavailable");
+             return NO;
+         }
+-        NMV2IoSurfaceShadowRoot *sSr = s->_iosurfaceShadowRoot;
+-        NMV2IoSurfaceShadowRoot *dSr = d->_iosurfaceShadowRoot;
++        // hakios-u880 (patches/0008): a converted YCbCr copy is copied as the RGBA8 it is, from and to its BO.
++        NMV2IoSurfaceShadowRoot *sSr =
++            (s->_iosurfaceShadowRoot && s->_iosurfaceShadowRoot->_ycbcrToRgba8) ? nil : s->_iosurfaceShadowRoot;
++        NMV2IoSurfaceShadowRoot *dSr =
++            (d->_iosurfaceShadowRoot && d->_iosurfaceShadowRoot->_ycbcrToRgba8) ? nil : d->_iosurfaceShadowRoot;
+         if ((!sSr && !s->_res.cpu_ptr) || (!dSr && !d->_res.cpu_ptr)) {
+             if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred copyFromTexture cpu_ptr unavailable");
+             return NO;
+@@ -32406,7 +32754,8 @@
+                                    readShadowRoots:nil
+                                   writeShadowRoots:writeShadows
+                                              block:^BOOL(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr) {
+-            NMV2IoSurfaceShadowRoot *dSr = d->_iosurfaceShadowRoot;
++            NMV2IoSurfaceShadowRoot *dSr =
++                (d->_iosurfaceShadowRoot && d->_iosurfaceShadowRoot->_ycbcrToRgba8) ? nil : d->_iosurfaceShadowRoot;
+             if (!st || !st->_dev || !s->_res.cpu_ptr || (!dSr && !d->_res.cpu_ptr)) {
+                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred buffer->texture unavailable");
+                 return NO;
+@@ -33240,7 +33589,9 @@
+                                    readShadowRoots:readShadows
+                                   writeShadowRoots:nil
+                                              block:^BOOL(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr) {
+-            NMV2IoSurfaceShadowRoot *sSr = s->_iosurfaceShadowRoot;
++            // hakios-u880 (patches/0008): a converted YCbCr copy is read as the RGBA8 it is, from its BO.
++            NMV2IoSurfaceShadowRoot *sSr =
++                (s->_iosurfaceShadowRoot && s->_iosurfaceShadowRoot->_ycbcrToRgba8) ? nil : s->_iosurfaceShadowRoot;
+             if (!st || !st->_dev || (!sSr && !s->_res.cpu_ptr) || !d->_res.cpu_ptr) {
+                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred texture->buffer unavailable");
+                 return NO;
+@@ -39906,7 +40257,16 @@
+ - (BOOL)supportsQuadShufflesAndBroadcast { return YES; }
+ - (BOOL)supportsQuadReduction { return YES; }
+ - (BOOL)supportsInt64 { return YES; }
+-- (BOOL)supportsYCBCRFormats { return NO; }
++- (BOOL)supportsYCBCRFormats {
++    // hakios-u880 (2026-12-26, patches/0008): said by the first asks, with the process that asks: nothing in this
++    // file consults it, and Metal's two-plane formats (500..) are bound whether it is YES or NO.
++    static std::atomic<uint32_t> sYCbCrFormatsAskCnt{0u};
++    if (sYCbCrFormatsAskCnt.fetch_add(1u, std::memory_order_relaxed) < 4u) {
++        const char *prog = getprogname();
++        nm_v2_ycbcr_say("supportsYCBCRFormats asked (answered NO) by %s", prog ? prog : "?");
++    }
++    return NO;
++}
+ - (BOOL)supportsBufferWithIOSurface { return YES; }
+ - (BOOL)supportsBinaryArchives { return NO; }
+ - (BOOL)supportsPipelineLibraries { return NO; }
+@@ -42036,6 +42396,117 @@
+         effUvH = (uint32_t)reqUvH;
+     }
+ 
++    // hakios-u880 (2026-12-26, patches/0008) -----------------------------------------------------------------
++    // Metal's two-plane formats ('420v'/'420f' asked as Apple's private 500..505) are answered as RGB by Apple's
++    // GPU and as the codes themselves by Adreno's, which drew Y, Cb and Cr for red, green and blue (films, the
++    // camera's preview). So such a texture is an RGBA8 copy converted from the planes
++    // (`nm_v2_ycbcr_upload_rgba8`), made again as the surface changes, as the port's other road does
++    // (HakiosMetalCA.m -hakiosShadowYCbCr:). The copy's root is the whole surface: both planes are read. What cannot
++    // be converted, or with NATIVE_METAL_YCBCR_CONVERT=0, is bound as the planes were, and one line says so.
++    if (bindBiPlanarYCbCr && ycbcrFmt != NM_FMT_YCBCR_P010) {
++        NMV2YCbCrShadowParams conv{};
++        const BOOL convertOff = (nm_v2_ycbcr_convert_mode() == 0);
++        const NSUInteger convUvW = (desc.width + 1u) / 2u;
++        const NSUInteger convUvH = (desc.height + 1u) / 2u;
++        conv.matrix = nm_v2_ycbcr_surface_matrix(iosurface);
++        conv.fullRange = (ycbcrFmt == NM_FMT_YCBCR_420F) ? 1u : 0u;
++        conv.plane0Rel = planeRelToSurf;
++        conv.plane1Rel = p1Rel;
++        conv.plane1Bpr = plane1Bpr;
++        conv.plane1Width = (size_t)IOSurfaceGetWidthOfPlane(iosurface, 1);
++        if (conv.plane1Width == 0u) conv.plane1Width = (size_t)convUvW;
++        conv.plane1Height = plane1Height;
++        const uint64_t convLumaEnd = planeRelToSurf + (uint64_t)(desc.height - 1u) * (uint64_t)bpr + (uint64_t)desc.width;
++        const uint64_t convChromaEnd = p1Rel + (uint64_t)(plane1Height - 1u) * (uint64_t)plane1Bpr + (uint64_t)conv.plane1Width * 2u;
++        const BOOL convGeomOk =
++            (conv.plane1Width >= (size_t)convUvW) && (plane1Height >= (size_t)convUvH) &&
++            (convLumaEnd <= (uint64_t)allocSize) && (convChromaEnd <= (uint64_t)allocSize) &&
++            nm_v2_validate_iosurface_plane_rows(bpr, planeHeight, planeBytes, desc.width, desc.height, 1u, NO, nullptr) &&
++            nm_v2_validate_iosurface_plane_rows(plane1Bpr, plane1Height, p1Bytes, convUvW, convUvH, 2u, NO, nullptr);
++        int32_t convRc = convGeomOk ? (convertOff ? NM_V2_ERR_UNSUPPORTED : NM_V2_OK) : NM_V2_ERR_INVALID_ARG;
++        if (convGeomOk && !convertOff) {
++            const NMV2PhysRange wholeRange = nm_v2_make_phys_range(
++                surfId, fallbackPtr, (uint64_t)surfAddr, 0ULL, (uint64_t)allocSize, needVmObjQuery);
++            NMV2IoSurfaceShadowRoot *convRoot = [st _acquireShadowRootForDevice:(id<MTLDevice>)self
++                                                                        iosurface:iosurface
++                                                                        physRange:wholeRange
++                                                                            plane:0
++                                                                            slice:0
++                                                                          origBpr:bpr
++                                                                      planeHeight:(size_t)desc.height
++                                                                 lastRowCopyBytes:std::min(bpr, (size_t)desc.width)
++                                                                           rotMode:kNmV2ShadowYCbCrToRgba8
++                                                                            rotBpp:4u
++                                                                         physWidth:0u
++                                                                       shadowWidth:(uint32_t)desc.width
++                                                                      shadowHeight:(uint32_t)desc.height
++                                                                            ycbcr:&conv
++                                                                           outRc:&convRc];
++            if (convRoot) {
++                NmV2ResourceInfo convView{};
++                const int32_t vrc = nm_v2_resource_create_view(
++                    st->_dev, convRoot->_res.token_id, convRoot->_res.token_generation,
++                    convRoot->_res.token_kind, convRoot->_res.token_flags,
++                    NM_RES_TEXTURE_2D, 0ULL, convRoot->_shadowViewBytes,
++                    NM_FMT_RGBA8_UNORM, (uint32_t)desc.width, (uint32_t)desc.height,
++                    convRoot->_shadowBpr, &convView);
++                if (vrc == NM_V2_OK && convView.token_id != 0 && convView.gpu_va != 0ULL) {
++                    static std::atomic<uint32_t> sYCbCrConvLogCnt{0u};
++                    if (sYCbCrConvLogCnt.fetch_add(1u, std::memory_order_relaxed) < 8u) {
++                        nm_v2_ycbcr_say("ycbcr_conv %lux%lu '%c%c%c%c' mtl=%lu matrix=%s range=%s surf=%u rows=%zu+%zu: "
++                                        "an RGBA8 copy converted from the planes, made again as the surface changes",
++                                        (unsigned long)desc.width, (unsigned long)desc.height,
++                                        (char)(surfFourCC >> 24), (char)(surfFourCC >> 16),
++                                        (char)(surfFourCC >> 8), (char)surfFourCC,
++                                        (unsigned long)rawMtlFmt,
++                                        (conv.matrix == 1u) ? "709" : ((conv.matrix == 2u) ? "2020" : "601"),
++                                        conv.fullRange ? "full" : "video",
++                                        (unsigned)surfId, bpr, plane1Bpr);
++                    }
++                    NMV2Texture *tex = [[NMV2Texture alloc] init];
++                    tex->_device = (id<MTLDevice>)self;
++                    tex->_backendBox = st->_backendBox;
++                    tex->_res = convView;
++                    tex->_iosurfaceShadowRoot = convRoot;
++                    tex->_ownsShadowRootRef = YES;
++                    tex->_physRange = p0PhysRange;
++                    tex->_ycbcrConverted = YES;
++                    tex->_desc = [desc copy];
++                    tex->_hwSampleCount = 1u;
++                    CFRetain(iosurface);
++                    tex->_iosurface = iosurface;
++                    tex->_iosurfacePlane = plane;
++                    tex->_rotation = rawDescRot;
++                    tex->_bytesPerRow = (NSUInteger)convRoot->_shadowBpr;
++                    tex->_bytesPerImage = (NSUInteger)convRoot->_shadowViewBytes;
++                    tex->_bufferOffset = 0;
++                    tex->_nmPixelFormat = NM_FMT_RGBA8_UNORM;
++                    tex->_gpuReadOnly = YES;      /* (the copy is sampled only: a write to it would stay in the copy) */
++                    nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
++                    return tex;
++                }
++                if (convView.token_id != 0) {
++                    nm_v2_resource_destroy(st->_dev, convView.token_id, convView.token_generation,
++                                           convView.token_kind, convView.token_flags);
++                }
++                [st _releaseShadowRoot:convRoot];
++                convRc = vrc;
++            }
++        }
++        static std::atomic<uint32_t> sYCbCrRawLogCnt{0u};
++        if (sYCbCrRawLogCnt.fetch_add(1u, std::memory_order_relaxed) < 8u) {
++            nm_v2_ycbcr_say("ycbcr_conv: '%c%c%c%c' %lux%lu mtl=%lu surf=%u matrix=%s range=%s %s(rc=%d): the planes are "
++                            "bound as they are, Y Cb Cr taken for red green blue",
++                            (char)(surfFourCC >> 24), (char)(surfFourCC >> 16),
++                            (char)(surfFourCC >> 8), (char)surfFourCC,
++                            (unsigned long)desc.width, (unsigned long)desc.height,
++                            (unsigned long)rawMtlFmt, (unsigned)surfId,
++                            (conv.matrix == 1u) ? "709" : ((conv.matrix == 2u) ? "2020" : "601"),
++                            conv.fullRange ? "full" : "video",
++                            convertOff ? "NATIVE_METAL_YCBCR_CONVERT=0; " : "cannot be converted; ", (int)convRc);
++        }
++    }
++
+     // ========================================================================
+     // FAST PATH: 100% Zero-Copy Direct Import (completely untouched when all
+     // required planes satisfy A740 64B pitch & base alignment — WindowServer!)
+@@ -42699,6 +43170,7 @@
+                                              physWidth:(p0RotMode ? planeWidth : 0u)
+                                            shadowWidth:(p0RotMode ? (uint32_t)desc.width : 0u)
+                                           shadowHeight:(p0RotMode ? (uint32_t)desc.height : (uint32_t)planeHeight)
++                                                ycbcr:nullptr
+                                                  outRc:&srRc];
+         if (!p0ShadowRoot) {
+             cleanupPartial();

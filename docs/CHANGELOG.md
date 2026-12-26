@@ -1111,6 +1111,21 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
+- **A film's and the camera's frames were drawn as raw YCbCr on NativeMetal: converted now (2026-12-26, the Alldocube U880;
+  runs 1053 to 1055; the owner's eye first).**  The Adreno's texture unit gives a two-plane YCbCr format back as (Y, Cb, Cr)
+  and converts nothing: the plug-in bound a '420v' surface as that format, and no shader, sampler word or the Rust plan turned
+  it into colour, so CoreAnimation drew luma as red and chroma as green and blue -- a film's cyan bar (Y, Cb, Cr of 180, 170,
+  2) came out (169, 164, 16), its blue bar as green.  The other road is right because its plug-in serves the format as a copy
+  converted on the processor (HakiosMetalCA.m); tools/gpu/native-metal/patches/0008 brings the same into this one, through
+  its own shadow-root machinery: a texture of Apple's private format 500 over a '420v' or '420f' surface is an RGBA8 copy
+  converted from both planes when the surface's seed moves, the range by the FourCC and the matrix by the surface's
+  (IOSurfaceYCbCrMatrix: 709, 2020, else 601), sampled only; the single-plane R8 and RG8 views stay as they were.  Seen:
+  the film's bars as on the other road, to the value (1055 against 1054), and the camera's preview by the owner's eye.  The
+  cost: 2 to 6 ms a frame for 640 x 360, 4 ms warm for 1280 x 720, in the thread that commits -- a fifth of a processor at
+  thirty frames of 720p, and 13 to 33 ms for a preview the size of the panel.  NATIVE_METAL_YCBCR_CONVERT=0 is the raw planes
+  again (the plug-in's line of each conversion stays), =always converts at every commit, for a producer that never moves
+  the seed.
+
 - **The plug-in's cache of whole pipelines is kept from boot to boot: the first wake of a boot 0.16 s after the key
   (2026-12-26, the Alldocube U880; runs 1049 and 1050).**  The plug-in has a disk cache of its own, of whole pipelines
   (air_cache.cpp: a pipeline's IR3 and its reflection, keyed by the function's AIR and the compile's options), which the
