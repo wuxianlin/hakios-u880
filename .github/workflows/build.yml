@@ -375,6 +375,16 @@ jobs:
           docker/build.sh image gpu
           kill $sampler $(pgrep -P $sampler) 2>/dev/null; wait $sampler 2>/dev/null || true
           sha256sum "$D"/obj/libvulkan_freedreno.dylib "$D"/obj/HakiosMetal
+      # The port's other Metal plug-in (tools/gpu/native-metal: AIR to ir3 by Mesa, PM4 of its own, no Vulkan), for a boot
+      # that asks for it by name (metal_plugin=NativeAdrenoMetal): the system image's step copies the bundle onto the system
+      # volume itself, where Metal opens it.  Its tree and build are under build/gpu, so the cache above carries them; what
+      # it fetches is at pinned revisions and refused when not at them.  Its steps go by their stamps: on a warm tree only
+      # the plug-in's own C++ is compiled again.
+      - name: the native Metal plug-in (NativeAdrenoMetal.bundle)
+        run: |
+          D=$(tools/ios-build.sh --dir)
+          docker/build.sh gpu native
+          sha256sum "$D"/obj/NativeAdrenoMetal.bundle/NativeAdrenoMetal
       - name: the GPU's user space (cache, saved)
         if: steps.gpu-cache.outputs.cache-hit != 'true'
         continue-on-error: true      # (a cache is time saved, not a thing built: where it cannot be saved the build stands)
@@ -433,12 +443,14 @@ jobs:
           python3 $A ls "$S" /Applications | grep -q TrollStore.app || { echo "--- the system image has not /Applications/TrollStore.app"; exit 1; }
           python3 $A cat "$S" /Applications/TrollStore.app/Info.plist | grep -q com.opa334.TrollStore || { echo "--- /Applications/TrollStore.app is not TrollStore's"; exit 1; }
           python3 $A ls "$R" /bin | grep -q trollstorehelper || { echo "--- the small image has not /hakios/bin/trollstorehelper"; exit 1; }
+          # the port's other Metal plug-in, on the system volume itself (mkimage26.py copies it where it was built)
+          python3 "$A" ls "$S" /System/Library/Extensions | grep -q NativeAdrenoMetal.bundle || { echo "--- the system image has not /System/Library/Extensions/NativeAdrenoMetal.bundle"; exit 1; }
           test -f build/image/small-usb || { echo "--- no small-usb: the kernel and the small image would not be sent"; exit 1; }
           echo "the images carry what a boot is made of"
           # (that one run be compared with another: the same tree gives the same bytes, the kernel excepted, which carries
           # the date of its build)
           sha256sum build/image/boot.img "$P" "$S" "$R" build/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 \
-            "$D/obj/HakiosMetal" "$D/obj/libvulkan_freedreno.dylib"
+            "$D/obj/HakiosMetal" "$D/obj/libvulkan_freedreno.dylib" "$D/obj/NativeAdrenoMetal.bundle/NativeAdrenoMetal"
 
       # The system image's manifest (mkimage26.py: every file's digest): that two builds of one tree be compared file by file --
       # a workstation's and the CI's (2026-12-24: one identity here, another there, for inputs thought the same).

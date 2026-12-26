@@ -100,7 +100,9 @@ changelog is no feature), newest first, as they are in the tree's.
   740's (half the GMEM, three CCUs, five registers) are a patch of the port's.  The kernel's part: with metal=1 its IOAcceleratorES
   names either plug-in, HakiosMetal's or NativeMetal's, as the boot-arg `metal_plugin=` says (HakiosMetal's without it), and
   setProperties takes either pair, so a running system is switched without a boot (`metal_props on NativeAdrenoMetal
-  NativeAdrenoMetalDevice`: the processes that ask Metal from then on load it).  The bundle is not in an image by default:
+  NativeAdrenoMetalDevice`: the processes that ask Metal from then on load it).  The bundle is not in an image made without it
+  (the CI's has it since 2026-12-26: the image job builds it after the GPU's user space, under build/gpu with it, and its
+  checks look for it on the system volume):
   `docker/build.sh gpu native` builds it (build/ios27/obj/NativeAdrenoMetal.bundle), and the system image, made again, carries it on
   the system volume itself (`darwin/tools/mkimage26.py`: /System/Library/Extensions/NativeAdrenoMetal.bundle, where Metal opens it;
   the small image has no room for both plug-ins: with them its payload was 68760840 bytes, and the loader takes 66060288 over USB).
