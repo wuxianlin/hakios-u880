@@ -1111,6 +1111,13 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
+- **The launcher's giving-up crashed where the kernel did not start (2026-12-27).**  A boot image whose line of arguments was
+  1214 bytes long (fifteen `exec_env=` variables for each of two processes, a bisect's all-on run) left the kernel unstarted;
+  the launcher said so and then, in `give_up()`, handed it the loader's log where a path was wanted: a TypeError, before
+  its own `fastboot reboot` -- the tablet came back by the loader's watchdog instead (run 1061).  The second argument is
+  the loader's DSU log now, as at every other call.  Why the kernel did not start is not known: the length is the
+  suspicion (every shorter line started it), so boot arguments are kept short.
+
 - **A film's and the camera's frames were drawn as raw YCbCr on NativeMetal: converted now (2026-12-26, the Alldocube U880;
   runs 1053 to 1055; the owner's eye first).**  The Adreno's texture unit gives a two-plane YCbCr format back as (Y, Cb, Cr)
   and converts nothing: the plug-in bound a '420v' surface as that format, and no shader, sampler word or the Rust plan turned

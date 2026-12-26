@@ -1280,7 +1280,7 @@ def session(work, tag, t0, system, size, sha, secs, verify, resident, second):
         else:
             said_now = ' | '.join(line for line in said.splitlines() if not line.startswith('== '))[:240]
             say(f'the kernel did not start: the loader is still there ({said_now})')
-        give_up('nothing is run', run_log)
+        give_up('nothing is run', dsu_log)
     began = time.time()
     say(f'+{since(t0)} s: the kernel is started ({secs} s): it comes back when its time is up; a hang is the watchdog\'s')
 
