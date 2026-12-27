@@ -65,7 +65,17 @@ for step in ${*:-compiler turnip m2v metal}; do
 		mkdir -p "$G"
 		export IOS_ARCH=arm64
 		# (every time: it copies the front end in again and ninja rebuilds what changed)
-		"$TREE/components/metal/plugin/tools/mk-mesa.sh" > "$G/mk-mesa-arm64.log" 2>&1 || { tail -20 "$G/mk-mesa-arm64.log" >&2; exit 1; }
+		"$TREE/components/metal/plugin/tools/mk-mesa.sh" > "$G/mk-mesa-arm64.log" 2>&1 || {
+			# (mk-mesa.sh keeps what its long steps say in files of its own -- meson's setup, ninja --, and its curl is silent: where
+			# it fails there, its own log says nothing.  Said here too, from where nothing was built from nothing before: the CI
+			# of 2026-12-27 ended this step with an empty log)
+			for l in "$G/mk-mesa-arm64.log" "$XNUDEPS"/build/mesa/meson-setup-arm64.log "$XNUDEPS"/build/mesa/ninja-arm64.log; do
+				[ -f "$l" ] || continue
+				echo "--- $(basename "$l") ($(wc -l < "$l") lines), its last 40:" >&2
+				tail -40 "$l" >&2
+			done
+			exit 1
+		}
 		;;
 	turnip)
 		echo "== Turnip (Mesa $MESA_VERSION), begun $(date '+%T')"
