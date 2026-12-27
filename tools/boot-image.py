@@ -46,6 +46,7 @@ import ctypes
 import importlib.util
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -175,6 +176,14 @@ def main():
         sys.exit(f'the loader was not built for this tablet: {PAYLOAD_BASE:#010x}, where the payload is put, is hardly in it '
                  '(the loader is built with PAYLOAD_BASE=0xBFA00000: docker/build.sh loader, docker/env.sh)')
     arguments = image.boot_arguments(board, options.defconfig).split()
+    # (the board asks for the port's other Metal plug-in since 2026-12-27: it is on the system volume of an image made with the
+    # bundle built -- docker/build.sh gpu native, then the system image --; where the bundle was not built, the argument is left
+    # out here and the tree's own plug-in is the road, as before.  --boot-arg metal_plugin=NAME below names either, built or not)
+    ios = Path(subprocess.check_output([str(ROOT / 'tools/ios-build.sh'), '--dir'], text=True).strip())   # where $OBJ is
+    if 'metal_plugin=NativeAdrenoMetal' in arguments and \
+            not (ios / 'obj/NativeAdrenoMetal.bundle').is_dir():
+        arguments.remove('metal_plugin=NativeAdrenoMetal')
+        print('   metal_plugin=NativeAdrenoMetal left out: its bundle was not built (docker/build.sh gpu native): the tree\'s own plug-in')
     for given in options.boot_arg:
         key = given.split('=')[0]
         arguments = [a for a in arguments if (a.split('=')[0] != key if '=' in given else a != given)] + [given]

@@ -60,6 +60,15 @@ changelog is no feature), newest first, as they are in the tree's.
   things are to be known of a cache: it is looked up by its key and by a version hashed of the paths of its step, so a change
   of either builds from nothing; and the caches are a branch's own, so the first run on `main` after a merge builds from
   nothing.
+- **NativeMetal is the road a boot takes (2026-12-27, the Alldocube U880).**  The owner's decision, after a day on it: the torn
+  last frames gone (FastSync off), what a boot compiles kept for the next (the first wake 0.16 s, the camera daemon idle),
+  films and the preview in colour.  The board's boot arguments name it -- `metal_plugin=NativeAdrenoMetal` beside `metal=1` in
+  the defconfig the repository keeps --, and tools/boot-image.py leaves the argument out where the bundle was not built under
+  $OBJ (a tree without `docker/build.sh gpu native`): then the tree's own plug-in is the road, as before, so every image
+  boots; `--boot-arg metal_plugin=HakiosMetal` asks for that one by name.  The CI's images have the bundle (its image job
+  builds it).  Not solved on it: in the turned layout some glyphs' strokes are broken (the entry under Fixes); scrolling was
+  not verified on it by eye.
+
 - **The system booted on NativeMetal (2026-12-24, the Alldocube U880, runs 947, 949 and 951; 948 and 946 the controls).**  The
   small image and the system volume of run 946, with one argument more in the boot image's: `metal_plugin=NativeAdrenoMetal`,
   beside the board's own `metal=1` (`BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh image ... boot`,

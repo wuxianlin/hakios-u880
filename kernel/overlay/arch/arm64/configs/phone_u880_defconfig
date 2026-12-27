@@ -49,9 +49,13 @@ sgpu_write=1
 sgpu_rails=1
 gpu_recover=1
 sgpu_speed=6
-# Metal for the system's drawing: the plug-in the kernel names, over Metal on Vulkan (AdrenoMetal's frontend and
-# metal2vulkan's runtime, on Turnip); nothing of the GPU's work left out for a bisect
+# Metal for the system's drawing: the plug-in the kernel names -- since 2026-12-27 the port's other one, UniXNU's native
+# Metal for the Adreno (tools/gpu/native-metal), on the system volume of an image made with its bundle built; where the
+# bundle was not built, tools/boot-image.py leaves the argument out and the tree's own plug-in is the road, over Metal on
+# Vulkan (AdrenoMetal's frontend and metal2vulkan's runtime, on Turnip: metal_m2v=1 and the two after it are read by it
+# alone, and may stay); nothing of the GPU's work left out for a bisect
 metal=1
+metal_plugin=NativeAdrenoMetal
 metal_m2v=1
 metal_procs=SpringBoard
 metal_hide=iconservicesagent

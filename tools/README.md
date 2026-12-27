@@ -104,7 +104,7 @@ repository's eight patches beside it, `tools/gpu/native-metal/patches/`, and its
 the Adreno itself: Apple's AIR, made of the shader source by Apple's own compiler service, to the Adreno's shaders by Mesa (AIR to NIR to
 ir3: the 14 archives of Mesa's compiler, at the commit NativeMetal pins, with the 39 patches UniXNU records for it), and command streams of
 its own (PM4) for the kernel.  No Vulkan, no Turnip, no metal2vulkan: the road the GPU's user space goes through today (`gpu/build.sh`)
-translated through all three.  It is asked for by name, and is in an image only where it was asked for.
+translated through all three.  The board's boot arguments ask for it since 2026-12-27 (where its bundle was built: tools/boot-image.py), and a system image carries it only there.
 
 What is the port's own around it: the kernel it was written for is UniXNU's, and this one speaks Linux msm's requests through its GPU
 service (the tree's `drivers/iokit/BoardGPU.cpp`), so between the two is a crate of the port's (`overlay/rust/backend-hakios-adreno7`) that
@@ -145,11 +145,13 @@ written against the iOS 27 SDK: what the 16.5 SDK has not of it is in `overlay/o
 | `test` | (by name) on the build machine: the port's Rust tests (the translation against a model of the kernel; the GPU's being found and opened against a model of IOKit's calls; upstream's own backend over both), upstream's two C++ tests and the Adreno 732's |
 | `nmtest` | (by name) `build/ios27/obj/nmtest`, and a copy under `build/ios27/extra/bin/` (`NMTEST_OUT=`): the first pixels in one process, through Metal's public API alone -- a device; a buffer and the GPU's copy of it, the first submission; a clear; a compute kernel and a triangle from source, the compiler at run time; with `--frame`, a frame at the panel's size put on the panel the port's own way -- each step said on stderr, the first failure ending it |
 
-A boot asks for it: `docker/build.sh gpu native` builds the bundle, then `docker/build.sh image system` makes the system image again -- the
+The board's boot arguments name it (`metal_plugin=NativeAdrenoMetal` beside `metal=1`, in the defconfig the repository keeps), and
+`tools/boot-image.py` leaves the argument out where the bundle was not built under $OBJ: then the tree's own plug-in is the road, as
+before, and `--boot-arg metal_plugin=HakiosMetal` asks for that one by name.  To have the bundle: `docker/build.sh gpu native` builds it, then `docker/build.sh image system` makes the system image again -- the
 tree's `darwin/tools/mkimage26.py` copies the bundle, when it was built, onto the system volume itself,
 `/System/Library/Extensions/NativeAdrenoMetal.bundle`, where Metal opens it; the small image has no room for both plug-ins (with them its
 payload was 68760840 bytes, and the loader takes 66060288 over USB).  The kernel's side is in the tree: with `metal=1` its `IOAcceleratorES`
-names a plug-in, HakiosMetal's unless the boot-arg `metal_plugin=NativeAdrenoMetal` names the other, and `setProperties` takes either pair --
+names a plug-in by the boot-arg `metal_plugin=` (the tree's own, HakiosMetal, without it), and `setProperties` takes either pair --
 `metal_props on NativeAdrenoMetal NativeAdrenoMetalDevice` switches a running system, for the processes that ask Metal from then on.  So
 `nmtest` is run in a process started after the switch, in a job's list: `nmtest`, or `nmtest --frame`.  A boot from the start on it has
 the argument in its boot image, beside the board's own `metal=1`: `BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh
