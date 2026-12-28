@@ -1,0 +1,54 @@
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index 7914c39..44984dd 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -254,6 +254,31 @@ std::string json_escape_ident(const std::string &s) {
+     }
+     ::close(fd);
+ }
++
++// ---- What is compiled without (ei), kept apart (hakios-u880, tools/gpu/native-metal/patches/0009) --------------------------------
++//
++// Mesa's ir3_legalize (patches/mesa/0003) gives a fragment shader its (ei) by a rule and by two variables in the
++// environment: NM_V2_FS_NO_EI ("1": none in any fragment shader; "0": as before) and NM_V2_FS_EI ("persp", "none",
++// "dummy", "0" or "stock": the Mesa patch says each).  The instructions differ between them, and what is kept of a
++// compile is kept from boot to boot -- the air cache's whole pipelines (patch 0007), the compilers' variants on disk
++// (patch 0006) --, so each is kept under a name that says which was compiled: without that, a warm cache serves the
++// first boot's shaders whatever the variables say at the next.  Nothing set: no name, as with no patch.
++
++const char *ei_cache_tag() {
++    static const char *const sTag = []() -> const char * {
++        const char *no_ei = std::getenv("NM_V2_FS_NO_EI");
++        if (no_ei && no_ei[0] != '\0') return (no_ei[0] == '0') ? "-ei-0" : "-noei";
++        const char *e = std::getenv("NM_V2_FS_EI");
++        if (!e || e[0] == '\0') return "";
++        if (std::strcmp(e, "0") == 0 || std::strcmp(e, "stock") == 0) return "-ei-0";
++        if (std::strcmp(e, "none") == 0 || std::strcmp(e, "noei") == 0) return "-noei";
++        if (std::strcmp(e, "dummy") == 0) return "-ei-dummy";
++        if (std::strcmp(e, "persp") == 0) return "-ei-persp";
++        return "";
++    }();
++    return sTag;
++}
++
+ #ifdef NM_AIR_HAS_MESA
+ // ---- Mesa's disk cache of the compilers' variants ----
+ //
+@@ -356,7 +381,7 @@ std::string ir3_cache_directories() {
+  */
+ void ir3_disk_cache_of(struct ir3_compiler *compiler, const char *name, const std::string &base) {
+     if (!compiler) return;
+-    const std::string dir = base + "/" + name;
++    const std::string dir = base + "/" + name + ei_cache_tag();
+ 
+     ir3_disk_cache_set_dir(compiler, dir.c_str(), kIr3CacheMaxBytes);
+     if (ir3_cache_talks()) ir3_cache_say("the compiler %s: its cache in %s", name, dir.c_str());
+@@ -886,7 +911,7 @@ const char *nm_air_compiler_revision(void) {
+     }();
+     // hakios-u880 (tools/gpu/native-metal/patches/0007): of the build too, whatever way above the tag was made -- the
+     // cache of whole pipelines (air_cache.cpp) is keyed by this
+-    static const std::string sOfBuild = sRev + image_build_id_tag();
++    static const std::string sOfBuild = sRev + image_build_id_tag() + ei_cache_tag();
+     return sOfBuild.c_str();
+ }
+ 

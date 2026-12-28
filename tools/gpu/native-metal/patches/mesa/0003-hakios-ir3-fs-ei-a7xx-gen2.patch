@@ -1,0 +1,235 @@
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -6,6 +6,9 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ #include "util/ralloc.h"
+ #include "util/u_math.h"
+ 
+@@ -13,6 +16,139 @@
+ #include "ir3_shader.h"
+ 
+ /*
++ * hakios-u880 (tools/gpu/native-metal/patches/mesa/0003): on A7XX before the
++ * A750, a fragment shader gets no (ei).
++ *
++ * (ei) is the flag on the last bary.f or flat.b of a fragment shader, the end
++ * of its inputs: after it the varying memory is released.  On the Adreno 732
++ * (0x43030b00, a7xx gen2) a bary.f on the perspective barycentric came back
++ * with holes in one screen row of four when it carried (ei), or when the
++ * shader's texture prefetch did: the lock screen's clock digits, drawn by
++ * CoreAnimation's glass_background_*_lph, were whole upright and broken when
++ * rotated.  The broken shaders of the frame were the five that read their
++ * varying through the perspective barycentric; the eighty that read it
++ * through the linear one, (ei) included, were right.  With (ei) taken from
++ * every fragment shader the five were whole (holes 2, 2, 2, 2 and 1, 1, 1, 1
++ * in two runs, against 85 to 230 without); the count in
++ * VPC_PS_CNTL.NUMNONPOSVAR changed, to no effect (85, 85); a
++ * CP_WAIT_FOR_IDLE after every draw, worse (210).
++ *
++ * It is the other half of the erratum QCTDD08049535 of a7xx gen1/gen2 (Mesa
++ * 2fae1d0db80): "something goes wrong with varying storage alloc/dealloc:
++ * sometimes we get garbage in loaded varyings, unless (ei) is removed or
++ * moved much later".  Upstream's remedy is the count, one vec4 more where the
++ * slots are odd; not what these five needed.
++ *
++ * The rule: gen 7 without the A750 (a7xx gen1 and gen2, the GPUs the erratum
++ * names; the A750 is gen3, new_control_regs), fragment shaders only: none of
++ * them gets (ei).  Of the frame's eighty-five, the five that read their
++ * varying through the perspective barycentric were the broken ones, but every
++ * fragment shader is given the perspective barycentric's system value among
++ * its inputs (ir3_compiler_nir.c registers it for the stage), so "the ones
++ * that read it" is all of them; written so, it is the experiment that was
++ * run: (ei) off in every fragment shader.  The dummy bary.f that unblocks the
++ * varying storage of a shader with a texture prefetch and no input of its own
++ * stays, without the flag.  The varying memory is released at the end of the
++ * shader: as it is already for every shader whose inputs sit in control flow
++ * (early_input_release is false there), and as a5xx and a6xx do when no (ei)
++ * comes.  Every other stage is as before.  What it costs: a wave holds its
++ * varying memory from its first input to its end, so a fragment shader with
++ * many varying components and a long body may run fewer waves at a time.  Not
++ * measured.
++ *
++ * NM_V2_FS_EI in the environment, for an A/B without rebuilding: "persp", the
++ * rule on every GPU; "none", no (ei) in any fragment shader (what the
++ * experiment's NM_V2_FS_NO_EI=1 did); "dummy", the rule's shaders keep an
++ * early release, carried by a (ss)bary.f inserted after their last input, as
++ * QCTDD10204462 has a fake bary.f carry it for a flat.b on a7xx (Mesa
++ * e582d67bc48); "0" (or "stock"), (ei) as before on every GPU.
++ * NM_V2_FS_NO_EI is "1" for none and "0" for as before.  Unset, or any other
++ * word, the rule.  NativeMetal keeps what is compiled under each apart (its
++ * caches' names say so); without that a warm cache serves the first boot's
++ * shaders whatever the variable says.
++ */
++enum fs_ei_mode {
++   FS_EI_AS_BEFORE, /* (ei) where Mesa puts it */
++   FS_EI_NONE,      /* no (ei) in a fragment shader */
++   FS_EI_PERSP,     /* none in one that reads a perspective barycentric */
++   FS_EI_DUMMY,     /* there, a (ss)bary.f after the last input carries it */
++};
++
++/* The environment's word: -1 when it says nothing. */
++static int
++fs_ei_mode_from_env(void)
++{
++   static bool read = false;
++   static int mode = -1;
++   const char *e;
++
++   if (read)
++      return mode;
++   read = true;
++
++   e = getenv("NM_V2_FS_NO_EI");
++   if (e && e[0] != '\0') {
++      mode = (e[0] == '0') ? FS_EI_AS_BEFORE : FS_EI_NONE;
++      return mode;
++   }
++
++   e = getenv("NM_V2_FS_EI");
++   if (!e || e[0] == '\0')
++      return mode;
++   if (!strcmp(e, "0") || !strcmp(e, "stock"))
++      mode = FS_EI_AS_BEFORE;
++   else if (!strcmp(e, "none") || !strcmp(e, "noei"))
++      mode = FS_EI_NONE;
++   else if (!strcmp(e, "persp"))
++      mode = FS_EI_PERSP;
++   else if (!strcmp(e, "dummy"))
++      mode = FS_EI_DUMMY;
++   return mode;
++}
++
++/* A7XX before the A750: a7xx gen1 and gen2, the GPUs QCTDD08049535 names. */
++static bool
++is_a7xx_before_a750(const struct ir3_compiler *compiler)
++{
++   return compiler->gen == 7 && !compiler->info->props.new_control_regs;
++}
++
++/* What a fragment shader of this GPU does with (ei): the environment's word,
++ * else the rule.
++ */
++static enum fs_ei_mode
++fs_ei_mode_for(const struct ir3_compiler *compiler)
++{
++   int mode = fs_ei_mode_from_env();
++
++   if (mode >= 0)
++      return (enum fs_ei_mode)mode;
++   return is_a7xx_before_a750(compiler) ? FS_EI_NONE : FS_EI_AS_BEFORE;
++}
++
++/* Whether the shader reads a barycentric through the perspective
++ * interpolator.
++ */
++static bool
++reads_perspective_barycentric(const struct ir3_shader_variant *so)
++{
++   for (unsigned i = 0; i < so->inputs_count; i++) {
++      if (!so->inputs[i].sysval)
++         continue;
++      switch (so->inputs[i].slot) {
++      case SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL:
++      case SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE:
++      case SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID:
++      case SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTER_RHW:
++         return true;
++      default:
++         break;
++      }
++   }
++   return false;
++}
++
++/*
+  * Legalize:
+  *
+  * The legalize pass handles ensuring sufficient nop's and sync flags for
+@@ -35,6 +171,9 @@
+    bool early_input_release;
+    bool has_inputs;
+    bool has_tex_prefetch;
++   /* hakios-u880 (patches/mesa/0003): see the head of the file */
++   enum fs_ei_mode fs_ei_mode;
++   bool fs_persp_bary;
+ };
+ 
+ struct ir3_legalize_block_data {
+@@ -874,7 +1013,15 @@
+              * results before releasing the varying memory.
+              */
+             struct ir3_instruction *last_input = n;
+-            if (n->opc == OPC_LDLV) {
++            /* hakios-u880 (patches/mesa/0003), by "dummy": a bary.f of a
++             * shader that reads the perspective barycentric does not carry
++             * (ei) itself -- the (ss)bary.f after it does, every load of the
++             * shader done by then
++             */
++            const bool baryf_passes_ei =
++               n->opc == OPC_BARY_F && ctx->fs_ei_mode == FS_EI_DUMMY &&
++               ctx->fs_persp_bary;
++            if (n->opc == OPC_LDLV || baryf_passes_ei) {
+                struct ir3_instruction *baryf;
+ 
+                /* (ss)bary.f (ei)r63.x, 0, r0.x */
+@@ -884,6 +1031,7 @@
+                ir3_src_create(baryf, regid(0, 0), 0);
+ 
+                last_input = baryf;
++               last_input_needs_ss = true;
+             }
+ 
+             last_input->dsts[0]->flags |= IR3_REG_EI;
+@@ -907,9 +1055,25 @@
+        */
+       struct ir3_instruction *baryf;
+ 
+-      /* (ss)bary.f (ei)r63.x, 0, r0.x */
++      /* (ss)bary.f (ei)r63.x, 0, r0.x -- and without (ei) for a shader that
++       * reads the perspective barycentric by "dummy" (hakios-u880,
++       * patches/mesa/0003): the instruction stays, it is what unblocks the
++       * varying storage, and its own fetch is what (ei) overtook.
++       *
++       * Its destination is made whatever the rule says (hakios-u880): this is a
++       * bary.f like any other, ir3_collect_info reads dsts[0]->flags of each
++       * (for last_baryf) and the assembler its register, so one made without a
++       * register is a null dereference in the compiler -- every process that
++       * compiled a fragment shader taking this branch (a texture prefetch, no
++       * input) died at that read under FS_EI_NONE, and under FS_EI_PERSP and
++       * FS_EI_DUMMY, whose reads_perspective_barycentric() is true of every
++       * fragment shader.  Only the flag is the rule's.
++       */
+       baryf = ir3_build_instr(&build, OPC_BARY_F, 1, 2);
+-      ir3_dst_create(baryf, regid(63, 0), 0)->flags |= IR3_REG_EI;
++      struct ir3_register *baryf_dst = ir3_dst_create(baryf, regid(63, 0), 0);
++      if (ctx->early_input_release &&
++          !(ctx->fs_ei_mode == FS_EI_DUMMY && ctx->fs_persp_bary))
++         baryf_dst->flags |= IR3_REG_EI;
+       ir3_src_create(baryf, 0, IR3_REG_IMMED)->iim_val = 0;
+       ir3_src_create(baryf, regid(0, 0), 0);
+ 
+@@ -2481,6 +2645,18 @@
+     * a5xx and a6xx do automatically release varying storage at the end.
+     */
+    ctx->early_input_release = true;
++   /* hakios-u880 (patches/mesa/0003): the rule, or the environment's word --
++    * see the head of the file
++    */
++   ctx->fs_ei_mode = FS_EI_AS_BEFORE;
++   ctx->fs_persp_bary = false;
++   if (ir->type == MESA_SHADER_FRAGMENT) {
++      ctx->fs_ei_mode = fs_ei_mode_for(ir->compiler);
++      ctx->fs_persp_bary = reads_perspective_barycentric(so);
++      if (ctx->fs_ei_mode == FS_EI_NONE ||
++          (ctx->fs_ei_mode == FS_EI_PERSP && ctx->fs_persp_bary))
++         ctx->early_input_release = false;
++   }
+ 
+    struct ir3_block *start_block = ir3_after_preamble(ir);
+ 

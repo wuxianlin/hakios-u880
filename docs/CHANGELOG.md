@@ -1120,28 +1120,30 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
-- **Some glyphs' strokes were broken on NativeMetal in the turned layout: the cause is Mesa's (ei) after the perspective
-  barycentric on this GPU; not fixed yet (2026-12-27 and 28, the Alldocube U880; runs 1053 to 1081; the owner's eye first).**
-  Only with the interface turned 90 degrees (the lock screen landscape, the clock's digits vertical in the panel's
-  frame): upright the same clock has no hole in three runs; turned, 150 to 230 against 56 on the other road (a count of
-  the digits' pixels whose colour is far from their neighbours').  The holes sit on one native row in four.  Of 85
-  fragment shaders in a frame, five read a varying through the perspective barycentric (the lock screen's glass shaders,
-  the home affordance, a downsample) and they are the broken ones.  By boot-args, one a run: the texture prefetch, the
-  end-of-quad, the hoisted early discard, fine derivatives, half precision, anisotropy, an explicit level 0, wave-128,
-  a wait-for-idle after every draw, the perspective division with the viewport transform off, and a varying slot made
-  odd or even (the erratum QCTDD08049535's count) -- none of them; every non-flat input through the no-perspective
-  interpolator: whole; and the (ei) taken off the fragment shaders' inputs: whole every time (0 to 9 in three runs).
-  So it is the other half of that erratum, which Mesa wrote down on 2026-10-26 for a7xx gen1 and gen2: varyings loaded
-  behind an (ei) placed right after the barycentric come back garbage unless the (ei) is removed or moved much later;
-  our Mesa (2026-03) and upstream NativeMetal, which has nothing on it (22 commits since our pin), predate that, and a
-  sibling port carries a boot-arg for it (hakios-alioth, metal_fd_nonpos_pad).  Not fixed: both ways of taking the (ei)
-  off -- every fragment shader, or only the five -- made a process crash (a call through a stale pointer, the same
-  signature in backboardd, SpringBoard and cameracaptured; with the five alone, the last two from the boot on), in
-  every run: a latent bug that the change exposes, its site not found yet (the window server's fell right after a
-  compute pipeline's specialization).  The diagnostic that lists each fragment shader's interpolants, the log of the
-  slot counts, and the two candidate patches are kept out of the tree until that is understood.  Upright, the strokes
-  are whole.
-
+- **Some glyphs' strokes were broken on NativeMetal in the turned layout: no fragment shader of these GPUs gets (ei) any
+  more (2026-12-27 and 28, the Alldocube U880; runs 1053 to 1084; the owner's eye first).**  Only with the interface
+  turned 90 degrees (the lock screen landscape, the clock's digits vertical in the panel's frame): upright the same
+  clock had no hole in three runs; turned, 150 to 230 against 56 on the other road (a count of the digits' pixels whose
+  colour is far from their neighbours').  The holes sat on one native row in four.  Of 85 fragment shaders in a frame,
+  five read a varying through the perspective barycentric (the lock screen's glass shaders, the home affordance, a
+  downsample) and they were the broken ones.  By boot-args, one a run: the texture prefetch, the end-of-quad, the hoisted
+  early discard, fine derivatives, half precision, anisotropy, an explicit level 0, wave-128, a wait-for-idle after
+  every draw, the perspective division with the viewport transform off, and a varying slot made odd or even (the erratum
+  QCTDD08049535's count) -- none of them; every non-flat input through the no-perspective interpolator: whole; and the
+  (ei) taken off the fragment shaders' inputs: whole every time (0 to 9 in three runs).  So it was the other half of
+  that erratum, which Mesa wrote down on 2026-10-26 for a7xx gen1 and gen2: varyings loaded behind an (ei) placed right
+  after the barycentric come back garbage unless the (ei) is removed or moved much later; our Mesa (2026-03) and upstream
+  NativeMetal, which has nothing on it (22 commits since our pin), predate that, and a sibling port carries a boot-arg
+  for it (hakios-alioth, metal_fd_nonpos_pad).  The fix: tools/gpu/native-metal/patches/mesa/0003 -- on gen 7 without
+  the A750 a fragment shader gets no (ei) at all (every fragment shader is given the perspective barycentric's system
+  value, so "the ones that read it" is all of them), the dummy bary.f that unblocks the varying storage kept, without the
+  flag; NM_V2_FS_EI=persp|none|dummy|stock for an A/B, and patch 0009 keeps that choice in the key of the pipelines the
+  disk cache keeps.  Seen: the holes 5 and 5 on the two wakes of a boot (1083), and in the next run the home screen's
+  pages, Settings' list, a film in Safari and the camera whole, with no crash (1084).  The way there cost three crashing
+  images: both first ways of taking the flag off built that dummy bary.f without its register (a null dereference in the
+  compiler, ir3_collect_info: every process that compiled such a shader died at it, 15 times in 200 s -- a call through
+  garbage it looked like, until the crash records were read: every frame right after a call, for one load base of the
+  bundle).
 - **The launcher's giving-up crashed where the kernel did not start (2026-12-27).**  A boot image whose line of arguments was
   1214 bytes long (fifteen `exec_env=` variables for each of two processes, a bisect's all-on run) left the kernel unstarted;
   the launcher said so and then, in `give_up()`, handed it the loader's log where a path was wanted: a TypeError, before
