@@ -52,7 +52,7 @@ run is `docs/CHANGELOG.md`):
 | Haptics | ✓ | UIKit's feedback on the kernel's motor (`libhakios-haptics.dylib`, in SpringBoard and every application; no iPad has a motor, so iPadOS plays none of its own here) |
 | The system volume | ✓ | The IPSW's whole: every language, font, sound and application, the Chinese keyboard included |
 | Files, "On My iPad" | ✓ | Lists what is there |
-| Settings' sidebar icons | ! | Several graphic icons are blank (Wi-Fi, Bluetooth, Battery, Camera among them): the icon service composes them on the processor |
+| Settings' icons | ✓ | Whole on NativeMetal: the icon service (iconservicesagent) composes them on the GPU.  On Metal over Vulkan, asked for by name, the service has the GPU too since 2026-12-29 (hidden from it, it composed half of them on the processor as blank tiles); four of the 28 are still plain squares there: Wi-Fi, Multitasking & Gestures, Control Center, iPad Storage |
 | Your applications | ✓ | `python3 hackios.py install IT.ipa` (or a bundle of yours): with the tablet's own files, into no image, on the home screen with the system's |
 | TrollStore | ✓ | In the image (`/Applications/TrollStore.app`, its root helper in `/hakios/bin`): a decrypted `.ipa` installs on the tablet itself |
 | The App Store | ✗ | Apps as the App Store delivers them are encrypted for FairPlay, which is not here |

@@ -9,11 +9,12 @@
 #                 scans (drivers/board/adreno.c, scan_start), and without the argument the kernel leaves the display to the
 #                 firmware: the window server and the home screen crash and are started again as long as the run lasts
 #   the GPU       the Adreno 732 behind its GMU, brought up by the kernel by itself (gpu=1: drivers/board/adreno7.c's steps),
-#                 and Metal over Vulkan for the system's drawing: the tree's Metal plug-in, AdrenoMetal and metal2vulkan over
-#                 Mesa's Turnip, built of this repository (tools/gpu/build.sh) and carried by the small image.  The device is
-#                 shown to SpringBoard (metal_procs=) and hidden from iconservicesagent (metal_hide=), which composes the
-#                 icons on the processor: with the device it left every icon of the home screen a placeholder, in the port's
-#                 runs.  Eight cores with their clocks governed by their load
+#                 and Metal for the system's drawing: NativeMetal by default (metal_plugin=; since 2026-12-27), or the tree's
+#                 own road asked for by name -- AdrenoMetal and metal2vulkan over Mesa's Turnip, built of this repository
+#                 (tools/gpu/build.sh) and carried by the small image.  On the tree's road the device is shown to the window
+#                 server, SpringBoard (metal_procs=) and iconservicesagent, which composes the icons: on the processor it
+#                 leaves half of them blank; with the device they are whole, four of Settings' 28 excepted (boot-arg
+#                 metal_hide=NAME hides a process again).  Eight cores with their clocks governed by their load
 #                 (cpus=8 cpufreq=1).  (gpu=0 metal=0 metal_m2v=0 would be all of it in software: slow, and six icons of
 #                 the home screen never drawn)
 #   the rest      the touch screen (its bus at 400 kHz, a lift latched: drivers/board/nvt.c), the buttons, the sound through
@@ -52,13 +53,14 @@ sgpu_speed=6
 # Metal for the system's drawing: the plug-in the kernel names -- since 2026-12-27 the port's other one, UniXNU's native
 # Metal for the Adreno (tools/gpu/native-metal), on the system volume of an image made with its bundle built; where the
 # bundle was not built, tools/boot-image.py leaves the argument out and the tree's own plug-in is the road, over Metal on
-# Vulkan (AdrenoMetal's frontend and metal2vulkan's runtime, on Turnip: metal_m2v=1 and the two after it are read by it
+# Vulkan (AdrenoMetal's frontend and metal2vulkan's runtime, on Turnip: metal_m2v=1 and metal_procs= after it are read by it
 # alone, and may stay); nothing of the GPU's work left out for a bisect
 metal=1
 metal_plugin=NativeAdrenoMetal
 metal_m2v=1
 metal_procs=SpringBoard
-metal_hide=iconservicesagent
+# iconservicesagent shown the device as well (no metal_hide=): it composes the icons on it.  Hidden, as the port's first
+# week had it, it composed half of Settings' on the processor as tiles with no glyph (2026-12-29)
 gpu_bisect=0
 fb_gdsc_any=1
 fb_low_mb=17

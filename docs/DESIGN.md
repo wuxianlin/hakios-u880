@@ -165,8 +165,9 @@ Darwin patches and hakios-drm (the stand-in for libdrm over the kernel's GPU ser
 steelbrain's metal2vulkan runtime, each at a commit with the port's patches (the crates as the lockfile names them); and the
 tree's Metal plug-in with those linked in, in arm64.  What is taken from elsewhere is at a version the script names and, where
 its publisher signs one, by its hash; what is the port's own in it is a patch beside the script.  The kernel driver is the
-port's own (`drivers/board/adreno7.c`).  The device is hidden from iconservicesagent (`metal_hide=`): with it, in the port's
-runs, every icon of the home screen stayed a placeholder; on the processor it composes them.
+port's own (`drivers/board/adreno7.c`).  iconservicesagent has the device too (`metal_hide=NAME` hides a process again): hidden, as the port's
+first week had it because with it the home screen's icons were placeholders, it composed half of Settings' icons on the
+processor as tiles with no glyph; with it they are whole, four excepted.
 
 **NativeMetal, the other Metal driver**, is in the repository and asked for by name
 (`tools/gpu/native-metal/build.sh`; [tools/README.md](../tools/README.md), "NativeMetal, the other Metal driver"):
@@ -177,8 +178,8 @@ It is here because the road the GPU's user space takes today costs three transla
 beside the system's own renderer without changing it: HakiosMetal stays what a boot draws with unless the boot-arg
 `metal_plugin=NativeAdrenoMetal` names the other, or a running system is switched (`metal_props`).  The boot-arg is given
 where the boot image is made, `BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh image ... boot`
-(`tools/boot-image.py`), beside the board's own `metal=1`; `metal_m2v=1`, `metal_procs=` and `metal_hide=` of the board's
-arguments are read by HakiosMetal's plug-in alone, and may stay.  What is the port's own in it is the transport -- a
+(`tools/boot-image.py`), beside the board's own `metal=1`; `metal_m2v=1` and `metal_procs=` of the board's
+arguments, and `metal_hide=` where it is given, are read by HakiosMetal's plug-in alone, and may stay.  What is the port's own in it is the transport -- a
 crate between NativeMetal's 21 kernel calls and the kernel's GPU service, whose protocol is not changed, tested against a
 model of the kernel and of IOKit's calls --, the Adreno 732's numbers, the compat header for what the 16.5 SDK has not of
 Metal's newer declarations, and the kernel's naming of either plug-in; what is taken from elsewhere is at a pin and proven

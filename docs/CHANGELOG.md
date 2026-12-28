@@ -1073,6 +1073,20 @@ changelog is no feature), newest first, as they are in the tree's.
   (The first version of this backend wrote the LPG but made a pin *of the SoC* the PWM's -- a misreading of the
   group `lcd_backlight_pwm_default`, whose "gpio9" is the PMIC's: the light did not change. Corrected the same day.)
 
+- **Settings' icons on the tree's road: the icon service has the device, fourteen blank rows to three (2026-12-29, the
+  Alldocube U880; runs 1085 to 1090).**  The owner's "many icons of the left sidebar are not shown" (2026-12-24) was of
+  Metal over Vulkan, where the board's argument `metal_hide=iconservicesagent` kept iconservicesagent off the device --
+  written in the port's first week, when with the device every icon of the home screen was a placeholder -- and on the
+  processor the service composes half of Settings' 28 graphic icons as tiles with no glyph.  On NativeMetal, the road by
+  default since 2026-12-27, the argument is not read: in the default boot (1085) every row of the sidebar and of the
+  detail pane has its icon.  On the tree's road with the service shown the device (1086 and 1087, by boot-args
+  `metal_plugin=HakiosMetal metal_hide=nobody`): the home screen's icons whole -- the first week's placeholders are gone
+  --, nothing crashes, and four of the 28 plain squares: Wi-Fi, Multitasking & Gestures, Control Center, iPad Storage.
+  So the argument is out of the board's configuration (`phone_u880_defconfig`); `metal_hide=NAME` stays a boot-arg to
+  hide one again.  Seen on boots of the changed configuration (1089, 1090): the home screen whole; Settings with three
+  plain squares -- Wi-Fi, Multitasking & Gestures, Control Center -- and in one of them a corner only of Bluetooth's
+  glyph; and in one boot of the two (1089) the label of one row came out a black bar, the other boot's labels whole: a
+  flake of that road, not met again.
 - **NativeMetal's FastSync is off unless asked for: it tore the last frame of a burst (2026-12-26, the Alldocube U880; runs
   1021, 1023 and 1025 with it on; 1024, 1035, 1036 and 1037 with it off).**  A frame now and then came with the rows under a
   horizontal seam from the frame before, and the last frame of a burst stayed so until another came (1023: the home

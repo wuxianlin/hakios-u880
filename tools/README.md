@@ -160,7 +160,7 @@ names a plug-in by the boot-arg `metal_plugin=` (the tree's own, HakiosMetal, wi
 `metal_props on NativeAdrenoMetal NativeAdrenoMetalDevice` switches a running system, for the processes that ask Metal from then on.  So
 `nmtest` is run in a process started after the switch, in a job's list: `nmtest`, or `nmtest --frame`.  A boot from the start on it has
 the argument in its boot image, beside the board's own `metal=1`: `BOOT_ARGS="--boot-arg metal_plugin=NativeAdrenoMetal" docker/build.sh
-image ... boot` (`tools/boot-image.py` and its `--boot-arg`; `metal_m2v=1`, `metal_procs=` and `metal_hide=` of the board's arguments are
+image ... boot` (`tools/boot-image.py` and its `--boot-arg`; `metal_m2v=1` and `metal_procs=` of the board's arguments, and `metal_hide=` where given, are
 HakiosMetal's plug-in's to read, and may stay).
 
 Seen on the tablet, 2026-12-23 and 24 (docs/CHANGELOG.md has it run by run): a device through Metal's own discovery (run 934: the processes
