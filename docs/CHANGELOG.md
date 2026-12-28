@@ -1120,19 +1120,27 @@ changelog is no feature), newest first, as they are in the tree's.
   cameracaptured a processor's whole to the end, as in every run before; the next boot: 17 s of it in twenty, idle after;
   the cache the same at the end (153 files, 10.9 MB).
 
-- **Some glyphs' strokes were broken on NativeMetal in the turned layout: found where it goes, not fixed (2026-12-27, the
-  Alldocube U880; runs 1053 to 1068; the owner's eye first).**  Only with the interface turned 90 degrees -- the lock screen
-  landscape since the owner used the tablet by hand, the clock's digits vertical in the panel's frame: upright the same
-  clock has no hole in three runs; turned, 150 to 230 against 56 on the other road (a count of the digits' pixels whose
-  colour is far from their neighbours').  The holes sit on one native row in four.  By boot-args, one a run: the fragment
-  shader's texture prefetch, the end-of-quad, the hoisted early discard, fine derivatives, half precision, anisotropy, an
-  explicit level 0 -- none of them (135 to 201); every non-flat fragment input through the no-perspective interpolator
-  instead of the perspective one: whole (0 to 55).  So the perspective path (ij_persp, one `bary.f` on it, as Mesa's and
-  Turnip's) gives wrong values in one row of four on this chip, and by reading the lowering and the state words are
-  Turnip's: the difference is inside the clock's own pipelines (another one once its gradient animates: the second wake
-  scores worse than the first).  Not a fix, that swap: the two interpolators agree only where w is constant.  The diagnostic
-  to go on with (the NIR and ir3 lines of each fragment shader's interpolants; vertex positions with w = 1) is designed and
-  not carried, and the switches of the bisect are not either.  Upright, the strokes are whole.
+- **Some glyphs' strokes were broken on NativeMetal in the turned layout: the cause is Mesa's (ei) after the perspective
+  barycentric on this GPU; not fixed yet (2026-12-27 and 28, the Alldocube U880; runs 1053 to 1081; the owner's eye first).**
+  Only with the interface turned 90 degrees (the lock screen landscape, the clock's digits vertical in the panel's
+  frame): upright the same clock has no hole in three runs; turned, 150 to 230 against 56 on the other road (a count of
+  the digits' pixels whose colour is far from their neighbours').  The holes sit on one native row in four.  Of 85
+  fragment shaders in a frame, five read a varying through the perspective barycentric (the lock screen's glass shaders,
+  the home affordance, a downsample) and they are the broken ones.  By boot-args, one a run: the texture prefetch, the
+  end-of-quad, the hoisted early discard, fine derivatives, half precision, anisotropy, an explicit level 0, wave-128,
+  a wait-for-idle after every draw, the perspective division with the viewport transform off, and a varying slot made
+  odd or even (the erratum QCTDD08049535's count) -- none of them; every non-flat input through the no-perspective
+  interpolator: whole; and the (ei) taken off the fragment shaders' inputs: whole every time (0 to 9 in three runs).
+  So it is the other half of that erratum, which Mesa wrote down on 2026-10-26 for a7xx gen1 and gen2: varyings loaded
+  behind an (ei) placed right after the barycentric come back garbage unless the (ei) is removed or moved much later;
+  our Mesa (2026-03) and upstream NativeMetal, which has nothing on it (22 commits since our pin), predate that, and a
+  sibling port carries a boot-arg for it (hakios-alioth, metal_fd_nonpos_pad).  Not fixed: both ways of taking the (ei)
+  off -- every fragment shader, or only the five -- made a process crash (a call through a stale pointer, the same
+  signature in backboardd, SpringBoard and cameracaptured; with the five alone, the last two from the boot on), in
+  every run: a latent bug that the change exposes, its site not found yet (the window server's fell right after a
+  compute pipeline's specialization).  The diagnostic that lists each fragment shader's interpolants, the log of the
+  slot counts, and the two candidate patches are kept out of the tree until that is understood.  Upright, the strokes
+  are whole.
 
 - **The launcher's giving-up crashed where the kernel did not start (2026-12-27).**  A boot image whose line of arguments was
   1214 bytes long (fifteen `exec_env=` variables for each of two processes, a bisect's all-on run) left the kernel unstarted;
